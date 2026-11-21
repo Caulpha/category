@@ -17,7 +17,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib, Gio  # noqa: E402
 
 from . import config as cfg  # noqa: E402
-from . import db, service  # noqa: E402
+from . import actions, db, openers, service  # noqa: E402
 
 APP_ID = os.environ.get("CATEGORY_GUI_APP_ID", "local.category.dev")
 
@@ -59,6 +59,11 @@ class Window(Gtk.ApplicationWindow):
         spacer = Gtk.Box()
         spacer.set_hexpand(True)
         bar.append(spacer)
+        gear = Gtk.Button(icon_name="emblem-system-symbolic")
+        gear.add_css_class("flat")
+        gear.set_tooltip_text("应用设置")
+        gear.connect("clicked", lambda _b: self._settings())
+        bar.append(gear)
         bar.append(Gtk.WindowControls(side=Gtk.PackType.END))
 
         handle = Gtk.WindowHandle()
@@ -83,6 +88,26 @@ class Window(Gtk.ApplicationWindow):
         title.add_css_class("heading")
         title.set_hexpand(True)
         head.append(title)
+        add = Gtk.MenuButton(icon_name="list-add-symbolic")
+        add.add_css_class("flat")
+        add.set_tooltip_text("添加")
+        pop = Gtk.Popover()
+        menu = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        menu.set_margin_top(6); menu.set_margin_bottom(6)
+        menu.set_margin_start(6); menu.set_margin_end(6)
+        for label, handler in (
+            ("新建文件", lambda: self._new_file()),
+            ("新建目录", lambda: self._new_dir()),
+            ("添加目录…", lambda: self._add_dir()),
+        ):
+            btn = Gtk.Button(label=label)
+            btn.add_css_class("flat")
+            btn.set_halign(Gtk.Align.FILL)
+            btn.connect("clicked", lambda _b, h=handler, p=pop: (p.popdown(), h()))
+            menu.append(btn)
+        pop.set_child(menu)
+        add.set_popover(pop)
+        head.append(add)
         left.append(head)
 
         sw = Gtk.ScrolledWindow()
@@ -153,6 +178,7 @@ class Window(Gtk.ApplicationWindow):
         except Exception as exc:
             data = {"entries": [], "error": f"数据库不可用：{exc}", "path": str(self.current_dir)}
         self.entries = data.get("entries", [])
+        self.current_root = str(data.get("root", self.current_dir))
         self.crumb.set_text(str(data.get("path", self.current_dir)))
         for entry in self.entries:
             self.list.append(self._row(entry))
@@ -186,6 +212,10 @@ class Window(Gtk.ApplicationWindow):
         box.append(tag)
         row.set_child(box)
         row.entry = entry  # type: ignore[attr-defined]
+        click = Gtk.GestureClick()
+        click.set_button(3)
+        click.connect("pressed", lambda _g, _n, _x, _y, r=row: self._context_menu(r))
+        row.add_controller(click)
         return row
 
     def _on_row_selected(self, _list: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
@@ -441,6 +471,406 @@ class Window(Gtk.ApplicationWindow):
         label.add_css_class("dim-label")
         return label
 
+
+    # -- 目录动作 -----------------------------------------------------
+    def _run(self, fn, success: str | None = None) -> bool:
+        try:
+            with db.connect() as conn:
+                with conn.transaction():
+                    fn(conn)
+        except Exception as exc:
+            self._error(str(exc))
+            return False
+        if success:
+            self.status.set_text(success)
+        self.refresh()
+        return True
+
+    def _context_menu(self, row: Gtk.ListBoxRow) -> None:
+        entry = getattr(row, "entry", None)
+        if entry is None:
+            return
+        pop = Gtk.Popover()
+        pop.set_parent(row)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_margin_top(6); box.set_margin_bottom(6)
+        box.set_margin_start(6); box.set_margin_end(6)
+        items: list[tuple[str, Any]] = []
+        if entry["is_dir"]:
+            items += [
+                ("新建文件…", lambda: self._new_file(Path(entry["path"]))),
+                ("新建目录…", lambda: self._new_dir(Path(entry["path"]))),
+                ("复制路径", lambda: self._copy(entry["path"])),
+            ]
+        else:
+            if entry["registered"]:
+                items += [
+                    ("打开", lambda: self._open_entry_file(entry)),
+                    ("注销…", lambda: self._unregister(entry)),
+                    ("重命名…", lambda: self._rename(entry)),
+                ]
+            else:
+                items += [("登记…", lambda: self._register(entry))]
+            items += [("删除…", lambda: self._delete(entry)), ("复制路径", lambda: self._copy(entry["path"]))]
+        for label, handler in items:
+            btn = Gtk.Button(label=label)
+            btn.add_css_class("flat")
+            btn.set_halign(Gtk.Align.FILL)
+            btn.connect("clicked", lambda _b, h=handler, p=pop: (p.popdown(), h()))
+            box.append(btn)
+        pop.set_child(box)
+        pop.popup()
+
+    def _copy(self, text: str) -> None:
+        self.get_clipboard().set(text)
+        self.status.set_text(f"已复制：{text}")
+
+    def _new_file(self, directory: Path | None = None) -> None:
+        base = directory or self.current_dir
+        self._form("新建文件", [("文件名", "")], lambda values: self._create_file(base, values["文件名"]))
+
+    def _create_file(self, base: Path, name: str) -> None:
+        name = name.strip()
+        if not name:
+            return
+        path = base / name
+        if path.exists():
+            self._error(f"已存在：{path}")
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        except OSError as exc:
+            self._error(f"创建失败：{exc}")
+            return
+        root = Path(self.current_root)
+        rel = path.relative_to(root)
+        self._run(
+            lambda conn: actions.create_file_record(
+                conn, root_key=root, rel_path=rel, original_name=name
+            ),
+            success=f"已创建并登记：{name}",
+        )
+
+    def _new_dir(self, directory: Path | None = None) -> None:
+        base = directory or self.current_dir
+        self._form("新建目录", [("目录名", "")], lambda values: self._create_dir(base, values["目录名"]))
+
+    def _create_dir(self, base: Path, name: str) -> None:
+        name = name.strip()
+        if not name:
+            return
+        try:
+            (base / name).mkdir(parents=False, exist_ok=True)
+        except OSError as exc:
+            self._error(f"创建失败：{exc}")
+            return
+        self.refresh()
+
+    def _add_dir(self) -> None:
+        self._form("添加目录", [("路径", "")], lambda values: self._do_add_dir(values["路径"]))
+
+    def _do_add_dir(self, raw: str) -> None:
+        path = Path(raw).expanduser()
+        if not raw.strip():
+            return
+        if path.is_file():
+            self._error("这是一个文件路径，请选择目录")
+            return
+        if not path.exists():
+            self._error(f"目录不存在：{path}")
+            return
+        self._run(
+            lambda conn: actions.register_tree(conn, path),
+            success=f"已扫描登记：{path}",
+        )
+
+    def _register(self, entry: dict[str, Any]) -> None:
+        default = entry["name"]
+        self._form(
+            "登记文件",
+            [("文件名", default), ("标签（逗号分隔，可空）", "")],
+            lambda values: self._do_register(entry, values),
+        )
+
+    def _do_register(self, entry: dict[str, Any], values: dict[str, str]) -> None:
+        name = values["文件名"].strip() or entry["name"]
+        tags = [x.strip() for x in values["标签（逗号分隔，可空）"].split(",") if x.strip()]
+        root = Path(self.current_root)
+        rel = Path(entry["path"]).relative_to(root)
+
+        def work(conn):
+            ids = []
+            for tag_name in tags:
+                tag = actions.find_tag_by_name(conn, tag_name)
+                ids.append(int(tag["tag_id"]) if tag else actions.create_tag(conn, tag_name))
+            actions.create_file_record(
+                conn,
+                root_key=root,
+                rel_path=rel,
+                original_name=name,
+                mime=entry.get("mime") or actions.guess_mime(name),
+                tag_ids=ids,
+            )
+
+        self._run(work, success=f"已登记：{name}")
+
+    def _unregister(self, entry: dict[str, Any]) -> None:
+        self._confirm(
+            "注销文件",
+            f"{entry['name']} 将从数据库中移除，磁盘文件保留。",
+            lambda: self._run(
+                lambda conn: actions.unregister_file(conn, entry["file_id"]),
+                success=f"已注销：{entry['name']}",
+            ),
+        )
+
+    def _delete(self, entry: dict[str, Any]) -> None:
+        def really():
+            def work(conn):
+                if entry.get("registered"):
+                    actions.unregister_file(conn, entry["file_id"])
+            if not self._run(work):
+                return
+            try:
+                Path(entry["path"]).unlink()
+            except OSError as exc:
+                self._error(f"删除磁盘文件失败：{exc}")
+                return
+            self.refresh()
+
+        self._confirm(
+            "删除文件",
+            f"{entry['name']} 会同时从数据库与磁盘删除，不能撤销。",
+            really,
+        )
+
+    def _rename(self, entry: dict[str, Any]) -> None:
+        self._form(
+            "重命名",
+            [("新文件名", entry["name"])],
+            lambda values: self._do_rename(entry, values["新文件名"]),
+        )
+
+    def _do_rename(self, entry: dict[str, Any], new_name: str) -> None:
+        new_name = new_name.strip()
+        if not new_name or new_name == entry["name"]:
+            return
+        old = Path(entry["path"])
+        new = old.with_name(new_name)
+        if new.exists():
+            self._error(f"已存在：{new}")
+            return
+        try:
+            old.rename(new)
+        except OSError as exc:
+            self._error(f"重命名失败：{exc}")
+            return
+        root = Path(self.current_root)
+        rel = new.relative_to(root)
+
+        def work(conn):
+            actions.rename_file_record(conn, entry["file_id"], new_name)
+            actions.update_file_path(conn, entry["file_id"], root_key=root, rel_path=rel)
+
+        self._run(work, success=f"已重命名：{new_name}")
+
+    def _open_entry_file(self, entry: dict[str, Any]) -> None:
+        self._open_external(Path(entry["path"]), entry.get("mime"))
+
+    def _open_external(self, path: Path, mime: str | None) -> None:
+        try:
+            result = openers.open_path(path, mime, self.config)
+        except openers.OpenError as exc:
+            self._confirm(
+                "打开失败",
+                f"{exc}\n命令：{exc.command or '（无）'}",
+                lambda: self._system_open(path),
+                yes="用系统默认打开",
+            )
+            return
+        self.status.set_text(f"已用 {result.label} 打开")
+
+    def _system_open(self, path: Path) -> None:
+        try:
+            openers.system_open(path)
+            self.status.set_text("已用系统默认程序打开")
+        except openers.OpenError as exc:
+            self._error(str(exc))
+
+
+    # -- 对话框 -------------------------------------------------------
+    def _form(self, title: str, fields: list[tuple[str, str]], on_ok) -> None:
+        win = Gtk.Window(transient_for=self, modal=True, title=title)
+        win.set_default_size(380, -1)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12); box.set_margin_bottom(12)
+        box.set_margin_start(12); box.set_margin_end(12)
+        entries: dict[str, Gtk.Entry] = {}
+        for label, default in fields:
+            row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            cap = Gtk.Label(label=label, xalign=0)
+            cap.add_css_class("caption")
+            entry = Gtk.Entry()
+            entry.set_text(default)
+            row.append(cap)
+            row.append(entry)
+            box.append(row)
+            entries[label] = entry
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        buttons.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label="取消")
+        cancel.connect("clicked", lambda _b: win.close())
+        ok = Gtk.Button(label="确定")
+        ok.add_css_class("suggested-action")
+        def submit(_b=None):
+            values = {k: e.get_text() for k, e in entries.items()}
+            win.close()
+            on_ok(values)
+        ok.connect("clicked", submit)
+        for entry in entries.values():
+            entry.connect("activate", submit)
+        buttons.append(cancel)
+        buttons.append(ok)
+        box.append(buttons)
+        win.set_child(box)
+        win.present()
+        if entries:
+            next(iter(entries.values())).grab_focus()
+
+    def _confirm(self, title: str, message: str, on_yes, yes: str = "删除") -> None:
+        win = Gtk.Window(transient_for=self, modal=True, title=title)
+        win.set_default_size(400, -1)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(14); box.set_margin_bottom(14)
+        box.set_margin_start(14); box.set_margin_end(14)
+        label = Gtk.Label(label=message, xalign=0, wrap=True)
+        box.append(label)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        buttons.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label="取消")
+        cancel.connect("clicked", lambda _b: win.close())
+        ok = Gtk.Button(label=yes)
+        ok.add_css_class("destructive-action")
+        def submit(_b=None):
+            win.close()
+            on_yes()
+        ok.connect("clicked", submit)
+        buttons.append(cancel)
+        buttons.append(ok)
+        box.append(buttons)
+        win.set_child(box)
+        win.present()
+
+    def _error(self, message: str) -> None:
+        win = Gtk.Window(transient_for=self, modal=True, title="出错了")
+        win.set_default_size(420, -1)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(14); box.set_margin_bottom(14)
+        box.set_margin_start(14); box.set_margin_end(14)
+        label = Gtk.Label(label=message, xalign=0, wrap=True)
+        label.set_selectable(True)
+        box.append(label)
+        close = Gtk.Button(label="关闭")
+        close.set_halign(Gtk.Align.END)
+        close.connect("clicked", lambda _b: win.close())
+        box.append(close)
+        win.set_child(box)
+        win.present()
+
+    # -- 设置 ---------------------------------------------------------
+    def _settings(self) -> None:
+        win = Gtk.Window(transient_for=self, modal=True, title="应用设置")
+        win.set_default_size(520, -1)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(14); box.set_margin_bottom(14)
+        box.set_margin_start(14); box.set_margin_end(14)
+
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        row.append(Gtk.Label(label="语义搜索 top k", xalign=0))
+        spin = Gtk.SpinButton.new_with_range(5, 30, 1)
+        spin.set_value(self.config.top_k)
+        row.append(spin)
+        box.append(row)
+
+        srow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        srow.append(Gtk.Label(label="启用语义搜索", xalign=0))
+        switch = Gtk.Switch()
+        switch.set_active(bool(self.config.semantic.get("enabled")))
+        switch.set_halign(Gtk.Align.START)
+        srow.append(switch)
+        box.append(srow)
+
+        box.append(Gtk.Separator())
+        head = Gtk.Label(label="opener（留空表示交给系统默认程序）", xalign=0)
+        head.add_css_class("heading")
+        box.append(head)
+
+        listing = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.append(listing)
+
+        def rebuild():
+            child = listing.get_first_child()
+            while child is not None:
+                nxt = child.get_next_sibling()
+                listing.remove(child)
+                child = nxt
+            for item in list(self.config.data["openers"]):
+                line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                text = f"{item['mime']} → {item.get('command') or '系统默认'}"
+                line.append(Gtk.Label(label=text, xalign=0))
+                rm = Gtk.Button(label="移除")
+                rm.add_css_class("flat")
+                rm.connect("clicked", lambda _b, m=item["mime"]: (self.config.remove_opener(m), rebuild()))
+                line.append(rm)
+                listing.append(line)
+
+        rebuild()
+
+        addrow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        mime_entry = Gtk.Entry(placeholder_text="mime，如 text/markdown")
+        cmd_entry = Gtk.Entry(placeholder_text="命令，如 evince %f")
+        mime_entry.set_hexpand(True)
+        cmd_entry.set_hexpand(True)
+        add = Gtk.Button(label="添加")
+        def add_opener(_b=None):
+            mime = mime_entry.get_text().strip()
+            if not mime:
+                return
+            self.config.set_opener(mime, cmd_entry.get_text().strip() or None)
+            mime_entry.set_text("")
+            cmd_entry.set_text("")
+            rebuild()
+        add.connect("clicked", add_opener)
+        addrow.append(mime_entry)
+        addrow.append(cmd_entry)
+        addrow.append(add)
+        box.append(addrow)
+
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        buttons.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label="取消")
+        cancel.connect("clicked", lambda _b: win.close())
+        save = Gtk.Button(label="保存")
+        save.add_css_class("suggested-action")
+        def do_save(_b=None):
+            self.config.top_k = int(spin.get_value())
+            self.config.semantic["enabled"] = switch.get_active()
+            try:
+                self.config.save()
+            except Exception as exc:
+                self._error(f"保存失败：{exc}")
+                return
+            win.close()
+            self.status.set_text("设置已保存")
+        save.connect("clicked", do_save)
+        buttons.append(cancel)
+        buttons.append(save)
+        box.append(buttons)
+
+        win.set_child(box)
+        win.present()
+
     def _on_close(self, *_args) -> bool:
         return False
 
@@ -471,6 +901,12 @@ class App(Gtk.Application):
                 w._close_tab(0)
             assert w.current_tab == -1
             assert w.stack.get_visible_child_name() == "blank"
+        w._settings()
+        tops = list(Gtk.Window.get_toplevels())
+        assert any(win is not w and win.get_visible() for win in tops), "设置窗口没有出现"
+        for win in tops:
+            if win is not w:
+                win.close()
         print("selftest ok")
         self.quit()
         return False

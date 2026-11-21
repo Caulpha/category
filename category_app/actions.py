@@ -1,0 +1,222 @@
+"""写操作：标签、文件登记、挂接与目录扫描。
+
+所有函数都接收一个连接，由调用方用 ``with conn.transaction():`` 包裹；
+这里不提交、不回滚，也不碰磁盘（磁盘动作在 UI 层做）。
+"""
+
+from __future__ import annotations
+
+import mimetypes
+from pathlib import Path
+from typing import Any, Iterable
+
+import psycopg
+
+from . import db
+
+
+class ActionError(Exception):
+    """可以直接展示给用户的业务错误。"""
+
+
+def find_tag_by_name(conn: psycopg.Connection[Any], name: str) -> dict[str, Any] | None:
+    return db.one(
+        conn,
+        "select tag_id, tag_name, tag_info from category.tag where lower(tag_name) = lower(%s) limit 1",
+        (name,),
+    )
+
+
+def create_tag(
+    conn: psycopg.Connection[Any],
+    name: str,
+    info: str | None = None,
+) -> int:
+    name = name.strip()
+    if not name:
+        raise ActionError("标签名不能为空")
+    row = db.one(
+        conn,
+        "insert into category.tag (tag_name, tag_info) values (%s, %s) returning tag_id",
+        (name, info or None),
+    )
+    assert row is not None
+    return int(row["tag_id"])
+
+
+def create_relation_tag(
+    conn: psycopg.Connection[Any],
+    name: str,
+    *,
+    transitive: bool = False,
+    reflexive: bool = False,
+    is_symmetric: bool = False,
+    is_belong: bool = False,
+    info: str | None = None,
+) -> int:
+    tag_id = create_tag(conn, name, info)
+    db.rows(
+        conn,
+        """
+        insert into category.relation (tag_id, transitive, reflexive, is_symmetric, is_belong)
+        values (%s, %s, %s, %s, %s) returning tag_id
+        """,
+        (tag_id, transitive, reflexive, is_symmetric, is_belong),
+    )
+    return tag_id
+
+
+def add_tag_to_file(conn: psycopg.Connection[Any], file_id: int, tag_id: int) -> None:
+    db.rows(
+        conn,
+        """
+        insert into category.file_tag (file_id, tag_id) values (%s, %s)
+        on conflict (file_id, tag_id) do nothing
+        """,
+        (file_id, tag_id),
+    )
+
+
+def remove_tag_from_file(conn: psycopg.Connection[Any], file_id: int, tag_id: int) -> None:
+    db.rows(
+        conn,
+        "delete from category.file_tag where file_id = %s and tag_id = %s",
+        (file_id, tag_id),
+    )
+
+
+def _name_taken(
+    conn: psycopg.Connection[Any],
+    name: str,
+    exclude_file_id: int | None = None,
+) -> bool:
+    if exclude_file_id is None:
+        sql = "select 1 from category.file where lower(original_name) = lower(%s) limit 1"
+        params: tuple[Any, ...] = (name,)
+    else:
+        sql = (
+            "select 1 from category.file "
+            "where lower(original_name) = lower(%s) and file_id <> %s limit 1"
+        )
+        params = (name, exclude_file_id)
+    return db.one(conn, sql, params) is not None
+
+
+def create_file_record(
+    conn: psycopg.Connection[Any],
+    *,
+    root_key: str | Path,
+    rel_path: str | Path,
+    original_name: str | None = None,
+    mime: str | None = None,
+    sha256: str | None = None,
+    tag_ids: Iterable[int] = (),
+) -> int:
+    rel = Path(rel_path).as_posix()
+    name = (original_name or Path(rel).name).strip()
+    if not name:
+        raise ActionError("文件名为空")
+    if _name_taken(conn, name):
+        raise ActionError(f"文件名「{name}」已被占用（文件全局不可重名）")
+    row = db.one(
+        conn,
+        """
+        insert into category.file (sha256, mime, root_key, rel_path, original_name)
+        values (%s, %s, %s, %s, %s)
+        returning file_id
+        """,
+        (sha256 or None, mime or guess_mime(name), str(root_key), rel, name),
+    )
+    assert row is not None
+    file_id = int(row["file_id"])
+    for tag_id in tag_ids:
+        add_tag_to_file(conn, file_id, int(tag_id))
+    return file_id
+
+
+def unregister_file(conn: psycopg.Connection[Any], file_id: int) -> None:
+    db.rows(conn, "delete from category.file where file_id = %s", (file_id,))
+
+
+def rename_file_record(
+    conn: psycopg.Connection[Any],
+    file_id: int,
+    new_name: str,
+) -> None:
+    name = new_name.strip()
+    if not name:
+        raise ActionError("文件名不能为空")
+    if _name_taken(conn, name, exclude_file_id=file_id):
+        raise ActionError(f"文件名「{name}」已被占用（文件全局不可重名）")
+    db.rows(
+        conn,
+        "update category.file set original_name = %s where file_id = %s",
+        (name, file_id),
+    )
+
+
+def update_file_path(
+    conn: psycopg.Connection[Any],
+    file_id: int,
+    *,
+    root_key: str | Path,
+    rel_path: str | Path,
+) -> None:
+    db.rows(
+        conn,
+        "update category.file set root_key = %s, rel_path = %s where file_id = %s",
+        (str(root_key), Path(rel_path).as_posix(), file_id),
+    )
+
+
+def guess_mime(name: str) -> str | None:
+    mime, _ = mimetypes.guess_type(name)
+    return mime
+
+
+def file_by_path(
+    conn: psycopg.Connection[Any],
+    root_key: str,
+    rel_path: str,
+) -> dict[str, Any] | None:
+    return db.one(
+        conn,
+        "select file_id, original_name from category.file where root_key = %s and rel_path = %s",
+        (root_key, rel_path),
+    )
+
+
+def register_tree(
+    conn: psycopg.Connection[Any],
+    root: Path,
+    *,
+    tag_ids: Iterable[int] = (),
+) -> dict[str, Any]:
+    """把 root 下的文件原地登记；返回 created / skipped 列表。"""
+    root = root.expanduser().resolve()
+    if not root.is_dir():
+        raise ActionError(f"不是目录：{root}")
+    created: list[str] = []
+    skipped: list[dict[str, str]] = []
+    tag_list = [int(t) for t in tag_ids]
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        rel = path.relative_to(root).as_posix()
+        if file_by_path(conn, str(root), rel) is not None:
+            skipped.append({"path": rel, "reason": "已登记"})
+            continue
+        try:
+            create_file_record(
+                conn,
+                root_key=root,
+                rel_path=rel,
+                original_name=path.name,
+                mime=guess_mime(path.name),
+                tag_ids=tag_list,
+            )
+        except ActionError as exc:
+            skipped.append({"path": rel, "reason": str(exc)})
+            continue
+        created.append(rel)
+    return {"created": created, "skipped": skipped}

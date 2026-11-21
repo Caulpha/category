@@ -1,0 +1,76 @@
+"""打开文件：应用层 opener 配置优先，否则交给系统默认程序。"""
+
+from __future__ import annotations
+
+import shlex
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+from .config import Config
+
+
+class OpenError(Exception):
+    def __init__(self, message: str, command: str | None = None) -> None:
+        super().__init__(message)
+        self.command = command
+
+
+@dataclass
+class Result:
+    ok: bool
+    label: str
+    command: str | None = None
+
+
+def _substitute(command: str, path: Path) -> list[str]:
+    parts = shlex.split(command)
+    has_file = False
+    out: list[str] = []
+    for part in parts:
+        if "%f" in part:
+            has_file = True
+            out.append(part.replace("%f", str(path)))
+        else:
+            out.append(part)
+    if not has_file:
+        out.append(str(path))
+    return out
+
+
+def _spawn(argv: list[str], command: str) -> None:
+    if not argv:
+        raise OpenError("opener 命令为空", command)
+    exe = shutil.which(argv[0])
+    if exe is None:
+        raise OpenError(f"找不到程序：{argv[0]}", command)
+    try:
+        subprocess.Popen(
+            [exe, *argv[1:]],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        raise OpenError(f"启动失败：{exc}", command) from exc
+
+
+def system_open(path: Path) -> Result:
+    _spawn(["xdg-open", str(path)], "xdg-open")
+    return Result(True, "系统默认程序", "xdg-open")
+
+
+def open_path(path: Path, mime: str | None, config: Config) -> Result:
+    """按配置打开；opener 启动失败时抛 OpenError，由 UI 询问是否回退。"""
+    path = Path(path).expanduser()
+    if not path.exists():
+        raise OpenError(f"文件不存在：{path}")
+    entry = config.opener_for(mime)
+    if entry and entry.get("command"):
+        command = entry["command"]
+        argv = _substitute(command, path)
+        _spawn(argv, command)
+        return Result(True, entry.get("label") or command, command)
+    return system_open(path)

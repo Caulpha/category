@@ -35,6 +35,8 @@ def rows(
 ) -> list[dict[str, Any]]:
     with conn.cursor() as cur:
         cur.execute(sql, params or ())
+        if cur.description is None:
+            return []
         return cur.fetchall()
 
 
@@ -45,6 +47,8 @@ def one(
 ) -> dict[str, Any] | None:
     with conn.cursor() as cur:
         cur.execute(sql, params or ())
+        if cur.description is None:
+            return None
         return cur.fetchone()
 
 
@@ -55,6 +59,8 @@ def scalar(
 ) -> Any:
     with conn.cursor() as cur:
         cur.execute(sql, params or ())
+        if cur.description is None:
+            return None
         row = cur.fetchone()
         if row is None:
             return None

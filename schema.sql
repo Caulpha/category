@@ -19,6 +19,9 @@ CREATE TABLE file (
 );
 -- 同一根下路径唯一；跨根允许同名，文件名全局唯一由应用层检查。
 CREATE UNIQUE INDEX file_path_key ON file (root_key, rel_path);
+-- 文件名全局唯一（不含目录）：应用层先查，数据库兜底。
+CREATE UNIQUE INDEX file_original_name_key ON file (lower(original_name))
+    WHERE original_name IS NOT NULL;
 CREATE INDEX file_sha256_idx ON file (sha256) WHERE sha256 IS NOT NULL;
 
 CREATE TABLE tag (
