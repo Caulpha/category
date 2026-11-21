@@ -5,11 +5,95 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import Any
 
 import psycopg
 
 from . import db
+
+#: 程序目录下的受管根；``default/`` 存放未指定路径的文件，目录页不显示。
+PROGRAM_DIR = Path(__file__).resolve().parent.parent
+MANAGED_ROOT = PROGRAM_DIR / "file"
+DEFAULT_DIR = MANAGED_ROOT / "default"
+
+
+def ensure_managed_dirs() -> None:
+    """创建受管根与 default 目录（幂等）。"""
+    DEFAULT_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _registered_file(
+    conn: psycopg.Connection[Any], root: Path, rel_path: str
+) -> dict[str, Any] | None:
+    return db.one(
+        conn,
+        """
+        select f.file_id, f.mime, count(ft.tag_id)::int as tag_count
+        from category.file f
+        left join category.file_tag ft on ft.file_id = f.file_id
+        where f.root_key = %s and f.rel_path = %s
+        group by f.file_id, f.mime
+        """,
+        (str(root), rel_path),
+    )
+
+
+def list_dir(
+    conn: psycopg.Connection[Any],
+    path: str | Path | None = None,
+    root: str | Path | None = None,
+) -> dict[str, Any]:
+    """列出一个目录的直接子项，并补上数据库里的注册状态。
+
+    目录是磁盘的真源；没有 ``file`` 行的文件仍会列出，标记为未登记。
+    ``default/`` 是受管根的保留目录，在受管根下不显示。
+    """
+    directory = Path(path).expanduser() if path else MANAGED_ROOT
+    try:
+        directory = directory.resolve()
+    except OSError as exc:
+        return {"path": str(directory), "root": None, "entries": [], "error": str(exc)}
+
+    base = Path(root).expanduser().resolve() if root else (
+        MANAGED_ROOT.resolve() if directory == MANAGED_ROOT.resolve() else directory
+    )
+
+    if not directory.is_dir():
+        return {"path": str(directory), "root": str(base), "entries": [],
+                "error": f"不是目录：{directory}"}
+
+    try:
+        scanned = sorted(
+            os.scandir(directory),
+            key=lambda e: (not e.is_dir(follow_symlinks=False), e.name.lower()),
+        )
+    except OSError as exc:
+        return {"path": str(directory), "root": str(base), "entries": [],
+                "error": f"无法读取目录：{exc.strerror or exc}"}
+
+    entries: list[dict[str, Any]] = []
+    for entry in scanned:
+        if entry.is_symlink():
+            continue
+        is_dir = entry.is_dir(follow_symlinks=False)
+        if is_dir and directory == MANAGED_ROOT.resolve() and entry.name == "default":
+            continue
+        rel_path = os.path.relpath(entry.path, str(base))
+        row = None if is_dir else _registered_file(conn, base, rel_path)
+        entries.append({
+            "name": entry.name,
+            "path": entry.path,
+            "is_dir": is_dir,
+            "size": None if is_dir else entry.stat(follow_symlinks=False).st_size,
+            "registered": row is not None,
+            "file_id": row["file_id"] if row else None,
+            "mime": row["mime"] if row else None,
+            "tag_count": row["tag_count"] if row else 0,
+        })
+
+    return {"path": str(directory), "root": str(base), "entries": entries, "error": None}
 
 
 def list_tags(conn: psycopg.Connection[Any]) -> list[dict[str, Any]]:
