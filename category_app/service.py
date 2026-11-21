@@ -56,9 +56,15 @@ def list_dir(
     except OSError as exc:
         return {"path": str(directory), "root": None, "entries": [], "error": str(exc)}
 
-    base = Path(root).expanduser().resolve() if root else (
-        MANAGED_ROOT.resolve() if directory == MANAGED_ROOT.resolve() else directory
-    )
+    if root:
+        base = Path(root).expanduser().resolve()
+    else:
+        try:
+            directory.relative_to(MANAGED_ROOT.resolve())
+        except ValueError:
+            base = directory
+        else:
+            base = MANAGED_ROOT.resolve()
 
     if not directory.is_dir():
         return {"path": str(directory), "root": str(base), "entries": [],
