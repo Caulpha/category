@@ -55,10 +55,13 @@ def _require(config: Config) -> None:
         raise SemanticUnavailable(st["reason"])
 
 
+MODEL_ALIASES = {"bge-small-zh-v1.5": "BAAI/bge-small-zh-v1.5"}
+
+
 def _embed_local(texts: list[str], model: str) -> list[list[float]]:
     from fastembed import TextEmbedding
 
-    embedder = TextEmbedding(model_name=model)
+    embedder = TextEmbedding(model_name=MODEL_ALIASES.get(model, model))
     return [list(map(float, vec)) for vec in embedder.embed(texts)]
 
 
@@ -158,8 +161,18 @@ def search(config: Config, query: str, top_k: int | None = None) -> list[dict[st
         return []
     vector = embed(config, [query])[0]
     rows = table.search(vector).limit(limit).to_list()
-    return [
-        {"kind": row.get("kind"), "id": int(row.get("item_id", 0)), "text": row.get("text", ""), "score": row.get("_distance")}
-        for row in rows
-        if int(row.get("item_id", 0)) > 0
-    ]
+    results = []
+    for row in rows:
+        if int(row.get("item_id", 0)) <= 0:
+            continue
+        distance = row.get("_distance")
+        score = 1.0 / (1.0 + float(distance)) if distance is not None else None
+        results.append(
+            {
+                "kind": row.get("kind"),
+                "id": int(row.get("item_id", 0)),
+                "text": row.get("text", ""),
+                "score": score,
+            }
+        )
+    return results

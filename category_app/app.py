@@ -652,7 +652,7 @@ class Window(Gtk.ApplicationWindow):
                 self._search_add_header(f"语义结果（{len(semantic_hits)}）")
                 for item in semantic_hits:
                     score = item.get("score")
-                    suffix = f"  ·  {score:.3f}" if isinstance(score, (int, float)) else ""
+                    suffix = f"  ·  相似度 {score:.3f}" if isinstance(score, (int, float)) else ""
                     btn = Gtk.Button(label=f"{item['text']}  ·  {item['kind']}{suffix}")
                     btn.add_css_class("flat")
                     btn.set_halign(Gtk.Align.START)
@@ -1760,6 +1760,8 @@ class App(Gtk.Application):
         if self.demo_search:
             self.window.btn_search.set_active(True)
             self.window.search_entry.set_text(self.demo_search)
+            if "--semantic" in sys.argv and self.window.semantic_star.get_sensitive():
+                self.window.semantic_star.set_active(True)
             self.window._do_search()
         if "--selftest" in sys.argv:
             GLib.timeout_add(400, self._selftest)
