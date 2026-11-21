@@ -46,15 +46,30 @@ def _spawn(argv: list[str], command: str) -> None:
     if exe is None:
         raise OpenError(f"找不到程序：{argv[0]}", command)
     try:
-        subprocess.Popen(
+        proc = subprocess.Popen(
             [exe, *argv[1:]],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             start_new_session=True,
         )
     except OSError as exc:
         raise OpenError(f"启动失败：{exc}", command) from exc
+    try:
+        code = proc.wait(timeout=0.4)
+    except subprocess.TimeoutExpired:
+        return
+    if code != 0:
+        detail = ""
+        if proc.stderr is not None:
+            try:
+                detail = proc.stderr.read().decode("utf-8", "replace").strip()
+            except OSError:
+                detail = ""
+        message = f"程序退出码 {code}"
+        if detail:
+            message += f"：{detail[:400]}"
+        raise OpenError(message, command)
 
 
 def system_open(path: Path) -> Result:

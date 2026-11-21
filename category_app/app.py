@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 from typing import Any, Callable
@@ -259,6 +260,13 @@ class Window(Gtk.ApplicationWindow):
             if path not in roots:
                 roots.append(path)
         return roots
+
+    def _root_for_opt(self, path: Path | str) -> Path | None:
+        target = Path(path).expanduser().resolve()
+        for root in self._root_paths():
+            if target == root or root in target.parents:
+                return root
+        return None
 
     def _root_for(self, path: Path | str) -> Path:
         target = Path(path).expanduser().resolve()
@@ -1653,6 +1661,15 @@ class Window(Gtk.ApplicationWindow):
         root = self._root_for(entry["path"])
         rel = Path(entry["path"]).relative_to(root)
 
+        for tag_name in tags:
+            with db.connect() as conn:
+                tag = actions.find_tag_by_name(conn, tag_name)
+            if tag is not None:
+                continue
+            candidates = self._similar_tags(tag_name)
+            if candidates and not self._confirm_similar(tag_name, candidates):
+                return
+
         def work(conn):
             ids = []
             for tag_name in tags:
@@ -1747,8 +1764,11 @@ class Window(Gtk.ApplicationWindow):
         if new.exists():
             self._error(f"已存在：{new}")
             return
+        if self._root_for_opt(new) is None:
+            self._error("目标目录不在已配置的根目录下，请先把它添加为外部目录")
+            return
         try:
-            old.rename(new)
+            shutil.move(str(old), str(new))
         except OSError as exc:
             self._error(f"移动失败：{exc}")
             return
@@ -1804,14 +1824,44 @@ class Window(Gtk.ApplicationWindow):
         try:
             result = openers.open_path(path, mime, self.config)
         except openers.OpenError as exc:
-            self._confirm(
-                "打开失败",
-                f"{exc}\n命令：{exc.command or '（无）'}",
-                lambda: self._system_open(path),
-                yes="用系统默认打开",
-            )
+            self._open_failed_dialog(path, exc)
             return
         self.status.set_text(f"已用 {result.label} 打开")
+
+    def _open_failed_dialog(self, path: Path, exc: openers.OpenError) -> None:
+        win = Gtk.Window(transient_for=self, modal=True, title="打开失败")
+        win.set_titlebar(Gtk.HeaderBar())
+        win.set_default_size(440, 220)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12); box.set_margin_bottom(12)
+        box.set_margin_start(12); box.set_margin_end(12)
+        message = Gtk.Label(label=f"无法使用登记的 opener 打开：{path.name}", xalign=0)
+        message.set_wrap(True)
+        box.append(message)
+        detail = Gtk.Expander(label="错误详情")
+        view = Gtk.TextView(editable=False, monospace=True)
+        view.get_buffer().set_text(
+            f"命令：{exc.command or '（无）'}\n错误：{exc}"
+        )
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_child(view)
+        scrolled.set_size_request(-1, 110)
+        detail.set_child(scrolled)
+        box.append(detail)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        buttons.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label="取消")
+        fallback = Gtk.Button(label="用系统默认打开")
+        fallback.add_css_class("suggested-action")
+        cancel.connect("clicked", lambda _b: win.close())
+        def use_system(_b):
+            win.close()
+            self._system_open(path)
+        fallback.connect("clicked", use_system)
+        buttons.append(cancel); buttons.append(fallback)
+        box.append(buttons)
+        win.set_child(box)
+        win.present()
 
     def _system_open(self, path: Path) -> None:
         try:
@@ -2037,10 +2087,13 @@ class Window(Gtk.ApplicationWindow):
         if new.exists():
             self._error(f"已存在：{new}")
             return
+        if self._root_for_opt(new) is None:
+            self._error("目标目录不在已配置的根目录下，请先把它添加为外部目录")
+            return
         old_root = self._root_for(old)
         old_rel = old.relative_to(old_root).as_posix()
         try:
-            old.rename(new)
+            shutil.move(str(old), str(new))
         except OSError as exc:
             self._error(f"移动失败：{exc}")
             return
@@ -2152,6 +2205,8 @@ class App(Gtk.Application):
         if self.window is None:
             self.window = Window(self)
         self.window.present()
+        if "--opener-demo" in sys.argv:
+            GLib.timeout_add(400, self._opener_demo)
         if "--tag-demo-confirm" in sys.argv:
             self.window._confirm_similar = lambda name, candidates: True
         if "--tag-demo" in sys.argv or "--tag-demo-confirm" in sys.argv:
@@ -2170,6 +2225,13 @@ class App(Gtk.Application):
             self.window._do_search()
         if "--selftest" in sys.argv:
             GLib.timeout_add(400, self._selftest)
+
+    def _opener_demo(self) -> bool:
+        assert self.window is not None
+        path = Path("/tmp/category-opener-demo.md")
+        path.write_text("demo", encoding="utf-8")
+        self.window._open_external(path, "text/markdown")
+        return False
 
     def _tag_demo(self) -> bool:
         assert self.window is not None
