@@ -220,3 +220,42 @@ def register_tree(
             continue
         created.append(rel)
     return {"created": created, "skipped": skipped}
+
+
+def delete_tree_records(
+    conn: psycopg.Connection[Any],
+    root_key: str | Path,
+    rel_path: str | Path,
+) -> int:
+    rel = Path(rel_path).as_posix().strip("/")
+    rows = db.rows(
+        conn,
+        """
+        delete from category.file
+        where root_key = %s and (rel_path = %s or rel_path like %s)
+        returning file_id
+        """,
+        (str(root_key), rel, f"{rel}/%"),
+    )
+    return len(rows)
+
+
+def move_tree_records(
+    conn: psycopg.Connection[Any],
+    root_key: str | Path,
+    old_rel: str | Path,
+    new_rel: str | Path,
+) -> int:
+    old = Path(old_rel).as_posix().strip("/")
+    new = Path(new_rel).as_posix().strip("/")
+    rows = db.rows(
+        conn,
+        """
+        update category.file
+        set rel_path = %s || substr(rel_path, length(%s) + 1)
+        where root_key = %s and (rel_path = %s or rel_path like %s)
+        returning file_id
+        """,
+        (new, old, str(root_key), old, f"{old}/%"),
+    )
+    return len(rows)

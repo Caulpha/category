@@ -44,6 +44,7 @@ def _defaults() -> dict[str, Any]:
             "top_k": TOP_K_DEFAULT,
         },
         "openers": [],
+        "real_roots": [],
         "virtual_roots": [],
         "search_trees": [],
         "ui": {"width": 1200, "height": 800},
@@ -135,6 +136,15 @@ class Config:
             clean.append(entry)
         self.data["openers"] = clean
 
+        real = self.data.setdefault("real_roots", [])
+        clean_real: list[str] = []
+        for item in real if isinstance(real, list) else []:
+            if isinstance(item, str) and item.strip():
+                path = str(Path(item).expanduser().resolve())
+                if path not in clean_real:
+                    clean_real.append(path)
+        self.data["real_roots"] = clean_real
+
         roots = self.data.setdefault("virtual_roots", [])
         seen: set[int] = set()
         unique: list[int] = []
@@ -148,6 +158,17 @@ class Config:
             self.data["search_trees"] = []
         if not isinstance(self.data.get("ui"), dict):
             self.data["ui"] = {"width": 1200, "height": 800}
+
+    # -- 实目录根 -----------------------------------------------------
+    def add_real_root(self, path: Path | str) -> None:
+        item = str(Path(path).expanduser().resolve())
+        roots = self.data.setdefault("real_roots", [])
+        if item not in roots:
+            roots.append(item)
+
+    def remove_real_root(self, path: Path | str) -> None:
+        item = str(Path(path).expanduser().resolve())
+        self.data["real_roots"] = [x for x in self.data.get("real_roots", []) if x != item]
 
     # -- 语义搜索 -----------------------------------------------------
     @property

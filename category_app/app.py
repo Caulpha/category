@@ -28,7 +28,8 @@ class Window(Gtk.ApplicationWindow):
         self.set_default_size(1200, 800)
         self.config = cfg.Config()
         self.current_dir = service.MANAGED_ROOT
-        self.entries: list[dict[str, Any]] = []
+        self.expanded: set[str] = {str(service.MANAGED_ROOT.resolve())}
+        self.rows: list[Gtk.ListBoxRow] = []
         self.tabs: list[dict[str, Any]] = []
         self.current_tab = -1
         self._page_seq = 0
@@ -115,8 +116,6 @@ class Window(Gtk.ApplicationWindow):
         sw.set_vexpand(True)
         self.list = Gtk.ListBox()
         self.list.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        self.list.connect("row-selected", self._on_row_selected)
-        self.list.connect("row-activated", self._on_row_activated)
         sw.set_child(self.list)
         left.append(sw)
         outer.set_start_child(left)
@@ -164,58 +163,138 @@ class Window(Gtk.ApplicationWindow):
         self.set_child(root)
 
     # -- 目录 ---------------------------------------------------------
+    def _root_paths(self) -> list[Path]:
+        roots = [service.MANAGED_ROOT.resolve()]
+        for item in self.config.data.get("real_roots", []):
+            path = Path(item).expanduser().resolve()
+            if path not in roots:
+                roots.append(path)
+        return roots
+
+    def _root_for(self, path: Path | str) -> Path:
+        target = Path(path).expanduser().resolve()
+        for root in self._root_paths():
+            if target == root or root in target.parents:
+                return root
+        return service.MANAGED_ROOT.resolve()
+
     def refresh(self, path: Path | None = None) -> None:
-        self.current_dir = path or self.current_dir
+        self._render_tree()
+
+    def _render_tree(self) -> None:
         self._suppress_select = True
         child = self.list.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
             self.list.remove(child)
             child = nxt
+        self.rows: list[Gtk.ListBoxRow] = []
+        for root in self._root_paths():
+            self._render_dir(root, 0)
+        self._suppress_select = False
+        self.crumb.set_text("目录")
+        expanded = len(self.expanded)
+        self.status.set_text(f"{len(self._root_paths())} 个根 · 展开 {expanded} 个目录 · {len(self.rows)} 行")
+
+    def _render_dir(self, path: Path, depth: int) -> None:
+        key = str(path.resolve())
+        row = self._row(
+            {
+                "name": path.name or str(path),
+                "path": str(path),
+                "is_dir": True,
+                "registered": False,
+                "file_id": None,
+                "mime": None,
+                "tag_count": 0,
+            },
+            depth,
+            dir_open=key in self.expanded,
+        )
+        self.list.append(row)
+        self.rows.append(row)
+        if key not in self.expanded:
+            return
         try:
             with db.connect() as conn:
-                data = service.list_dir(conn, self.current_dir)
+                data = service.list_dir(conn, path)
         except Exception as exc:
-            data = {"entries": [], "error": f"数据库不可用：{exc}", "path": str(self.current_dir)}
-        self.entries = data.get("entries", [])
-        self.current_root = str(data.get("root", self.current_dir))
-        self.crumb.set_text(str(data.get("path", self.current_dir)))
-        for entry in self.entries:
-            self.list.append(self._row(entry))
-        self._suppress_select = False
-        self._set_status(data)
-        if self.entries:
-            self.list.select_row(self.list.get_row_at_index(0))
+            note = Gtk.ListBoxRow()
+            note.set_activatable(False)
+            label = Gtk.Label(label=f"读取失败：{exc}", xalign=0, wrap=True)
+            label.add_css_class("dim-label")
+            label.set_margin_start(10 + (depth + 1) * 16)
+            note.set_child(label)
+            self.list.append(note)
+            self.rows.append(note)
+            return
+        entries = sorted(data["entries"], key=lambda e: (not e["is_dir"], e["name"].lower()))
+        for entry in entries:
+            if entry["is_dir"]:
+                if entry.get("is_symlink"):
+                    row = self._row(entry, depth + 1)
+                    self.list.append(row)
+                    self.rows.append(row)
+                else:
+                    self._render_dir(Path(entry["path"]), depth + 1)
+            else:
+                row = self._row(entry, depth + 1)
+                self.list.append(row)
+                self.rows.append(row)
 
-    def _row(self, entry: dict[str, Any]) -> Gtk.ListBoxRow:
+    def _row(self, entry: dict[str, Any], depth: int = 0, dir_open: bool = False) -> Gtk.ListBoxRow:
         row = Gtk.ListBoxRow()
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        box.set_margin_start(10)
+        box.set_margin_start(10 + depth * 16)
         box.set_margin_end(8)
-        box.set_margin_top(4)
-        box.set_margin_bottom(4)
-        icon = Gtk.Image.new_from_icon_name(
-            "folder-symbolic" if entry["is_dir"] else "text-x-generic-symbolic"
-        )
-        box.append(icon)
+        box.set_margin_top(3)
+        box.set_margin_bottom(3)
+        if entry["is_dir"]:
+            icon_name = "folder-open-symbolic" if dir_open else "folder-symbolic"
+        else:
+            icon_name = "text-x-generic-symbolic"
+        box.append(Gtk.Image.new_from_icon_name(icon_name))
         label = Gtk.Label(label=entry["name"], xalign=0, ellipsize=3)
         label.set_hexpand(True)
         box.append(label)
         if entry["is_dir"]:
-            badge = "…"
+            badge = "．" if entry.get("is_symlink") else ""
         elif entry["registered"]:
             badge = f"{entry['tag_count']} 标签"
         else:
             badge = "未登记"
-        tag = Gtk.Label(label=badge)
-        tag.add_css_class("dim-label")
-        box.append(tag)
+        if badge:
+            tag = Gtk.Label(label=badge)
+            tag.add_css_class("dim-label")
+            box.append(tag)
         row.set_child(box)
         row.entry = entry  # type: ignore[attr-defined]
-        click = Gtk.GestureClick()
-        click.set_button(3)
-        click.connect("pressed", lambda _g, _n, _x, _y, r=row: self._context_menu(r))
-        row.add_controller(click)
+
+        left = Gtk.GestureClick()
+        left.set_button(1)
+        def on_left(_gesture, n_press, _x, _y, r=row):
+            item = getattr(r, "entry", None)
+            if item is None:
+                return
+            if item["is_dir"]:
+                key = str(Path(item["path"]).resolve())
+                if key in self.expanded:
+                    self.expanded.discard(key)
+                else:
+                    self.expanded.add(key)
+                self.refresh()
+                return
+            if n_press >= 2:
+                self.open_entry(item, new_tab=False)
+            else:
+                self.list.select_row(r)
+        left.connect("released", on_left)
+        row.add_controller(left)
+
+        right = Gtk.GestureClick()
+        right.set_button(3)
+        right.connect("pressed", lambda _g, _n, _x, _y, r=row: self._context_menu(r))
+        row.add_controller(right)
         return row
 
     def _on_row_selected(self, _list: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
@@ -367,6 +446,13 @@ class Window(Gtk.ApplicationWindow):
         heading = Gtk.Label(label=f["original_name"], xalign=0, wrap=True)
         heading.add_css_class("title-2")
         box.append(heading)
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        path = Path(f["root_key"]) / f["rel_path"]
+        open_btn = Gtk.Button(label="用外部程序打开")
+        open_btn.set_halign(Gtk.Align.START)
+        open_btn.connect("clicked", lambda _b, p=path, m=f["mime"]: self._open_external(p, m))
+        top.append(open_btn)
+        box.append(top)
         meta = Gtk.Label(
             label=f"{f['rel_path']} · {f['mime'] or '未知类型'} · id {f['file_id']}",
             xalign=0,
@@ -500,12 +586,15 @@ class Window(Gtk.ApplicationWindow):
             items += [
                 ("新建文件…", lambda: self._new_file(Path(entry["path"]))),
                 ("新建目录…", lambda: self._new_dir(Path(entry["path"]))),
+                ("重命名…", lambda: self._rename_dir(entry)),
+                ("删除目录…", lambda: self._delete_dir(entry)),
                 ("复制路径", lambda: self._copy(entry["path"])),
             ]
+            if entry["path"] in self.config.data.get("real_roots", []):
+                items.append(("从列表移除", lambda: self._remove_root(entry["path"])))
         else:
             if entry["registered"]:
                 items += [
-                    ("打开", lambda: self._open_entry_file(entry)),
                     ("注销…", lambda: self._unregister(entry)),
                     ("重命名…", lambda: self._rename(entry)),
                 ]
@@ -525,8 +614,16 @@ class Window(Gtk.ApplicationWindow):
         self.get_clipboard().set(text)
         self.status.set_text(f"已复制：{text}")
 
+    def _target_dir(self) -> Path:
+        row = self.list.get_selected_row()
+        entry = getattr(row, "entry", None) if row is not None else None
+        if entry:
+            path = Path(entry["path"])
+            return path if entry["is_dir"] else path.parent
+        return service.MANAGED_ROOT.resolve()
+
     def _new_file(self, directory: Path | None = None) -> None:
-        base = directory or self.current_dir
+        base = directory or self._target_dir()
         self._form("新建文件", [("文件名", "")], lambda values: self._create_file(base, values["文件名"]))
 
     def _create_file(self, base: Path, name: str) -> None:
@@ -543,7 +640,7 @@ class Window(Gtk.ApplicationWindow):
         except OSError as exc:
             self._error(f"创建失败：{exc}")
             return
-        root = Path(self.current_root)
+        root = self._root_for(path)
         rel = path.relative_to(root)
         self._run(
             lambda conn: actions.create_file_record(
@@ -553,7 +650,7 @@ class Window(Gtk.ApplicationWindow):
         )
 
     def _new_dir(self, directory: Path | None = None) -> None:
-        base = directory or self.current_dir
+        base = directory or self._target_dir()
         self._form("新建目录", [("目录名", "")], lambda values: self._create_dir(base, values["目录名"]))
 
     def _create_dir(self, base: Path, name: str) -> None:
@@ -580,10 +677,15 @@ class Window(Gtk.ApplicationWindow):
         if not path.exists():
             self._error(f"目录不存在：{path}")
             return
-        self._run(
-            lambda conn: actions.register_tree(conn, path),
-            success=f"已扫描登记：{path}",
-        )
+        if not self._run(lambda conn: actions.register_tree(conn, path), success=f"已扫描登记：{path}"):
+            return
+        self.config.add_real_root(path)
+        try:
+            self.config.save()
+        except Exception as exc:
+            self._error(f"配置保存失败：{exc}")
+        self.expanded.add(str(path.resolve()))
+        self.refresh()
 
     def _register(self, entry: dict[str, Any]) -> None:
         default = entry["name"]
@@ -596,7 +698,7 @@ class Window(Gtk.ApplicationWindow):
     def _do_register(self, entry: dict[str, Any], values: dict[str, str]) -> None:
         name = values["文件名"].strip() or entry["name"]
         tags = [x.strip() for x in values["标签（逗号分隔，可空）"].split(",") if x.strip()]
-        root = Path(self.current_root)
+        root = self._root_for(entry["path"])
         rel = Path(entry["path"]).relative_to(root)
 
         def work(conn):
@@ -666,7 +768,7 @@ class Window(Gtk.ApplicationWindow):
         except OSError as exc:
             self._error(f"重命名失败：{exc}")
             return
-        root = Path(self.current_root)
+        root = self._root_for(new)
         rel = new.relative_to(root)
 
         def work(conn):
@@ -871,6 +973,73 @@ class Window(Gtk.ApplicationWindow):
         win.set_child(box)
         win.present()
 
+
+    def _rename_dir(self, entry: dict[str, Any]) -> None:
+        self._form(
+            "重命名目录",
+            [("新目录名", entry["name"])],
+            lambda values: self._do_rename_dir(entry, values["新目录名"]),
+        )
+
+    def _do_rename_dir(self, entry: dict[str, Any], new_name: str) -> None:
+        new_name = new_name.strip()
+        if not new_name or new_name == entry["name"]:
+            return
+        old = Path(entry["path"])
+        if old == service.MANAGED_ROOT.resolve():
+            self._error("受管根目录不能重命名")
+            return
+        new = old.with_name(new_name)
+        if new.exists():
+            self._error(f"已存在：{new}")
+            return
+        root = self._root_for(old)
+        old_rel = old.relative_to(root)
+        new_rel = new.relative_to(root)
+        try:
+            old.rename(new)
+        except OSError as exc:
+            self._error(f"重命名失败：{exc}")
+            return
+        def work(conn):
+            actions.move_tree_records(conn, root, old_rel, new_rel)
+        self._run(work, success=f"已重命名目录：{new_name}")
+
+    def _delete_dir(self, entry: dict[str, Any]) -> None:
+        path = Path(entry["path"])
+        if path == service.MANAGED_ROOT.resolve():
+            self._error("受管根目录不能删除")
+            return
+        def really():
+            import shutil
+            root = self._root_for(path)
+            rel = path.relative_to(root)
+            def work(conn):
+                actions.delete_tree_records(conn, root, rel)
+            if not self._run(work):
+                return
+            try:
+                shutil.rmtree(path)
+            except OSError as exc:
+                self._error(f"删除目录失败：{exc}")
+                return
+            self.refresh()
+        self._confirm(
+            "删除目录",
+            f"{path} 及其中的所有文件、子目录都会被删除并注销，不能撤销。",
+            really,
+        )
+
+    def _remove_root(self, path: str) -> None:
+        self.config.remove_real_root(path)
+        try:
+            self.config.save()
+        except Exception as exc:
+            self._error(f"配置保存失败：{exc}")
+            return
+        self.expanded.discard(str(Path(path).resolve()))
+        self.refresh()
+
     def _on_close(self, *_args) -> bool:
         return False
 
@@ -892,11 +1061,13 @@ class App(Gtk.Application):
         w = self.window
         w.refresh()
         assert w.crumb.get_text()
-        if w.entries:
-            entry = w.entries[0]
-            w.open_entry(entry, new_tab=True)
+        file_row = next(
+            (r for r in w.rows if getattr(r, "entry", None) and not r.entry["is_dir"]),
+            None,
+        )
+        if file_row is not None:
+            w.open_entry(file_row.entry, new_tab=True)
             assert w.tabs, "标签页没有建立"
-            assert w.current_tab >= 0
             while w.tabs:
                 w._close_tab(0)
             assert w.current_tab == -1
