@@ -2499,7 +2499,10 @@ class Window(Gtk.ApplicationWindow):
 
 class App(Gtk.Application):
     def __init__(self) -> None:
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        app_id = APP_ID
+        if "--selftest" in sys.argv:
+            app_id = f"{APP_ID}.selftest.t{os.getpid():x}"
+        super().__init__(application_id=app_id, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.window: Window | None = None
         self.demo_search = ""
         self._pending_search = ""
