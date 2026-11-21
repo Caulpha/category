@@ -1822,10 +1822,18 @@ class Window(Gtk.ApplicationWindow):
         if not raw.strip():
             return
         if path.is_file():
-            self._error("这是一个文件路径，请选择目录")
+            self._confirm(
+                "添加文件",
+                f"这是文件路径，要复制到受管目录并登记吗？\n{path}",
+                lambda: self._adopt_file(path),
+            )
             return
         if not path.exists():
-            self._error(f"目录不存在：{path}")
+            self._confirm(
+                "创建目录",
+                f"目录不存在，要递归创建后添加吗？\n{path}",
+                lambda: self._create_and_add_dir(path),
+            )
             return
         if not self._run(lambda conn: actions.register_tree(conn, path), success=f"已扫描登记：{path}"):
             return
@@ -1836,6 +1844,44 @@ class Window(Gtk.ApplicationWindow):
             self._error(f"配置保存失败：{exc}")
         self.expanded.add(str(path.resolve()))
         self.refresh()
+
+    def _create_and_add_dir(self, path: Path) -> None:
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            self._error(f"创建失败：{exc}")
+            return
+        if not self._run(lambda conn: actions.register_tree(conn, path), success=f"已创建并扫描：{path}"):
+            return
+        self.config.add_real_root(path)
+        try:
+            self.config.save()
+        except Exception as exc:
+            self._error(f"配置保存失败：{exc}")
+        self.expanded.add(str(path.resolve()))
+        self.refresh()
+
+    def _adopt_file(self, source: Path) -> None:
+        service.ensure_managed_dirs()
+        dest = service.DEFAULT_DIR / source.name
+        if dest.exists():
+            self._error(f"受管目录里已有同名文件：{dest}")
+            return
+        try:
+            shutil.copy2(source, dest)
+        except OSError as exc:
+            self._error(f"复制失败：{exc}")
+            return
+
+        def work(conn):
+            actions.create_file_record(
+                conn,
+                root_key=service.MANAGED_ROOT,
+                rel_path=Path("default") / source.name,
+                original_name=source.name,
+            )
+
+        self._run(work, success=f"已复制并登记：{dest}")
 
     def _register(self, entry: dict[str, Any]) -> None:
         default = entry["name"]
