@@ -471,6 +471,24 @@ class Window(Gtk.ApplicationWindow):
             for node in nodes:
                 row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
                 row.set_margin_start(depth * 12)
+                children = node.get("children") or []
+                if children:
+                    open_now = node["id"] in self.search_expanded
+                    arrow = Gtk.Button(icon_name="pan-down-symbolic" if open_now else "pan-end-symbolic")
+                    arrow.add_css_class("flat")
+                    arrow.set_can_focus(False)
+                    def toggle(_b, n=node):
+                        if n["id"] in self.search_expanded:
+                            self.search_expanded.discard(n["id"])
+                        else:
+                            self.search_expanded.add(n["id"])
+                        self._render_search_tree()
+                    arrow.connect("clicked", toggle)
+                    row.append(arrow)
+                else:
+                    spacer = Gtk.Box()
+                    spacer.set_size_request(26, -1)
+                    row.append(spacer)
                 label = Gtk.Button(label=node.get("query") or "（空）")
                 label.add_css_class("flat")
                 label.set_hexpand(True)
@@ -482,17 +500,20 @@ class Window(Gtk.ApplicationWindow):
                 for icon, handler, tip in (
                     ("edit-copy-symbolic", lambda _b, n=node: self._fork_node(n), "fork 一份配置"),
                     ("list-add-symbolic", lambda _b, n=node: self._add_child_node(n), "增加子节点"),
-                    ("emblem-system-symbolic", lambda _b, n=node: self._node_settings(n), "配置"),
+                    ("emblem-system-symbolic", None, "配置"),
                 ):
                     btn = Gtk.Button(icon_name=icon)
                     btn.add_css_class("flat")
                     btn.set_can_focus(False)
                     btn.set_tooltip_text(tip)
-                    btn.connect("clicked", handler)
+                    if handler is None:
+                        btn.connect("clicked", lambda _b, n=node, a=btn: self._node_settings(n, a))
+                    else:
+                        btn.connect("clicked", handler)
                     row.append(btn)
                 self.tree_box.append(row)
-                if node.get("children"):
-                    walk(node["children"], depth + 1)
+                if children and node["id"] in self.search_expanded:
+                    walk(children, depth + 1)
 
         walk(self.search_nodes, 0)
 
@@ -523,7 +544,7 @@ class Window(Gtk.ApplicationWindow):
         self._save_search_tree()
         self._render_search_tree()
 
-    def _node_settings(self, node: dict[str, Any]) -> None:
+    def _node_settings(self, node: dict[str, Any], anchor: Gtk.Widget | None = None) -> None:
         pop = Gtk.Popover()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         box.set_margin_top(6); box.set_margin_bottom(6)
@@ -543,7 +564,6 @@ class Window(Gtk.ApplicationWindow):
             check.connect("toggled", toggled)
             box.append(check)
         pop.set_child(box)
-        anchor = self.tree_box.get_last_child()
         if anchor is not None:
             pop.set_parent(anchor)
             pop.popup()
