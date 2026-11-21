@@ -362,17 +362,35 @@ def basic_search(conn: psycopg.Connection[Any], q: str, limit: int = 200) -> dic
         """,
         (needle, needle, limit),
     )
-    tags = db.rows(
+    tags_name = db.rows(
         conn,
         """
         select tag_id, tag_name, tag_info from category.tag
-        where tag_name ilike %s or coalesce(tag_info, '') ilike %s
+        where tag_name ilike %s
         order by lower(tag_name)
         limit %s
         """,
-        (needle, needle, limit),
+        (needle, limit),
     )
-    return {"files": files, "tags": tags}
+    tags_info = db.rows(
+        conn,
+        """
+        select tag_id, tag_name, tag_info from category.tag
+        where coalesce(tag_info, '') ilike %s
+        order by lower(tag_name)
+        limit %s
+        """,
+        (needle, limit),
+    )
+    seen: set[int] = set()
+    tags: list[dict[str, Any]] = []
+    for row in [*tags_name, *tags_info]:
+        tag_id = int(row["tag_id"])
+        if tag_id in seen:
+            continue
+        seen.add(tag_id)
+        tags.append(row)
+    return {"files": files, "tags": tags, "tags_name": tags_name, "tags_info": tags_info}
 
 
 def relation_search(

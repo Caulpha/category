@@ -42,6 +42,7 @@ def _defaults() -> dict[str, Any]:
             "backend": "local",
             "model": "bge-small-zh-v1.5",
             "top_k": TOP_K_DEFAULT,
+            "indexed": False,
         },
         "openers": [],
         "real_roots": [],

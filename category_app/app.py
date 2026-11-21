@@ -36,6 +36,15 @@ class Window(Gtk.ApplicationWindow):
         self._page_seq = 0
         self._suppress_select = False
 
+        provider = Gtk.CssProvider()
+        provider.load_from_string(
+            ".chip { border-radius: 999px; padding: 2px 10px; min-height: 22px; background-color: alpha(currentColor, 0.08); border: 1px solid alpha(currentColor, 0.16); }"
+        )
+        display = Gdk.Display.get_default()
+        if display is not None:
+            Gtk.StyleContext.add_provider_for_display(
+                display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
         self._build_titlebar()
         self._build_body()
         self.connect("close-request", self._on_close)
@@ -722,31 +731,6 @@ class Window(Gtk.ApplicationWindow):
         basic = data["basic"]
         related = data["related"]
         self._render_search_tree()
-        self._search_add_header(f"文件（{len(basic['files'])}）")
-        for f in basic["files"]:
-            btn = Gtk.Button(label=f["original_name"] or f["rel_path"])
-            btn.add_css_class("flat")
-            btn.set_halign(Gtk.Align.START)
-            btn.connect("clicked", lambda _b, fid=f["file_id"]: self._open_file(fid))
-            self.search_results.append(btn)
-        self._search_add_header(f"标签（{len(basic['tags'])}）")
-        for t in basic["tags"]:
-            btn = Gtk.Button(label=t["tag_name"])
-            btn.add_css_class("flat")
-            btn.set_halign(Gtk.Align.START)
-            btn.connect("clicked", lambda _b, tid=t["tag_id"]: self._open_tag(tid))
-            self.search_results.append(btn)
-        if positions:
-            self._search_add_header(f"关系结果（{len(related)}）")
-            for item in related:
-                btn = Gtk.Button(label=f"{item['name']}  ·  {item['detail']}")
-                btn.add_css_class("flat")
-                btn.set_halign(Gtk.Align.START)
-                if item["kind"] == "file":
-                    btn.connect("clicked", lambda _b, i=item["id"]: self._open_file(i))
-                else:
-                    btn.connect("clicked", lambda _b, i=item["id"]: self._open_tag(i))
-                self.search_results.append(btn)
         semantic_hits: list[dict[str, Any]] = []
         if self.semantic_star.get_active():
             try:
@@ -755,19 +739,79 @@ class Window(Gtk.ApplicationWindow):
                 self.status.set_text(f"语义搜索不可用：{exc}")
             except Exception as exc:
                 self.status.set_text(f"语义搜索失败：{exc}")
-            else:
-                self._search_add_header(f"语义结果（{len(semantic_hits)}）")
-                for item in semantic_hits:
-                    score = item.get("score")
-                    suffix = f"  ·  相似度 {score:.3f}" if isinstance(score, (int, float)) else ""
-                    btn = Gtk.Button(label=f"{item['text']}  ·  {item['kind']}{suffix}")
-                    btn.add_css_class("flat")
-                    btn.set_halign(Gtk.Align.START)
-                    if item["kind"] == "file":
-                        btn.connect("clicked", lambda _b, i=item["id"]: self._open_file(i))
-                    else:
-                        btn.connect("clicked", lambda _b, i=item["id"]: self._open_tag(i))
-                    self.search_results.append(btn)
+
+        sem_files = [h for h in semantic_hits if h.get("kind") == "file"]
+        sem_names = [h for h in semantic_hits if h.get("kind") == "tag_name"]
+        sem_infos = [h for h in semantic_hits if h.get("kind") == "tag_info"]
+        tag_ids = {int(h["id"]) for h in [*sem_names, *sem_infos]}
+        names: dict[int, str] = {}
+        if tag_ids:
+            with db.connect() as conn:
+                rows = db.rows(
+                    conn,
+                    "select tag_id, tag_name from category.tag where tag_id = any(%s)",
+                    (list(tag_ids),),
+                )
+            names = {int(row["tag_id"]): row["tag_name"] for row in rows}
+
+        def score_text(hit: dict[str, Any]) -> str:
+            score = hit.get("score")
+            if isinstance(score, (int, float)):
+                return f"{hit.get('text', '')} · {score:.3f}"
+            return str(hit.get("text", ""))
+
+        def chips(entries: list[tuple[str, Callable[[], None]]]) -> None:
+            if not entries:
+                return
+            flow = Gtk.FlowBox()
+            flow.set_selection_mode(Gtk.SelectionMode.NONE)
+            flow.set_max_children_per_line(8)
+            flow.set_column_spacing(4)
+            flow.set_row_spacing(4)
+            flow.set_margin_start(4)
+            flow.set_margin_end(4)
+            for label, handler in entries:
+                btn = Gtk.Button(label=label)
+                btn.add_css_class("chip")
+                btn.add_css_class("flat")
+                btn.set_halign(Gtk.Align.START)
+                btn.connect("clicked", lambda _b, h=handler: h())
+                flow.append(btn)
+            self.search_results.append(flow)
+
+        self._search_add_header(
+            f"文件：模糊（{len(basic['files'])}）· 语义（{len(sem_files)}）"
+        )
+        chips([((f["original_name"] or f["rel_path"]), lambda fid=int(f["file_id"]): self._open_file(fid)) for f in basic["files"]])
+        chips([(score_text(h), lambda fid=int(h["id"]): self._open_file(fid)) for h in sem_files])
+
+        self._search_add_header(
+            f"标签：名称模糊（{len(basic.get('tags_name', []))}）· 名称语义（{len(sem_names)}）"
+            f"· 备注模糊（{len(basic.get('tags_info', []))}）· 备注语义（{len(sem_infos)}）"
+        )
+        chips([(t["tag_name"], lambda tid=int(t["tag_id"]): self._open_tag(tid)) for t in basic.get("tags_name", [])])
+        chips([(f"{names.get(int(h['id']), h.get('text', ''))} · {h['score']:.3f}", lambda tid=int(h["id"]): self._open_tag(tid)) for h in sem_names])
+        chips([(t["tag_name"], lambda tid=int(t["tag_id"]): self._open_tag(tid)) for t in basic.get("tags_info", [])])
+        chips([(f"{names.get(int(h['id']), h.get('text', ''))} · {h['score']:.3f}", lambda tid=int(h["id"]): self._open_tag(tid)) for h in sem_infos])
+
+        order = [("file_tag", "（文件, 标签）"), ("file_file_tag", "（文件, 文件, 标签）"), ("tag_tag_tag", "（标签, 标签, 标签）")]
+        if positions:
+            for key, label in order:
+                group = [item for item in related if item.get("position") == key]
+                self._search_add_header(f"关系 {label}（{len(group)}）")
+                chips([
+                    (f"{item['name']} · {item['detail']}",
+                     (lambda i=int(item["id"]): self._open_file(i)) if item["kind"] == "file" else (lambda i=int(item["id"]): self._open_tag(i)))
+                    for item in group
+                ])
+        elif related:
+            self._search_add_header(f"关系结果（{len(related)}）")
+            chips([
+                (f"{item['name']} · {item['detail']}",
+                 (lambda i=int(item["id"]): self._open_file(i)) if item["kind"] == "file" else (lambda i=int(item["id"]): self._open_tag(i)))
+                for item in related
+            ])
+
         self.status.set_text(
             f"「{q}」：{len(basic['files'])} 个文件 · {len(basic['tags'])} 个标签 · "
             f"{len(related)} 条关系结果 · {len(semantic_hits)} 条语义结果"
@@ -802,6 +846,11 @@ class Window(Gtk.ApplicationWindow):
         except Exception as exc:
             self.status.set_text(f"语义索引回填失败：{exc}")
         else:
+            self.config.data.setdefault("semantic", {})["indexed"] = True
+            try:
+                self.config.save()
+            except Exception:
+                pass
             self.status.set_text(f"语义索引已回填：{len(tags)} 个标签 · {len(files)} 个文件")
 
     def _refresh_semantic_state(self) -> None:
@@ -2217,6 +2266,10 @@ class App(Gtk.Application):
             self.window.btn_plugin.set_active(True)
         if "--settings" in sys.argv:
             GLib.timeout_add(300, self._open_settings)
+        if "--reindex" in sys.argv:
+            self.window._semantic_backfill()
+        if "--semantic" in sys.argv:
+            self.window.semantic_star.set_active(True)
         if self.demo_search:
             self.window.btn_search.set_active(True)
             self.window.search_entry.set_text(self.demo_search)

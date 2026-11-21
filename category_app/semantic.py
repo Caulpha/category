@@ -94,8 +94,8 @@ def _open_table(config: Config):
     root = _data_root()
     root.mkdir(parents=True, exist_ok=True)
     database = lancedb.connect(str(root))
-    if "items" in database.table_names():
-        return database.open_table("items")
+    if TABLE in database.table_names():
+        return database.open_table(TABLE)
     return None
 
 
@@ -107,7 +107,10 @@ def _table_for(config: Config, rows: list[dict[str, Any]]):
         return table
     root = _data_root()
     database = lancedb.connect(str(root))
-    return database.create_table("items", data=rows)
+    return database.create_table(TABLE, data=rows)
+
+
+TABLE = "items_v2"
 
 
 def _text_for_tag(tag: dict[str, Any]) -> str:
@@ -118,16 +121,25 @@ def upsert_tags(config: Config, tags: list[dict[str, Any]]) -> None:
     _require(config)
     if not tags:
         return
-    vectors = embed(config, [_text_for_tag(t) for t in tags])
+    texts: list[str] = []
+    keys: list[tuple[dict[str, Any], str]] = []
+    for tag in tags:
+        texts.append(tag["tag_name"])
+        keys.append((tag, "tag_name"))
+        info = (tag.get("tag_info") or "").strip()
+        if info:
+            texts.append(info)
+            keys.append((tag, "tag_info"))
+    vectors = embed(config, texts)
     rows = [
         {
-            "key": f"tag:{int(t['tag_id'])}",
-            "kind": "tag",
-            "item_id": int(t["tag_id"]),
-            "text": _text_for_tag(t),
+            "key": f"tag:{int(tag['tag_id'])}:{kind}",
+            "kind": kind,
+            "item_id": int(tag["tag_id"]),
+            "text": text,
             "vector": v,
         }
-        for t, v in zip(tags, vectors)
+        for (tag, kind), text, v in zip(keys, texts, vectors)
     ]
     table = _table_for(config, rows)
     table.merge_insert("key").when_matched_update_all().when_not_matched_insert_all().execute(rows)
