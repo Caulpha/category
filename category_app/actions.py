@@ -259,3 +259,43 @@ def move_tree_records(
         (new, old, str(root_key), old, f"{old}/%"),
     )
     return len(rows)
+
+
+def ensure_relation(
+    conn: psycopg.Connection[Any],
+    tag_id: int,
+    *,
+    transitive: bool = False,
+    reflexive: bool = False,
+    is_symmetric: bool = False,
+    is_belong: bool = False,
+) -> None:
+    """虚根必须能在 tag_rel.rel 里被引用：确保 relation 有一行。"""
+    db.rows(
+        conn,
+        """
+        insert into category.relation (tag_id, transitive, reflexive, is_symmetric, is_belong)
+        values (%s, %s, %s, %s, %s)
+        on conflict (tag_id) do nothing
+        """,
+        (tag_id, transitive, reflexive, is_symmetric, is_belong),
+    )
+
+
+def add_tag_edge(
+    conn: psycopg.Connection[Any],
+    src: int,
+    dst: int,
+    rel: int,
+) -> None:
+    if src == dst:
+        raise ActionError("虚目录不能把自己作为子目录")
+    db.rows(
+        conn,
+        """
+        insert into category.tag_rel (src, dst, rel)
+        values (%s, %s, %s)
+        on conflict do nothing
+        """,
+        (src, dst, rel),
+    )

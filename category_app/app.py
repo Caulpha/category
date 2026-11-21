@@ -100,6 +100,7 @@ class Window(Gtk.ApplicationWindow):
             ("新建文件", lambda: self._new_file()),
             ("新建目录", lambda: self._new_dir()),
             ("添加目录…", lambda: self._add_dir()),
+            ("添加虚根目录…", lambda: self._add_virtual_root()),
         ):
             btn = Gtk.Button(label=label)
             btn.add_css_class("flat")
@@ -191,6 +192,11 @@ class Window(Gtk.ApplicationWindow):
         self.rows: list[Gtk.ListBoxRow] = []
         for root in self._root_paths():
             self._render_dir(root, 0)
+        vroots = [int(x) for x in self.config.data.get("virtual_roots", [])]
+        if vroots:
+            self._section_row("虚目录", 0)
+            for root_id in vroots:
+                self._render_virtual(root_id, 1, f"v{root_id}", root_id, None)
         self._suppress_select = False
         self.crumb.set_text("目录")
         expanded = len(self.expanded)
@@ -249,7 +255,9 @@ class Window(Gtk.ApplicationWindow):
         box.set_margin_end(8)
         box.set_margin_top(3)
         box.set_margin_bottom(3)
-        if entry["is_dir"]:
+        if entry.get("kind") == "vdir":
+            icon_name = "folder-open-symbolic" if dir_open else "folder-symbolic"
+        elif entry["is_dir"]:
             icon_name = "folder-open-symbolic" if dir_open else "folder-symbolic"
         else:
             icon_name = "text-x-generic-symbolic"
@@ -257,7 +265,11 @@ class Window(Gtk.ApplicationWindow):
         label = Gtk.Label(label=entry["name"], xalign=0, ellipsize=3)
         label.set_hexpand(True)
         box.append(label)
-        if entry["is_dir"]:
+        if entry.get("kind") == "vdir":
+            badge = "虚根" if entry.get("root_id") == entry.get("tag_id") else "虚目录"
+        elif entry.get("kind") == "vfile":
+            badge = ""
+        elif entry["is_dir"]:
             badge = "．" if entry.get("is_symlink") else ""
         elif entry["registered"]:
             badge = f"{entry['tag_count']} 标签"
@@ -277,7 +289,7 @@ class Window(Gtk.ApplicationWindow):
             if item is None:
                 return
             if item["is_dir"]:
-                key = str(Path(item["path"]).resolve())
+                key = item.get("path_key") if item.get("kind") == "vdir" else str(Path(item["path"]).resolve())
                 if key in self.expanded:
                     self.expanded.discard(key)
                 else:
@@ -296,6 +308,140 @@ class Window(Gtk.ApplicationWindow):
         right.connect("pressed", lambda _g, _n, _x, _y, r=row: self._context_menu(r))
         row.add_controller(right)
         return row
+
+
+    # -- 虚目录 -------------------------------------------------------
+    def _section_row(self, text: str, depth: int) -> None:
+        row = Gtk.ListBoxRow()
+        row.set_activatable(False)
+        row.set_selectable(False)
+        label = Gtk.Label(label=text, xalign=0)
+        label.add_css_class("heading")
+        label.set_margin_start(10 + depth * 16)
+        label.set_margin_top(8)
+        row.set_child(label)
+        self.list.append(row)
+        self.rows.append(row)
+
+    def _render_virtual(
+        self,
+        tag_id: int,
+        depth: int,
+        path_key: str,
+        root_id: int,
+        node_id: int | None,
+    ) -> None:
+        try:
+            with db.connect() as conn:
+                data = (
+                    service.virtual_root(conn, tag_id)
+                    if node_id is None
+                    else service.virtual_node(conn, root_id, tag_id)
+                )
+        except Exception as exc:
+            self._section_row(f"{tag_id}（读取失败：{exc}）", depth)
+            return
+        if data is None:
+            self._section_row(f"标签 {tag_id} 不存在", depth)
+            return
+        tag = data["tag"]
+        entry = {
+            "name": tag["tag_name"],
+            "path": "",
+            "is_dir": True,
+            "kind": "vdir",
+            "tag_id": tag_id,
+            "root_id": root_id,
+            "path_key": path_key,
+            "registered": False,
+            "file_id": None,
+            "mime": None,
+            "tag_count": 0,
+        }
+        row = self._row(entry, depth, dir_open=path_key in self.expanded)
+        self.list.append(row)
+        self.rows.append(row)
+        if path_key not in self.expanded:
+            return
+        for f in data["files"]:
+            fentry = {
+                "name": f["original_name"] or Path(f["rel_path"]).name,
+                "path": str(Path(f["root_key"]) / f["rel_path"]),
+                "is_dir": False,
+                "kind": "vfile",
+                "file_id": f["file_id"],
+                "registered": True,
+                "mime": f["mime"],
+                "tag_count": None,
+            }
+            frow = self._row(fentry, depth + 1)
+            self.list.append(frow)
+            self.rows.append(frow)
+        for child in data["children"]:
+            self._render_virtual(
+                child["tag_id"],
+                depth + 1,
+                f"{path_key}/{child['tag_id']}",
+                root_id,
+                child["tag_id"],
+            )
+
+    def _add_virtual_root(self) -> None:
+        self._form("添加虚根目录", [("tag 名", "")], lambda values: self._do_add_virtual_root(values["tag 名"]))
+
+    def _do_add_virtual_root(self, raw: str) -> None:
+        name = raw.strip()
+        if not name:
+            return
+        try:
+            with db.connect() as conn, conn.transaction():
+                tag = actions.find_tag_by_name(conn, name)
+                if tag is None:
+                    tag_id = actions.create_tag(conn, name)
+                else:
+                    tag_id = tag["tag_id"]
+                actions.ensure_relation(conn, tag_id)
+        except Exception as exc:
+            self._error(f"创建虚根失败：{exc}")
+            return
+        self.config.add_virtual_root(tag_id)
+        try:
+            self.config.save()
+        except Exception as exc:
+            self._error(f"配置保存失败：{exc}")
+        self.expanded.add(f"v{tag_id}")
+        self.refresh()
+
+    def _remove_virtual_root(self, tag_id: int) -> None:
+        self.config.remove_virtual_root(tag_id)
+        try:
+            self.config.save()
+        except Exception as exc:
+            self._error(f"配置保存失败：{exc}")
+        self.expanded.discard(f"v{tag_id}")
+        self.refresh()
+
+    def _add_virtual_child(self, root_id: int, parent_id: int) -> None:
+        self._form(
+            "添加虚子目录",
+            [("tag 名", "")],
+            lambda values: self._do_add_virtual_child(root_id, parent_id, values["tag 名"]),
+        )
+
+    def _do_add_virtual_child(self, root_id: int, parent_id: int, raw: str) -> None:
+        name = raw.strip()
+        if not name:
+            return
+        try:
+            with db.connect() as conn, conn.transaction():
+                tag = actions.find_tag_by_name(conn, name)
+                tag_id = tag["tag_id"] if tag else actions.create_tag(conn, name)
+                actions.ensure_relation(conn, root_id)
+                actions.add_tag_edge(conn, parent_id, tag_id, root_id)
+        except Exception as exc:
+            self._error(f"添加虚子目录失败：{exc}")
+            return
+        self.refresh()
 
     def _on_row_selected(self, _list: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
         if row is None or self._suppress_select:
@@ -342,6 +488,7 @@ class Window(Gtk.ApplicationWindow):
         self.stack.add_named(page, name)
         self.tabs.append({"title": title, "key": key, "page": page, "name": name})
         self.current_tab = len(self.tabs) - 1
+        self.stack.set_visible_child_name(name)
         self._refresh_tabbar()
 
     def _replace_current(self, title: str, key: str, page: Gtk.Widget) -> None:
@@ -404,7 +551,14 @@ class Window(Gtk.ApplicationWindow):
     # -- 页面 ---------------------------------------------------------
     def open_entry(self, entry: dict[str, Any], new_tab: bool) -> None:
         if entry["is_dir"]:
-            self.refresh(Path(entry["path"]))
+            return
+        if entry.get("kind") == "vfile":
+            page = self._file_page(entry["file_id"])
+            key = f"file:{entry['file_id']}"
+            if new_tab:
+                self._new_tab(entry["name"], key, page)
+            else:
+                self._replace_current(entry["name"], key, page)
             return
         if not entry["registered"]:
             page = self._plain_page(
@@ -582,7 +736,13 @@ class Window(Gtk.ApplicationWindow):
         box.set_margin_top(6); box.set_margin_bottom(6)
         box.set_margin_start(6); box.set_margin_end(6)
         items: list[tuple[str, Any]] = []
-        if entry["is_dir"]:
+        if entry.get("kind") == "vdir":
+            items += [
+                ("添加虚子目录…", lambda: self._add_virtual_child(entry["root_id"], entry["tag_id"])),
+            ]
+            if entry["tag_id"] == entry["root_id"]:
+                items.append(("从列表移除", lambda: self._remove_virtual_root(entry["tag_id"])))
+        elif entry["is_dir"]:
             items += [
                 ("新建文件…", lambda: self._new_file(Path(entry["path"]))),
                 ("新建目录…", lambda: self._new_dir(Path(entry["path"]))),
@@ -601,6 +761,8 @@ class Window(Gtk.ApplicationWindow):
             else:
                 items += [("登记…", lambda: self._register(entry))]
             items += [("删除…", lambda: self._delete(entry)), ("复制路径", lambda: self._copy(entry["path"]))]
+        if not items:
+            return
         for label, handler in items:
             btn = Gtk.Button(label=label)
             btn.add_css_class("flat")

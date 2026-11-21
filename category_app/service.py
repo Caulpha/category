@@ -231,3 +231,107 @@ def tag_page(conn: psycopg.Connection[Any], tag_id: int) -> dict[str, Any] | Non
             (tag_id,),
         ),
     }
+
+
+def _virtual_edges(conn: psycopg.Connection[Any], root: int, symmetric: bool) -> list[dict[str, Any]]:
+    rows = db.rows(
+        conn,
+        "select src, dst from category.tag_rel where rel = %s",
+        (root,),
+    )
+    if not symmetric:
+        return rows
+    normal = []
+    for row in rows:
+        a, b = int(row["src"]), int(row["dst"])
+        normal.append({"src": min(a, b), "dst": max(a, b)})
+    return normal
+
+
+def _tag_row(conn: psycopg.Connection[Any], tag_id: int) -> dict[str, Any] | None:
+    return db.one(
+        conn,
+        "select tag_id, tag_name, tag_info from category.tag where tag_id = %s",
+        (tag_id,),
+    )
+
+
+def _virtual_files(conn: psycopg.Connection[Any], tag_id: int) -> list[dict[str, Any]]:
+    return db.rows(
+        conn,
+        """
+        select f.file_id, f.original_name, f.rel_path, f.root_key, f.mime
+        from category.file_tag ft
+        join category.file f on f.file_id = ft.file_id
+        where ft.tag_id = %s
+        order by lower(coalesce(f.original_name, f.rel_path)), f.file_id
+        """,
+        (tag_id,),
+    )
+
+
+def virtual_root(conn: psycopg.Connection[Any], root_tag_id: int) -> dict[str, Any] | None:
+    """虚根：文件 + 直接 (Tag, t, Tag) 子目录 + 各连通分量入度为 0 的根。"""
+    tag = _tag_row(conn, root_tag_id)
+    if tag is None:
+        return None
+    rel = db.one(
+        conn,
+        "select is_symmetric from category.relation where tag_id = %s",
+        (root_tag_id,),
+    )
+    symmetric = bool(rel and rel["is_symmetric"])
+    edges = _virtual_edges(conn, root_tag_id, symmetric)
+    nodes: set[int] = set()
+    indeg: dict[int, int] = {}
+    direct: list[int] = []
+    for edge in edges:
+        src, dst = int(edge["src"]), int(edge["dst"])
+        nodes.update((src, dst))
+        indeg[dst] = indeg.get(dst, 0) + 1
+        if src == root_tag_id and dst != root_tag_id and dst not in direct:
+            direct.append(dst)
+    for node in nodes:
+        indeg.setdefault(node, 0)
+    roots = [node for node in nodes if indeg[node] == 0 and node != root_tag_id]
+    children: list[int] = []
+    for node in direct + sorted(roots):
+        if node != root_tag_id and node not in children:
+            children.append(node)
+    child_rows = [row for row in (_tag_row(conn, c) for c in children) if row]
+    return {
+        "tag": tag,
+        "symmetric": symmetric,
+        "files": _virtual_files(conn, root_tag_id),
+        "children": child_rows,
+    }
+
+
+def virtual_node(
+    conn: psycopg.Connection[Any],
+    root_tag_id: int,
+    node_tag_id: int,
+) -> dict[str, Any] | None:
+    tag = _tag_row(conn, node_tag_id)
+    if tag is None:
+        return None
+    rel = db.one(
+        conn,
+        "select is_symmetric from category.relation where tag_id = %s",
+        (root_tag_id,),
+    )
+    symmetric = bool(rel and rel["is_symmetric"])
+    edges = _virtual_edges(conn, root_tag_id, symmetric)
+    children: list[int] = []
+    for edge in edges:
+        if int(edge["src"]) == node_tag_id:
+            dst = int(edge["dst"])
+            if dst != node_tag_id and dst not in children:
+                children.append(dst)
+    child_rows = [row for row in (_tag_row(conn, c) for c in children) if row]
+    return {
+        "tag": tag,
+        "symmetric": symmetric,
+        "files": _virtual_files(conn, node_tag_id),
+        "children": child_rows,
+    }
