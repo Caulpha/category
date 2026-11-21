@@ -7,7 +7,7 @@
 
 - `GUI.md` —— 界面与交互设计，以它为准。
 - `DESIGN.md` —— 数据模型、应用层状态、service 接口草案。
-- `category_app/` —— 新实现，进行中。
+- `category_app/` —— 实现（M2 实目录/登记/标签/opener/设置、M3 虚目录、M4 搜索、M5 语义）。
 
 ## 技术基线
 
@@ -17,7 +17,7 @@
 | 界面 | GTK 4（PyGObject） |
 | 数据库 | PostgreSQL 16，库名 `category`（空库） |
 | 应用状态 | `~/.config/category/config.json`，`CATEGORY_CONFIG` 可覆盖 |
-| 语义向量 | LanceDB（未接入） |
+| 语义向量 | LanceDB（可选依赖，未安装时自动降级） |
 
 ## 语义搜索（可选）
 
@@ -32,9 +32,26 @@ python3 -m pip install -r requirements-semantic.txt
 - 依赖缺失、模型加载失败或未启用时，搜索框右侧的星号置灰，基础/关系搜索照常工作；
 - 打开开关时会回填现有标签与文件；此后新建/重命名/登记/删除等写入会触发 800ms 防抖的全量增量刷新（数据量大时应改成按 id 增量，见 `DESIGN.md`）。
 
+## 运行
+
+```bash
+python3 -m category_app.app
+```
+
+数据库连接默认 `postgresql://caulpha:category@127.0.0.1:5432/category`，可用 `CATEGORY_DSN` 覆盖；配置在 `~/.config/category/config.json`（`CATEGORY_CONFIG` 覆盖）。语义搜索需要可选依赖：
+
+```bash
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install -r requirements-semantic.txt
+.venv/bin/python -m category_app.app
+```
+
 ## 验收
 
-`CATEGORY_DSN=... PYTHONPATH=. python3 tools/acceptance.py`：外键不变量、各页面读取、搜索冒烟与简单基线。
+```bash
+CATEGORY_CONFIG=/tmp/c.json python3 -m category_app.app --selftest   # 构建/页面/搜索/标签页断言
+CATEGORY_DSN=... PYTHONPATH=. python3 tools/acceptance.py            # 外键不变量、各页面读取、搜索冒烟
+```
 
 ## 基线
 
