@@ -299,3 +299,113 @@ def add_tag_edge(
         """,
         (src, dst, rel),
     )
+
+
+def _virtual_graph(conn: psycopg.Connection[Any], root: int) -> tuple[dict[int, set[int]], dict[int, set[int]]]:
+    edges = db.rows(conn, "select src, dst from category.tag_rel where rel = %s", (root,))
+    children: dict[int, set[int]] = {}
+    parents: dict[int, set[int]] = {}
+    for edge in edges:
+        src, dst = int(edge["src"]), int(edge["dst"])
+        children.setdefault(src, set()).add(dst)
+        parents.setdefault(dst, set()).add(src)
+    return children, parents
+
+
+def virtual_subtree(conn: psycopg.Connection[Any], root: int, start: int) -> set[int]:
+    """返回以 start 为根的虚子树；要求是树（单父、无环）。"""
+    if start == root:
+        raise ActionError("虚根目录不能删除或抽出")
+    children, parents = _virtual_graph(conn, root)
+    if len(parents.get(start, ())) != 1:
+        raise ActionError("该虚目录有多个父目录，不是树形结构")
+    seen: set[int] = set()
+    stack = [start]
+    while stack:
+        node = stack.pop()
+        if node in seen:
+            raise ActionError("该虚目录成环，不是树形结构")
+        seen.add(node)
+        for child in children.get(node, ()):
+            stack.append(child)
+    for node in seen:
+        if node == start:
+            continue
+        inside = parents.get(node, set()) & seen
+        if len(inside) != 1:
+            raise ActionError("该虚目录不是树形结构（存在多父节点）")
+    return seen
+
+
+def _descendants(conn: psycopg.Connection[Any], root: int, start: int) -> set[int]:
+    children, _parents = _virtual_graph(conn, root)
+    seen: set[int] = set()
+    stack = [start]
+    while stack:
+        node = stack.pop()
+        if node in seen:
+            continue
+        seen.add(node)
+        stack.extend(children.get(node, ()))
+    return seen
+
+
+def virtual_delete(conn: psycopg.Connection[Any], root: int, start: int) -> int:
+    subtree = virtual_subtree(conn, root, start)
+    _children, parents = _virtual_graph(conn, root)
+    parent = next(iter(parents[start]))
+    branch = _descendants(conn, root, start)
+    for sibling in _children.get(parent, set()) - {start}:
+        if _descendants(conn, root, sibling) & branch:
+            raise ActionError("该虚目录与其他虚目录递归共享后代，不能删除")
+    db.rows(
+        conn,
+        "delete from category.file_tag where tag_id = any(%s) returning file_id",
+        (list(subtree),),
+    )
+    db.rows(
+        conn,
+        """
+        delete from category.tag_rel
+        where rel = %s and (src = any(%s) or dst = any(%s))
+        returning src
+        """,
+        (root, list(subtree), list(subtree)),
+    )
+    return len(subtree)
+
+
+def virtual_extract(conn: psycopg.Connection[Any], root: int, start: int) -> int:
+    """抽出到父目录：文件与子边改挂到父 tag，原 tag 保留为空。"""
+    subtree = virtual_subtree(conn, root, start)
+    _children, parents = _virtual_graph(conn, root)
+    parent = next(iter(parents[start]))
+    branch = _descendants(conn, root, start)
+    for sibling in _children.get(parent, set()) - {start}:
+        if _descendants(conn, root, sibling) & branch:
+            raise ActionError("该虚目录与其他虚目录递归共享后代，不能抽出")
+    for node in subtree:
+        db.rows(
+            conn,
+            """
+            insert into category.file_tag (file_id, tag_id)
+            select file_id, %s from category.file_tag where tag_id = %s
+            on conflict do nothing
+            """,
+            (parent, node),
+        )
+        db.rows(conn, "delete from category.file_tag where tag_id = %s", (node,))
+        if node == parent:
+            continue
+        db.rows(
+            conn,
+            """
+            insert into category.tag_rel (src, dst, rel)
+            select %s, dst, rel from category.tag_rel
+            where src = %s and rel = %s and dst <> %s
+            on conflict do nothing
+            """,
+            (parent, node, root, parent),
+        )
+        db.rows(conn, "delete from category.tag_rel where src = %s and rel = %s", (node, root))
+    return len(subtree)

@@ -261,6 +261,8 @@ class Window(Gtk.ApplicationWindow):
             icon_name = "folder-open-symbolic" if dir_open else "folder-symbolic"
         else:
             icon_name = "text-x-generic-symbolic"
+        if entry.get("repeat"):
+            icon_name = "edit-copy-symbolic"
         box.append(Gtk.Image.new_from_icon_name(icon_name))
         label = Gtk.Label(label=entry["name"], xalign=0, ellipsize=3)
         label.set_hexpand(True)
@@ -288,8 +290,16 @@ class Window(Gtk.ApplicationWindow):
             item = getattr(r, "entry", None)
             if item is None:
                 return
+            if item.get("repeat"):
+                self._highlight_tag(item["tag_id"])
+                return
             if item["is_dir"]:
                 key = item.get("path_key") if item.get("kind") == "vdir" else str(Path(item["path"]).resolve())
+                if item.get("kind") == "vdir":
+                    tag_part = str(key).rsplit("/", 1)[-1].lstrip("v")
+                    for other in list(self.expanded):
+                        if other != key and other.startswith("v") and other.rsplit("/", 1)[-1].lstrip("v") == tag_part:
+                            self.expanded.discard(other)
                 if key in self.expanded:
                     self.expanded.discard(key)
                 else:
@@ -330,6 +340,7 @@ class Window(Gtk.ApplicationWindow):
         path_key: str,
         root_id: int,
         node_id: int | None,
+        ancestors: frozenset[int] = frozenset(),
     ) -> None:
         try:
             with db.connect() as conn:
@@ -358,10 +369,11 @@ class Window(Gtk.ApplicationWindow):
             "mime": None,
             "tag_count": 0,
         }
+        entry["repeat"] = tag_id in ancestors
         row = self._row(entry, depth, dir_open=path_key in self.expanded)
         self.list.append(row)
         self.rows.append(row)
-        if path_key not in self.expanded:
+        if entry["repeat"] or path_key not in self.expanded:
             return
         for f in data["files"]:
             fentry = {
@@ -384,6 +396,7 @@ class Window(Gtk.ApplicationWindow):
                 f"{path_key}/{child['tag_id']}",
                 root_id,
                 child["tag_id"],
+                ancestors | {tag_id},
             )
 
     def _add_virtual_root(self) -> None:
@@ -473,6 +486,52 @@ class Window(Gtk.ApplicationWindow):
             self._error(f"重命名失败：{exc}")
             return
         self.refresh()
+
+
+    def _highlight_tag(self, tag_id: int) -> None:
+        for row in self.rows:
+            entry = getattr(row, "entry", None)
+            if not entry:
+                continue
+            if entry.get("kind") == "vdir" and entry.get("tag_id") == tag_id:
+                row.add_css_class("kb-tag-hit")
+            else:
+                row.remove_css_class("kb-tag-hit")
+        self.status.set_text(f"重复显示的虚目录：{tag_id}")
+
+    def _delete_virtual(self, entry: dict[str, Any]) -> None:
+        self._confirm(
+            "删除虚目录",
+            f"「{entry['name']}」及其虚子树中的挂接与关系会被删除，磁盘文件保留。",
+            lambda: self._do_delete_virtual(entry),
+        )
+
+    def _do_delete_virtual(self, entry: dict[str, Any]) -> None:
+        try:
+            with db.connect() as conn, conn.transaction():
+                n = actions.virtual_delete(conn, entry["root_id"], entry["tag_id"])
+        except Exception as exc:
+            self._error(f"删除失败：{exc}")
+            return
+        self.refresh()
+        self.status.set_text(f"已删除虚目录节点 {n} 个")
+
+    def _extract_virtual(self, entry: dict[str, Any]) -> None:
+        self._confirm(
+            "抽出虚目录",
+            f"「{entry['name']}」的文件与子目录会改挂到父目录，原 tag 保留为空。",
+            lambda: self._do_extract_virtual(entry),
+        )
+
+    def _do_extract_virtual(self, entry: dict[str, Any]) -> None:
+        try:
+            with db.connect() as conn, conn.transaction():
+                n = actions.virtual_extract(conn, entry["root_id"], entry["tag_id"])
+        except Exception as exc:
+            self._error(f"抽出失败：{exc}")
+            return
+        self.refresh()
+        self.status.set_text(f"已抽出虚目录节点 {n} 个")
 
     def _remove_virtual_root(self, tag_id: int) -> None:
         self.config.remove_virtual_root(tag_id)
@@ -806,6 +865,11 @@ class Window(Gtk.ApplicationWindow):
             ]
             if entry["tag_id"] == entry["root_id"]:
                 items.append(("从列表移除", lambda: self._remove_virtual_root(entry["tag_id"])))
+            else:
+                items += [
+                    ("抽出虚目录…", lambda: self._extract_virtual(entry)),
+                    ("删除虚目录…", lambda: self._delete_virtual(entry)),
+                ]
         elif entry["is_dir"]:
             items += [
                 ("新建文件…", lambda: self._new_file(Path(entry["path"]))),
