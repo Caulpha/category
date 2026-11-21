@@ -387,9 +387,13 @@ class Window(Gtk.ApplicationWindow):
             )
 
     def _add_virtual_root(self) -> None:
-        self._form("添加虚根目录", [("tag 名", "")], lambda values: self._do_add_virtual_root(values["tag 名"]))
+        self._form(
+            "添加虚根目录",
+            [("tag 名", ""), ("备注", "")],
+            lambda values: self._do_add_virtual_root(values["tag 名"], values["备注"]),
+        )
 
-    def _do_add_virtual_root(self, raw: str) -> None:
+    def _do_add_virtual_root(self, raw: str, info: str = "") -> None:
         name = raw.strip()
         if not name:
             return
@@ -397,7 +401,7 @@ class Window(Gtk.ApplicationWindow):
             with db.connect() as conn, conn.transaction():
                 tag = actions.find_tag_by_name(conn, name)
                 if tag is None:
-                    tag_id = actions.create_tag(conn, name)
+                    tag_id = actions.create_tag(conn, name, info=info or None)
                 else:
                     tag_id = tag["tag_id"]
                 actions.ensure_relation(conn, tag_id)
@@ -410,6 +414,64 @@ class Window(Gtk.ApplicationWindow):
         except Exception as exc:
             self._error(f"配置保存失败：{exc}")
         self.expanded.add(f"v{tag_id}")
+        self.refresh()
+
+
+    def _add_virtual_file(self, root_id: int, tag_id: int) -> None:
+        self._form(
+            "添加文件到虚目录",
+            [("文件名", "")],
+            lambda values: self._do_add_virtual_file(root_id, tag_id, values["文件名"]),
+        )
+
+    def _do_add_virtual_file(self, root_id: int, tag_id: int, raw: str) -> None:
+        name = Path(raw.strip()).name
+        if not name:
+            return
+        service.ensure_managed_dirs()
+        path = service.DEFAULT_DIR / name
+        if path.exists():
+            self._error(f"文件已存在：{path}")
+            return
+        try:
+            path.write_text("")
+            with db.connect() as conn, conn.transaction():
+                actions.create_file_record(
+                    conn,
+                    root_key=service.MANAGED_ROOT,
+                    rel_path=Path("default") / name,
+                    original_name=name,
+                    tag_ids=[tag_id],
+                )
+        except Exception as exc:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self._error(f"创建文件失败：{exc}")
+            return
+        self.refresh()
+
+    def _rename_virtual(self, tag_id: int, current: str) -> None:
+        self._form(
+            "重命名标签",
+            [("新名称", current)],
+            lambda values: self._do_rename_virtual(tag_id, values["新名称"]),
+        )
+
+    def _do_rename_virtual(self, tag_id: int, raw: str) -> None:
+        name = raw.strip()
+        if not name:
+            return
+        try:
+            with db.connect() as conn, conn.transaction():
+                other = actions.find_tag_by_name(conn, name)
+                if other and int(other["tag_id"]) != tag_id:
+                    raise actions.ActionError(f"标签「{name}」已存在")
+                db.rows(conn, "update category.tag set tag_name = %s where tag_id = %s", (name, tag_id))
+        except Exception as exc:
+            self._error(f"重命名失败：{exc}")
+            return
         self.refresh()
 
     def _remove_virtual_root(self, tag_id: int) -> None:
@@ -738,7 +800,9 @@ class Window(Gtk.ApplicationWindow):
         items: list[tuple[str, Any]] = []
         if entry.get("kind") == "vdir":
             items += [
+                ("添加文件…", lambda: self._add_virtual_file(entry["root_id"], entry["tag_id"])),
                 ("添加虚子目录…", lambda: self._add_virtual_child(entry["root_id"], entry["tag_id"])),
+                ("重命名…", lambda: self._rename_virtual(entry["tag_id"], entry["name"])),
             ]
             if entry["tag_id"] == entry["root_id"]:
                 items.append(("从列表移除", lambda: self._remove_virtual_root(entry["tag_id"])))
