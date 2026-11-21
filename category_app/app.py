@@ -62,6 +62,56 @@ class Window(Gtk.ApplicationWindow):
         # 兼容旧的 set_text 调用；新布局不再显示面包屑。
         self.crumb = Gtk.Label(xalign=0, ellipsize=3)
 
+        self.tb_left = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        self.tb_left.set_valign(Gtk.Align.FILL)
+        self.btn_dir = Gtk.ToggleButton(icon_name="folder-symbolic")
+        self.btn_dir.add_css_class("flat")
+        self.btn_dir.set_tooltip_text("目录页")
+        self.btn_dir.set_active(True)
+        self.btn_dir.set_can_focus(False)
+        self.btn_dir.connect("toggled", lambda b: b.get_active() and self._switch_left("dir"))
+        self.tb_left.append(self.btn_dir)
+        self.btn_search = Gtk.ToggleButton(icon_name="system-search-symbolic")
+        self.btn_search.add_css_class("flat")
+        self.btn_search.set_tooltip_text("搜索页")
+        self.btn_search.set_can_focus(False)
+        self.btn_search.connect("toggled", lambda b: b.get_active() and self._switch_left("search"))
+        self.tb_left.append(self.btn_search)
+        self.btn_plugin = Gtk.ToggleButton(icon_name="application-x-addon-symbolic")
+        self.btn_plugin.add_css_class("flat")
+        self.btn_plugin.set_tooltip_text("插件市场")
+        self.btn_plugin.set_can_focus(False)
+        self.btn_plugin.connect("toggled", lambda b: b.get_active() and self._switch_left("plugin"))
+        self.tb_left.append(self.btn_plugin)
+        self.left_title = Gtk.Label(label="目录", xalign=0, ellipsize=3)
+        self.left_title.add_css_class("heading")
+        self.left_title.set_hexpand(True)
+        self.tb_left.append(self.left_title)
+        add = Gtk.MenuButton(icon_name="list-add-symbolic")
+        add.add_css_class("flat")
+        add.set_tooltip_text("添加")
+        pop = Gtk.Popover()
+        menu = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        menu.set_margin_top(6); menu.set_margin_bottom(6)
+        menu.set_margin_start(6); menu.set_margin_end(6)
+        for label, handler in (
+            ("新建文件", lambda: self._new_file()),
+            ("新建目录", lambda: self._new_dir()),
+            ("添加目录…", lambda: self._add_dir()),
+            ("添加虚根目录…", lambda: self._add_virtual_root()),
+        ):
+            item = Gtk.Button(label=label)
+            item.add_css_class("flat")
+            item.set_halign(Gtk.Align.FILL)
+            item.connect("clicked", lambda _b, h=handler, p=pop: (p.popdown(), h()))
+            menu.append(item)
+        pop.set_child(menu)
+        add.set_popover(pop)
+        self.add_button = add
+        self.tb_left.append(add)
+        bar.append(self.tb_left)
+        self.tb_sep = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
+        bar.append(self.tb_sep)
         self.btn_left = Gtk.Button(icon_name="sidebar-show-symbolic")
         self.btn_left.add_css_class("flat")
         self.btn_left.set_tooltip_text("收起/展开左栏")
@@ -123,60 +173,11 @@ class Window(Gtk.ApplicationWindow):
         outer.set_position(300)
         outer.set_shrink_start_child(False)
         self.outer = outer
+        outer.connect("notify::position", lambda *_: self._sync_title_sections())
 
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         left.set_size_request(240, -1)
-        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        head.set_margin_start(12)
-        head.set_margin_end(8)
-        head.set_margin_top(8)
-        head.set_margin_bottom(4)
-        self.btn_dir = Gtk.ToggleButton(icon_name="folder-symbolic")
-        self.btn_dir.add_css_class("flat")
-        self.btn_dir.set_tooltip_text("目录页")
-        self.btn_dir.set_active(True)
-        self.btn_dir.set_can_focus(False)
-        self.btn_dir.connect("toggled", lambda b: b.get_active() and self._switch_left("dir"))
-        head.append(self.btn_dir)
-        self.btn_search = Gtk.ToggleButton(icon_name="system-search-symbolic")
-        self.btn_search.add_css_class("flat")
-        self.btn_search.set_tooltip_text("搜索页")
-        self.btn_search.set_can_focus(False)
-        self.btn_search.connect("toggled", lambda b: b.get_active() and self._switch_left("search"))
-        head.append(self.btn_search)
-        self.btn_plugin = Gtk.ToggleButton(icon_name="application-x-addon-symbolic")
-        self.btn_plugin.add_css_class("flat")
-        self.btn_plugin.set_tooltip_text("插件市场")
-        self.btn_plugin.set_can_focus(False)
-        self.btn_plugin.connect("toggled", lambda b: b.get_active() and self._switch_left("plugin"))
-        head.append(self.btn_plugin)
-        self.left_title = Gtk.Label(label="目录", xalign=0)
-        self.left_title.add_css_class("heading")
-        self.left_title.set_hexpand(True)
-        head.append(self.left_title)
-        add = Gtk.MenuButton(icon_name="list-add-symbolic")
-        add.add_css_class("flat")
-        add.set_tooltip_text("添加")
-        pop = Gtk.Popover()
-        menu = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        menu.set_margin_top(6); menu.set_margin_bottom(6)
-        menu.set_margin_start(6); menu.set_margin_end(6)
-        for label, handler in (
-            ("新建文件", lambda: self._new_file()),
-            ("新建目录", lambda: self._new_dir()),
-            ("添加目录…", lambda: self._add_dir()),
-            ("添加虚根目录…", lambda: self._add_virtual_root()),
-        ):
-            btn = Gtk.Button(label=label)
-            btn.add_css_class("flat")
-            btn.set_halign(Gtk.Align.FILL)
-            btn.connect("clicked", lambda _b, h=handler, p=pop: (p.popdown(), h()))
-            menu.append(btn)
-        pop.set_child(menu)
-        add.set_popover(pop)
-        self.add_button = add
-        head.append(add)
-        left.append(head)
+
 
         sw = Gtk.ScrolledWindow()
         sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -218,6 +219,7 @@ class Window(Gtk.ApplicationWindow):
         mid.append(self.stack)
         self._show_blank()
         inner.set_start_child(mid)
+        GLib.idle_add(self._sync_title_sections)
 
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         right.set_size_request(240, -1)
@@ -453,10 +455,24 @@ class Window(Gtk.ApplicationWindow):
 
 
     # -- 搜索页 -------------------------------------------------------
-    def _toggle_left(self) -> None:
-        show = not self.outer.get_start_child().get_visible()
+    def _show_left(self, show: bool) -> None:
         self.outer.get_start_child().set_visible(show)
         self.outer.set_position(300 if show else 0)
+        self._sync_title_sections()
+
+    def _toggle_left(self) -> None:
+        self._show_left(not self.outer.get_start_child().get_visible())
+
+    def _sync_title_sections(self) -> bool:
+        if not hasattr(self, "tb_left"):
+            return False
+        pane = self.outer.get_start_child()
+        show = pane.get_visible() and self.outer.get_position() > 0
+        self.tb_left.set_visible(show)
+        self.tb_sep.set_visible(show)
+        if show:
+            self.tb_left.set_size_request(max(120, self.outer.get_position() - 8), -1)
+        return False
 
     def _toggle_right(self, show: bool) -> None:
         self.right_pane.set_visible(show)
@@ -472,6 +488,10 @@ class Window(Gtk.ApplicationWindow):
         return False
 
     def _switch_left(self, page: str) -> None:
+        if not hasattr(self, "left_stack"):
+            return
+        if not self.outer.get_start_child().get_visible():
+            self._show_left(True)
         self.left_stack.set_visible_child_name(page)
         self.left_title.set_text({"dir": "目录", "search": "搜索", "plugin": "插件市场"}.get(page, "目录"))
         self.add_button.set_visible(page == "dir")
@@ -2599,6 +2619,11 @@ class App(Gtk.Application):
         assert self.window is not None
         w = self.window
         w.refresh()
+        assert w.tb_left.get_visible(), "标题栏左段应显示"
+        w._show_left(False)
+        assert not w.tb_left.get_visible(), "标题栏左段应随左栏收起"
+        w._show_left(True)
+        assert w.tb_left.get_visible(), "标题栏左段应随左栏展开"
         assert w.crumb.get_text()
         file_row = next(
             (r for r in w.rows if getattr(r, "entry", None) and not r.entry["is_dir"]),
