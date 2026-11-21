@@ -898,6 +898,101 @@ class Window(Gtk.ApplicationWindow):
                 ancestors | {tag_id},
             )
 
+    def _similar_tags(self, name: str) -> list[dict[str, Any]]:
+        found: dict[int, dict[str, Any]] = {}
+        with db.connect() as conn:
+            rows = db.rows(
+                conn,
+                "select tag_id, tag_name, tag_info from category.tag where tag_name ilike %s order by tag_id limit 10",
+                (f"%{name}%",),
+            )
+        for row in rows:
+            found[int(row["tag_id"])] = {
+                "tag_id": int(row["tag_id"]),
+                "tag_name": row["tag_name"],
+                "tag_info": row["tag_info"],
+                "why": "名称包含",
+                "score": None,
+            }
+        state = semantic.status(self.config)
+        if state["available"]:
+            try:
+                for hit in semantic.search(self.config, name, top_k=10):
+                    if hit.get("kind") != "tag":
+                        continue
+                    tag_id = int(hit["id"])
+                    if hit.get("score") is None or hit["score"] < 0.5:
+                        continue
+                    item = found.setdefault(
+                        tag_id,
+                        {
+                            "tag_id": tag_id,
+                            "tag_name": hit.get("name", ""),
+                            "tag_info": None,
+                            "why": "语义相似",
+                            "score": hit["score"],
+                        },
+                    )
+                    if item["score"] is None:
+                        item["score"] = hit["score"]
+                        item["why"] = "语义相似"
+            except Exception:
+                pass
+        return sorted(found.values(), key=lambda item: (-(item["score"] or 0), item["tag_id"]))
+
+    def _confirm_similar(self, name: str, candidates: list[dict[str, Any]]) -> bool:
+        dialog = Gtk.Dialog(transient_for=self, modal=True, title="标签重名提醒")
+        dialog.set_default_size(420, 300)
+        bar = Gtk.HeaderBar()
+        dialog.set_titlebar(bar)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12); box.set_margin_bottom(12)
+        box.set_margin_start(12); box.set_margin_end(12)
+        exact = any(item["tag_name"] == name for item in candidates)
+        if exact:
+            text = f"已存在同名标签「{name}」，继续会直接沿用它。"
+        else:
+            text = f"已有与「{name}」相近的标签，确认仍要新建吗？"
+        label = Gtk.Label(label=text, xalign=0)
+        label.set_wrap(True)
+        box.append(label)
+        listing = Gtk.ListBox()
+        listing.add_css_class("boxed-list")
+        for item in candidates[:10]:
+            text = f"{item['tag_name']} · {item['why']}"
+            if item["score"] is not None:
+                text += f" · {item['score']:.3f}"
+            row = Gtk.ListBoxRow()
+            lbl = Gtk.Label(label=text, xalign=0)
+            lbl.set_margin_top(4); lbl.set_margin_bottom(4)
+            lbl.set_margin_start(6); lbl.set_margin_end(6)
+            row.set_child(lbl)
+            listing.append(row)
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_child(listing)
+        scrolled.set_vexpand(True)
+        box.append(scrolled)
+        actions_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        actions_row.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label="取消")
+        confirm = Gtk.Button(label="继续" if exact else "仍然新建")
+        confirm.add_css_class("suggested-action")
+        actions_row.append(cancel); actions_row.append(confirm)
+        box.append(actions_row)
+        dialog.set_child(box)
+
+        loop = GLib.MainLoop()
+        result = {"ok": False}
+        def finish(ok: bool) -> None:
+            result["ok"] = ok
+            loop.quit()
+        cancel.connect("clicked", lambda _b: finish(False))
+        confirm.connect("clicked", lambda _b: finish(True))
+        dialog.present()
+        loop.run()
+        dialog.destroy()
+        return result["ok"]
+
     def _add_virtual_root(self) -> None:
         self._form(
             "添加虚根目录",
@@ -908,6 +1003,9 @@ class Window(Gtk.ApplicationWindow):
     def _do_add_virtual_root(self, raw: str, info: str = "") -> None:
         name = raw.strip()
         if not name:
+            return
+        candidates = self._similar_tags(name)
+        if candidates and not self._confirm_similar(name, candidates):
             return
         try:
             with db.connect() as conn, conn.transaction():
@@ -1056,6 +1154,9 @@ class Window(Gtk.ApplicationWindow):
     def _do_add_virtual_child(self, root_id: int, parent_id: int, raw: str) -> None:
         name = raw.strip()
         if not name:
+            return
+        candidates = self._similar_tags(name)
+        if candidates and not self._confirm_similar(name, candidates):
             return
         try:
             with db.connect() as conn, conn.transaction():
@@ -1433,6 +1534,7 @@ class Window(Gtk.ApplicationWindow):
                 ("新建文件…", lambda: self._new_file(Path(entry["path"]))),
                 ("新建目录…", lambda: self._new_dir(Path(entry["path"]))),
                 ("重命名…", lambda: self._rename_dir(entry)),
+                ("移动到目录…", lambda: self._move_dir(entry)),
                 ("删除目录…", lambda: self._delete_dir(entry)),
                 ("复制路径", lambda: self._copy(entry["path"])),
             ]
@@ -1912,6 +2014,60 @@ class Window(Gtk.ApplicationWindow):
         win.present()
 
 
+    def _move_dir(self, entry: dict[str, Any]) -> None:
+        self._form(
+            "移动目录",
+            [("目标目录（绝对路径）", str(Path(entry["path"]).parent))],
+            lambda values: self._do_move_dir(entry, values["目标目录（绝对路径）"]),
+        )
+
+    def _do_move_dir(self, entry: dict[str, Any], raw: str) -> None:
+        old = Path(entry["path"]).resolve()
+        if old == service.MANAGED_ROOT.resolve():
+            self._error("受管根目录不能移动")
+            return
+        target = Path(raw).expanduser().resolve()
+        if not target.is_dir():
+            self._error(f"目标目录不存在：{target}")
+            return
+        if target == old or old in target.parents:
+            self._error("不能移动到自身或自己的子目录")
+            return
+        new = target / old.name
+        if new.exists():
+            self._error(f"已存在：{new}")
+            return
+        old_root = self._root_for(old)
+        old_rel = old.relative_to(old_root).as_posix()
+        try:
+            old.rename(new)
+        except OSError as exc:
+            self._error(f"移动失败：{exc}")
+            return
+        new_root = self._root_for(new)
+        new_rel = new.relative_to(new_root).as_posix()
+
+        def work(conn):
+            rows = db.rows(
+                conn,
+                "select file_id, rel_path from category.file where root_key = %s",
+                (str(old_root),),
+            )
+            for row in rows:
+                rel = row["rel_path"]
+                if rel != old_rel and not rel.startswith(old_rel + "/"):
+                    continue
+                suffix = rel[len(old_rel):].lstrip("/")
+                moved = new_rel + ("/" + suffix if suffix else "")
+                db.rows(
+                    conn,
+                    "update category.file set root_key = %s, rel_path = %s where file_id = %s",
+                    (str(new_root), moved, row["file_id"]),
+                )
+
+        self._run(work, success=f"已移动目录：{new}")
+        self._schedule_semantic_refresh()
+
     def _rename_dir(self, entry: dict[str, Any]) -> None:
         self._form(
             "重命名目录",
@@ -1996,6 +2152,10 @@ class App(Gtk.Application):
         if self.window is None:
             self.window = Window(self)
         self.window.present()
+        if "--tag-demo-confirm" in sys.argv:
+            self.window._confirm_similar = lambda name, candidates: True
+        if "--tag-demo" in sys.argv or "--tag-demo-confirm" in sys.argv:
+            GLib.timeout_add(500, self._tag_demo)
         if "--right" in sys.argv:
             self.window.btn_right.set_active(True)
         if "--plugin" in sys.argv:
@@ -2010,6 +2170,11 @@ class App(Gtk.Application):
             self.window._do_search()
         if "--selftest" in sys.argv:
             GLib.timeout_add(400, self._selftest)
+
+    def _tag_demo(self) -> bool:
+        assert self.window is not None
+        self.window._do_add_virtual_root("数学", "")
+        return False
 
     def _open_settings(self) -> bool:
         assert self.window is not None
@@ -2051,6 +2216,7 @@ class App(Gtk.Application):
         assert child.get("_results") is not None
         assert w.config.data["search_trees"], "搜索树没有写入配置"
         w.btn_dir.set_active(True)
+        assert w._similar_tags("不存在的名字") == []
         w.btn_plugin.set_active(True)
         assert w.left_stack.get_visible_child_name() == "plugin"
         w.btn_dir.set_active(True)
