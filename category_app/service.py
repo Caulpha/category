@@ -400,10 +400,10 @@ def relation_search(
 ) -> list[dict[str, Any]]:
     needle = f"%{q.strip()}%"
     out: list[dict[str, Any]] = []
-    seen: set[tuple[str, int]] = set()
+    seen: set[tuple[str, str, int]] = set()
 
     def add(kind: str, ident: int, name: str, position: str, detail: str = "") -> None:
-        key = (kind, ident)
+        key = (position, kind, ident)
         if key in seen:
             return
         seen.add(key)

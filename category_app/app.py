@@ -1145,6 +1145,51 @@ class Window(Gtk.ApplicationWindow):
         self._schedule_semantic_refresh()
 
 
+    def _virtual_remove_file(self, entry: dict[str, Any]) -> None:
+        self._confirm(
+            "从虚目录移除",
+            f"把 {entry['name']} 从当前虚目录移除（文件与标签都保留）。",
+            lambda: self._run(
+                lambda conn: actions.remove_tag_from_file(conn, entry["file_id"], entry["tag_id"]),
+                success=f"已从虚目录移除：{entry['name']}",
+            ),
+        )
+
+    def _virtual_transfer(self, entry: dict[str, Any], move: bool) -> None:
+        names = []
+        with db.connect() as conn:
+            for root_id in [int(x) for x in self.config.data.get("virtual_roots", [])]:
+                tag = service.get_tag(conn, root_id)
+                if tag:
+                    names.append(tag["tag_name"])
+        self._form(
+            "移动到虚目录" if move else "复制到虚目录",
+            [("目标虚目录 tag 名", names[0] if names else "")],
+            lambda values: self._do_virtual_transfer(entry, values["目标虚目录 tag 名"], move),
+        )
+
+    def _do_virtual_transfer(self, entry: dict[str, Any], raw: str, move: bool) -> None:
+        name = raw.strip()
+        if not name:
+            return
+        with db.connect() as conn:
+            tag = actions.find_tag_by_name(conn, name)
+        if tag is None:
+            self._error(f"找不到标签：{name}")
+            return
+        target = int(tag["tag_id"])
+        if target == int(entry["tag_id"]):
+            self._error("目标就是当前虚目录")
+            return
+
+        def work(conn):
+            if move:
+                actions.remove_tag_from_file(conn, entry["file_id"], entry["tag_id"])
+            actions.add_tag_to_file(conn, entry["file_id"], target)
+
+        self._run(work, success=("已移动" if move else "已复制") + f"：{entry['name']} → {name}")
+        self._schedule_semantic_refresh()
+
     def _highlight_tag(self, tag_id: int) -> None:
         for row in self.rows:
             entry = getattr(row, "entry", None)
@@ -1586,6 +1631,14 @@ class Window(Gtk.ApplicationWindow):
                     ("抽出虚目录…", lambda: self._extract_virtual(entry)),
                     ("删除虚目录…", lambda: self._delete_virtual(entry)),
                 ]
+        elif entry.get("kind") == "vfile":
+            items += [
+                ("从虚目录移除", lambda: self._virtual_remove_file(entry)),
+                ("移动到虚目录…", lambda: self._virtual_transfer(entry, True)),
+                ("复制到虚目录…", lambda: self._virtual_transfer(entry, False)),
+                ("用外部程序打开", lambda: self._open_entry_file(entry)),
+                ("复制路径", lambda: self._copy(entry["path"])),
+            ]
         elif entry["is_dir"]:
             items += [
                 ("新建文件…", lambda: self._new_file(Path(entry["path"]))),
@@ -2266,6 +2319,14 @@ class App(Gtk.Application):
             self.window.btn_plugin.set_active(True)
         if "--settings" in sys.argv:
             GLib.timeout_add(300, self._open_settings)
+        if "--positions" in sys.argv:
+            index = sys.argv.index("--positions")
+            if index + 1 < len(sys.argv):
+                for key in sys.argv[index + 1].split(","):
+                    check = self.window.search_positions.get(key.strip())
+                    if check is not None:
+                        check.set_active(True)
+                self.window.search_gear.set_active(True)
         if "--reindex" in sys.argv:
             self.window._semantic_backfill()
         if "--semantic" in sys.argv:
