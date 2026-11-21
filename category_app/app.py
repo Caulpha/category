@@ -40,6 +40,7 @@ class Window(Gtk.ApplicationWindow):
         provider = Gtk.CssProvider()
         provider.load_from_string(
             ".chip { border-radius: 999px; padding: 2px 10px; min-height: 22px; background-color: alpha(currentColor, 0.08); border: 1px solid alpha(currentColor, 0.16); }\n"
+            "paned.tb-bar { border-bottom: 1px solid alpha(currentColor, 0.18); }\n"
             "paned.tb-bar > separator { min-width: 1px; min-height: 1px; padding: 0; border: 0; margin: 0; background-color: alpha(currentColor, 0.18); }"
         )
         display = Gdk.Display.get_default()
@@ -62,7 +63,7 @@ class Window(Gtk.ApplicationWindow):
         bar.set_margin_start(0)
         bar.set_margin_end(4)
         bar.set_margin_top(4)
-        bar.set_margin_bottom(4)
+        bar.set_margin_bottom(0)
 
         # 兼容旧的 set_text 调用；新布局不再显示面包屑。
         self.crumb = Gtk.Label(xalign=0, ellipsize=3)
