@@ -26,7 +26,7 @@ APP_ID = os.environ.get("CATEGORY_GUI_APP_ID", "local.category.dev")
 class Window(Gtk.ApplicationWindow):
     def __init__(self, app: Gtk.Application) -> None:
         super().__init__(application=app, title="category")
-        self.set_default_size(1200, 800)
+        self.set_default_size(1080, 700)
         self.config = cfg.Config()
         self.current_dir = service.MANAGED_ROOT
         self.expanded: set[str] = {str(service.MANAGED_ROOT.resolve())}

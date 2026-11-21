@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=category
+Name[zh_CN]=category 知识库
+Comment=Single-user knowledge base: files, tags and relations
+Comment[zh_CN]=单机知识库：文件、标签与关系
+Exec=/home/caulpha/fructus/caulpha/category/.venv/bin/python -m category_app.app
+Path=/home/caulpha/fructus/caulpha/category
+Icon=category
+Terminal=false
+Categories=Utility;
+Keywords=category;knowledge;notes;tags;知识库;
+StartupNotify=true
+StartupWMClass=app.py
