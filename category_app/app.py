@@ -997,8 +997,16 @@ class Window(Gtk.ApplicationWindow):
                 pass
         return sorted(found.values(), key=lambda item: (-(item["score"] or 0), item["tag_id"]))
 
-    def _confirm_similar(self, name: str, candidates: list[dict[str, Any]]) -> bool:
-        dialog = Gtk.Dialog(transient_for=self, modal=True, title="标签重名提醒")
+    def _confirm_similar(
+        self,
+        name: str,
+        candidates: list[dict[str, Any]],
+        *,
+        title: str = "标签重名提醒",
+        intro: str | None = None,
+        ok_label: str | None = None,
+    ) -> bool:
+        dialog = Gtk.Dialog(transient_for=self, modal=True, title=title)
         dialog.set_default_size(420, 300)
         bar = Gtk.HeaderBar()
         dialog.set_titlebar(bar)
@@ -1006,7 +1014,9 @@ class Window(Gtk.ApplicationWindow):
         box.set_margin_top(12); box.set_margin_bottom(12)
         box.set_margin_start(12); box.set_margin_end(12)
         exact = any(item["tag_name"] == name for item in candidates)
-        if exact:
+        if intro:
+            text = intro
+        elif exact:
             text = f"已存在同名标签「{name}」，继续会直接沿用它。"
         else:
             text = f"已有与「{name}」相近的标签，确认仍要新建吗？"
@@ -1032,7 +1042,7 @@ class Window(Gtk.ApplicationWindow):
         actions_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         actions_row.set_halign(Gtk.Align.END)
         cancel = Gtk.Button(label="取消")
-        confirm = Gtk.Button(label="继续" if exact else "仍然新建")
+        confirm = Gtk.Button(label=ok_label or ("继续" if exact else "仍然新建"))
         confirm.add_css_class("suggested-action")
         actions_row.append(cancel); actions_row.append(confirm)
         box.append(actions_row)
@@ -1132,15 +1142,25 @@ class Window(Gtk.ApplicationWindow):
         name = raw.strip()
         if not name:
             return
+        candidates = [c for c in self._similar_tags(name) if int(c["tag_id"]) != tag_id]
+        if candidates:
+            exact = any(c["tag_name"] == name for c in candidates)
+            intro = (
+                f"已存在同名标签「{name}」，改名后会出现两个同名标签。"
+                if exact
+                else f"已有与「{name}」相近的标签，确认要重命名吗？"
+            )
+            if not self._confirm_similar(
+                name, candidates, title="标签重命名提醒", intro=intro, ok_label="仍然重命名"
+            ):
+                return
         try:
             with db.connect() as conn, conn.transaction():
-                other = actions.find_tag_by_name(conn, name)
-                if other and int(other["tag_id"]) != tag_id:
-                    raise actions.ActionError(f"标签「{name}」已存在")
                 db.rows(conn, "update category.tag set tag_name = %s where tag_id = %s", (name, tag_id))
         except Exception as exc:
             self._error(f"重命名失败：{exc}")
             return
+        self._invalidate_search_cache()
         self.refresh()
         self._schedule_semantic_refresh()
 
@@ -1604,9 +1624,21 @@ class Window(Gtk.ApplicationWindow):
             return False
         if success:
             self.status.set_text(success)
+        self._invalidate_search_cache()
         self.refresh()
         self._schedule_semantic_refresh()
         return True
+
+    def _invalidate_search_cache(self) -> None:
+        def walk(node: dict[str, Any]) -> None:
+            node.pop("_results", None)
+            for child in node.get("children", []):
+                walk(child)
+
+        for node in self.search_nodes:
+            walk(node)
+        for node in self.config.data.get("search_trees", []):
+            walk(node)
 
     def _context_menu(self, row: Gtk.ListBoxRow) -> None:
         entry = getattr(row, "entry", None)
@@ -2317,6 +2349,8 @@ class App(Gtk.Application):
             self.window.btn_right.set_active(True)
         if "--plugin" in sys.argv:
             self.window.btn_plugin.set_active(True)
+        if "--rename-demo" in sys.argv:
+            GLib.timeout_add(300, lambda: (self.window._do_rename_virtual(1, "微积分"), False)[1])
         if "--settings" in sys.argv:
             GLib.timeout_add(300, self._open_settings)
         if "--positions" in sys.argv:
@@ -2384,6 +2418,9 @@ class App(Gtk.Application):
         w._fork_node(node)
         assert len(w.search_nodes) >= 2
         child = node["children"][0]
+        child["_results"] = {"basic": [], "related": []}
+        w._invalidate_search_cache()
+        assert "_results" not in child
         w._load_node(child)
         w.search_entry.set_text("y")
         w._do_search()
