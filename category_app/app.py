@@ -85,10 +85,23 @@ class Window(Gtk.ApplicationWindow):
         head.set_margin_end(8)
         head.set_margin_top(8)
         head.set_margin_bottom(4)
-        title = Gtk.Label(label="目录", xalign=0)
-        title.add_css_class("heading")
-        title.set_hexpand(True)
-        head.append(title)
+        self.btn_dir = Gtk.ToggleButton(icon_name="folder-symbolic")
+        self.btn_dir.add_css_class("flat")
+        self.btn_dir.set_tooltip_text("目录页")
+        self.btn_dir.set_active(True)
+        self.btn_dir.set_can_focus(False)
+        self.btn_dir.connect("toggled", lambda b: b.get_active() and self._switch_left("dir"))
+        head.append(self.btn_dir)
+        self.btn_search = Gtk.ToggleButton(icon_name="system-search-symbolic")
+        self.btn_search.add_css_class("flat")
+        self.btn_search.set_tooltip_text("搜索页")
+        self.btn_search.set_can_focus(False)
+        self.btn_search.connect("toggled", lambda b: b.get_active() and self._switch_left("search"))
+        head.append(self.btn_search)
+        self.left_title = Gtk.Label(label="目录", xalign=0)
+        self.left_title.add_css_class("heading")
+        self.left_title.set_hexpand(True)
+        head.append(self.left_title)
         add = Gtk.MenuButton(icon_name="list-add-symbolic")
         add.add_css_class("flat")
         add.set_tooltip_text("添加")
@@ -109,6 +122,7 @@ class Window(Gtk.ApplicationWindow):
             menu.append(btn)
         pop.set_child(menu)
         add.set_popover(pop)
+        self.add_button = add
         head.append(add)
         left.append(head)
 
@@ -118,7 +132,14 @@ class Window(Gtk.ApplicationWindow):
         self.list = Gtk.ListBox()
         self.list.set_selection_mode(Gtk.SelectionMode.SINGLE)
         sw.set_child(self.list)
-        left.append(sw)
+
+        self.left_stack = Gtk.Stack()
+        self.left_stack.set_vexpand(True)
+        dir_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        dir_page.append(sw)
+        self.left_stack.add_named(dir_page, "dir")
+        self.left_stack.add_named(self._build_search_page(), "search")
+        left.append(self.left_stack)
         outer.set_start_child(left)
 
         inner = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
@@ -319,6 +340,130 @@ class Window(Gtk.ApplicationWindow):
         row.add_controller(right)
         return row
 
+
+
+    # -- 搜索页 -------------------------------------------------------
+    def _switch_left(self, page: str) -> None:
+        self.left_stack.set_visible_child_name(page)
+        self.left_title.set_text("目录" if page == "dir" else "搜索")
+        self.add_button.set_visible(page == "dir")
+        if page == "search":
+            self.btn_search.set_active(True)
+        else:
+            self.btn_dir.set_active(True)
+
+    def _build_search_page(self) -> Gtk.Widget:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        page.set_margin_start(8)
+        page.set_margin_end(8)
+        page.set_margin_top(4)
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.search_entry = Gtk.Entry()
+        self.search_entry.set_placeholder_text("搜索…")
+        self.search_entry.set_hexpand(True)
+        self.search_entry.set_icon_from_icon_name(Gtk.EntryIconPosition.SECONDARY, "system-search-symbolic")
+        self.search_entry.set_icon_activatable(Gtk.EntryIconPosition.SECONDARY, True)
+        self.search_entry.connect(
+            "icon-press",
+            lambda *_: self._do_search(),
+        )
+        self.search_entry.connect("activate", lambda *_: self._do_search())
+        row.append(self.search_entry)
+        self.search_gear = Gtk.ToggleButton(icon_name="emblem-system-symbolic")
+        self.search_gear.add_css_class("flat")
+        self.search_gear.set_can_focus(False)
+        self.search_gear.connect("toggled", lambda b: self.search_config.set_reveal_child(b.get_active()))
+        row.append(self.search_gear)
+        page.append(row)
+
+        self.search_config = Gtk.Revealer()
+        self.search_config.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.set_margin_top(4)
+        hint = Gtk.Label(label="关系搜索位置（可多选，结果取或）", xalign=0)
+        hint.add_css_class("dim-label")
+        box.append(hint)
+        self.search_positions: dict[str, Gtk.CheckButton] = {}
+        for key, label in (
+            ("file_tag", "文件 · 标签"),
+            ("file_file_tag", "文件 · 文件 · 标签"),
+            ("tag_tag_tag", "标签 · 标签 · 标签"),
+        ):
+            check = Gtk.CheckButton(label=label)
+            self.search_positions[key] = check
+            box.append(check)
+        quick = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        for label, keys in (
+            ("文件", ("file_tag", "file_file_tag")),
+            ("标签", ("file_tag", "tag_tag_tag")),
+        ):
+            btn = Gtk.Button(label=label)
+            btn.add_css_class("flat")
+            btn.connect("clicked", lambda _b, ks=keys: [self.search_positions[k].set_active(True) for k in ks])
+            quick.append(btn)
+        box.append(quick)
+        self.search_config.set_child(box)
+        page.append(self.search_config)
+
+        self.search_results = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sw.set_vexpand(True)
+        sw.set_child(self.search_results)
+        page.append(sw)
+        self._search_root = page
+        return page
+
+    def _do_search(self) -> None:
+        q = self.search_entry.get_text().strip()
+        child = self.search_results.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.search_results.remove(child)
+            child = nxt
+        if not q:
+            self.status.set_text("搜索内容为空")
+            return
+        positions = {key for key, check in self.search_positions.items() if check.get_active()}
+        try:
+            with db.connect() as conn:
+                basic = service.basic_search(conn, q)
+                related = service.relation_search(conn, q, positions) if positions else []
+        except Exception as exc:
+            self._error(f"搜索失败：{exc}")
+            return
+        self._search_add_header(f"文件（{len(basic['files'])}）")
+        for f in basic["files"]:
+            btn = Gtk.Button(label=f["original_name"] or f["rel_path"])
+            btn.add_css_class("flat")
+            btn.set_halign(Gtk.Align.START)
+            btn.connect("clicked", lambda _b, fid=f["file_id"]: self._open_file(fid))
+            self.search_results.append(btn)
+        self._search_add_header(f"标签（{len(basic['tags'])}）")
+        for t in basic["tags"]:
+            btn = Gtk.Button(label=t["tag_name"])
+            btn.add_css_class("flat")
+            btn.set_halign(Gtk.Align.START)
+            btn.connect("clicked", lambda _b, tid=t["tag_id"]: self._open_tag(tid))
+            self.search_results.append(btn)
+        if positions:
+            self._search_add_header(f"关系结果（{len(related)}）")
+            for item in related:
+                btn = Gtk.Button(label=f"{item['name']}  ·  {item['detail']}")
+                btn.add_css_class("flat")
+                btn.set_halign(Gtk.Align.START)
+                if item["kind"] == "file":
+                    btn.connect("clicked", lambda _b, i=item["id"]: self._open_file(i))
+                else:
+                    btn.connect("clicked", lambda _b, i=item["id"]: self._open_tag(i))
+                self.search_results.append(btn)
+        self.status.set_text(f"「{q}」：{len(basic['files'])} 个文件 · {len(basic['tags'])} 个标签 · {len(related)} 条关系结果")
+
+    def _search_add_header(self, text: str) -> None:
+        label = Gtk.Label(label=text, xalign=0)
+        label.add_css_class("heading")
+        label.set_margin_top(6)
+        self.search_results.append(label)
 
     # -- 虚目录 -------------------------------------------------------
     def _section_row(self, text: str, depth: int) -> None:
@@ -1338,11 +1483,20 @@ class App(Gtk.Application):
     def __init__(self) -> None:
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.window: Window | None = None
+        self.demo_search = ""
+        if "--search" in sys.argv:
+            index = sys.argv.index("--search")
+            if index + 1 < len(sys.argv):
+                self.demo_search = sys.argv[index + 1]
 
     def do_activate(self) -> None:
         if self.window is None:
             self.window = Window(self)
         self.window.present()
+        if self.demo_search:
+            self.window.btn_search.set_active(True)
+            self.window.search_entry.set_text(self.demo_search)
+            self.window._do_search()
         if "--selftest" in sys.argv:
             GLib.timeout_add(400, self._selftest)
 
@@ -1362,6 +1516,11 @@ class App(Gtk.Application):
                 w._close_tab(0)
             assert w.current_tab == -1
             assert w.stack.get_visible_child_name() == "blank"
+        w.btn_search.set_active(True)
+        w.search_entry.set_text("x")
+        w._do_search()
+        assert w.left_stack.get_visible_child_name() == "search"
+        w.btn_dir.set_active(True)
         w._settings()
         tops = list(Gtk.Window.get_toplevels())
         assert any(win is not w and win.get_visible() for win in tops), "设置窗口没有出现"

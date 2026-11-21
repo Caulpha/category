@@ -335,3 +335,112 @@ def virtual_node(
         "files": _virtual_files(conn, node_tag_id),
         "children": child_rows,
     }
+
+
+def basic_search(conn: psycopg.Connection[Any], q: str, limit: int = 200) -> dict[str, Any]:
+    needle = f"%{q.strip()}%"
+    files = db.rows(
+        conn,
+        """
+        select f.file_id, f.original_name, f.rel_path, f.root_key, f.mime,
+               (select count(*) from category.file_tag ft where ft.file_id = f.file_id) as tag_count
+        from category.file f
+        where f.original_name ilike %s or f.rel_path ilike %s
+        order by lower(coalesce(f.original_name, f.rel_path))
+        limit %s
+        """,
+        (needle, needle, limit),
+    )
+    tags = db.rows(
+        conn,
+        """
+        select tag_id, tag_name, tag_info from category.tag
+        where tag_name ilike %s or coalesce(tag_info, '') ilike %s
+        order by lower(tag_name)
+        limit %s
+        """,
+        (needle, needle, limit),
+    )
+    return {"files": files, "tags": tags}
+
+
+def relation_search(
+    conn: psycopg.Connection[Any],
+    q: str,
+    positions: set[str],
+) -> list[dict[str, Any]]:
+    needle = f"%{q.strip()}%"
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, int]] = set()
+
+    def add(kind: str, ident: int, name: str, position: str, detail: str = "") -> None:
+        key = (kind, ident)
+        if key in seen:
+            return
+        seen.add(key)
+        out.append({"kind": kind, "id": ident, "name": name, "position": position, "detail": detail})
+
+    if "file_tag" in positions:
+        rows = db.rows(
+            conn,
+            """
+            select f.file_id, f.original_name, f.rel_path, t.tag_id, t.tag_name, t.tag_info
+            from category.file_tag ft
+            join category.file f on f.file_id = ft.file_id
+            join category.tag t on t.tag_id = ft.tag_id
+            where f.original_name ilike %s or f.rel_path ilike %s
+               or t.tag_name ilike %s or coalesce(t.tag_info, '') ilike %s
+            limit 300
+            """,
+            (needle, needle, needle, needle),
+        )
+        for row in rows:
+            add("file", row["file_id"], row["original_name"] or row["rel_path"], "file_tag", f"标签：{row['tag_name']}")
+            add("tag", row["tag_id"], row["tag_name"], "file_tag", f"文件：{row['original_name'] or row['rel_path']}")
+
+    if "file_file_tag" in positions:
+        rows = db.rows(
+            conn,
+            """
+            select r.rel as rel_id, rt.tag_name as rel_name,
+                   a.file_id as a_id, coalesce(a.original_name, a.rel_path) as a_name,
+                   b.file_id as b_id, coalesce(b.original_name, b.rel_path) as b_name
+            from category.file_rel r
+            join category.tag rt on rt.tag_id = r.rel
+            join category.file a on a.file_id = r.src
+            join category.file b on b.file_id = r.dst
+            where a.original_name ilike %s or a.rel_path ilike %s
+               or b.original_name ilike %s or b.rel_path ilike %s
+               or rt.tag_name ilike %s or coalesce(rt.tag_info, '') ilike %s
+            limit 300
+            """,
+            (needle, needle, needle, needle, needle, needle),
+        )
+        for row in rows:
+            detail = f"{row['rel_name']}：{row['a_name']} → {row['b_name']}"
+            add("file", row["a_id"], row["a_name"], "file_file_tag", detail)
+            add("file", row["b_id"], row["b_name"], "file_file_tag", detail)
+
+    if "tag_tag_tag" in positions:
+        rows = db.rows(
+            conn,
+            """
+            select r.rel as rel_id, rt.tag_name as rel_name,
+                   a.tag_id as a_id, a.tag_name as a_name,
+                   b.tag_id as b_id, b.tag_name as b_name
+            from category.tag_rel r
+            join category.tag rt on rt.tag_id = r.rel
+            join category.tag a on a.tag_id = r.src
+            join category.tag b on b.tag_id = r.dst
+            where a.tag_name ilike %s or b.tag_name ilike %s
+               or rt.tag_name ilike %s or coalesce(rt.tag_info, '') ilike %s
+               or coalesce(a.tag_info, '') ilike %s or coalesce(b.tag_info, '') ilike %s
+            limit 300
+            """,
+            (needle, needle, needle, needle, needle, needle),
+        )
+        for row in rows:
+            detail = f"{row['rel_name']}：{row['a_name']} → {row['b_name']}"
+            add("tag", row["a_id"], row["a_name"], "tag_tag_tag", detail)
+            add("tag", row["b_id"], row["b_name"], "tag_tag_tag", detail)
+    return out
