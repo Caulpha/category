@@ -2358,6 +2358,7 @@ class App(Gtk.Application):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.window: Window | None = None
         self.demo_search = ""
+        self._pending_search = ""
         if "--search" in sys.argv:
             index = sys.argv.index("--search")
             if index + 1 < len(sys.argv):
@@ -2394,13 +2395,16 @@ class App(Gtk.Application):
         if "--semantic" in sys.argv:
             self.window.semantic_star.set_active(True)
         if self.demo_search:
-            self.window.btn_search.set_active(True)
-            self.window.search_entry.set_text(self.demo_search)
-            if "--semantic" in sys.argv and self.window.semantic_star.get_sensitive():
-                self.window.semantic_star.set_active(True)
-            self.window._do_search()
+            enabled = bool(self.window.config.data.get("semantic", {}).get("enabled"))
+            indexed = bool(self.window.config.data.get("semantic", {}).get("indexed"))
+            if enabled and not indexed and self.window.semantic_star.get_sensitive():
+                self._pending_search = self.demo_search
+            else:
+                self._run_demo_search()
         if "--selftest" in sys.argv:
             GLib.timeout_add(400, self._selftest)
+        else:
+            GLib.timeout_add(800, self._auto_backfill)
 
     def _opener_demo(self) -> bool:
         assert self.window is not None
@@ -2412,6 +2416,27 @@ class App(Gtk.Application):
     def _tag_demo(self) -> bool:
         assert self.window is not None
         self.window._do_add_virtual_root("数学", "")
+        return False
+
+    def _run_demo_search(self) -> bool:
+        assert self.window is not None
+        self.window.btn_search.set_active(True)
+        self.window.search_entry.set_text(self.demo_search)
+        self.window._do_search()
+        return False
+
+    def _auto_backfill(self) -> bool:
+        assert self.window is not None
+        cfg = self.window.config
+        state = semantic.status(cfg)
+        enabled = bool(cfg.data.get("semantic", {}).get("enabled"))
+        indexed = bool(cfg.data.get("semantic", {}).get("indexed"))
+        if state["available"] and enabled and (not indexed or semantic.count(cfg) == 0):
+            self.window._semantic_backfill()
+            if self._pending_search:
+                self.demo_search = self._pending_search
+                self._pending_search = ""
+                self._run_demo_search()
         return False
 
     def _open_settings(self) -> bool:

@@ -165,6 +165,18 @@ def upsert_files(config: Config, files: list[dict[str, Any]]) -> None:
     table.merge_insert("key").when_matched_update_all().when_not_matched_insert_all().execute(rows)
 
 
+def count(config: Any) -> int:
+    """当前索引进度：表不存在或读取失败按 0 处理。"""
+    try:
+        import lancedb
+
+        db = lancedb.connect(str(_db_path()))
+        table = db.open_table(TABLE)
+        return int(table.count_rows())
+    except Exception:
+        return 0
+
+
 def search(config: Config, query: str, top_k: int | None = None) -> list[dict[str, Any]]:
     _require(config)
     limit = int(top_k or config.top_k)
