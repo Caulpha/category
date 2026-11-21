@@ -1,0 +1,7 @@
+{
+  // 让 .sql 文件使用 PostgreSQL 语法高亮；
+  // vscode-postgres 插件只有在语言是 postgres 时才支持 F5 运行整个文件。
+  "files.associations": {
+    "*.sql": "postgres"
+  }
+}

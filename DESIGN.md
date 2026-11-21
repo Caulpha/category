@@ -1,0 +1,129 @@
+# 设计：数据模型与状态契约
+
+项目从空库开始：数据库结构按本契约创建，代码按此实现。
+本文只定「代码要依赖的契约」，交互细节以 `GUI.md` 为准。
+
+## 1. 数据库结构（新库按此创建）
+
+内容表 6 张，外加两张导入映射表：
+
+| 表 | 关键列 | 说明 |
+|---|---|---|
+| `file` | `file_id`, `sha256`, `mime`, `root_key`, `rel_path`, `original_name` | `(root_key, rel_path)` 唯一；`sha256` 可空 |
+| `tag` | `tag_id`, `tag_name`, `tag_info` | 名字不唯一；按 `tag_id` 引用 |
+| `relation` | `tag_id` → `tag`, `transitive`, `reflexive`, `is_symmetric`, `is_belong` | 关系本身也是 tag |
+| `file_tag` | `(file_id, tag_id)` | 只有挂接，没有关系类型 |
+| `tag_rel` | `(src, dst, rel)` | `rel`、`src`、`dst` 都必须是真实 tag |
+| `file_rel` | `(src, dst, rel)` | 同上，文件之间 |
+| `tag_map` / `file_map` | `(source, ext_id)` → id | 导入幂等用 |
+
+不建目录表：目录是磁盘扫描结果，空目录不保证显示。
+不物化对称边：只存一条，查询时展开。
+不创建 `opener` 表；opener 只在应用层配置中。
+虚根不建表：虚根就是一条 `relation` 行，应用层只记「打开过哪些虚根」。
+
+不变量：
+
+- `tag_rel.rel` / `file_rel.rel` 不允许是 `#NULL`，也不允许自环；
+- 文件与标签之间没有关系类型；
+- 一个文件至少要有一个标签，否则视为未登记（由 service 维护）；
+- `file_tag` 与 `tag_rel` 的删除一律显式，不依赖级联做业务判断。
+
+## 2. 应用层配置
+
+`~/.config/category/config.json`（`CATEGORY_CONFIG` 可覆盖），权限 0600：
+
+```json
+{
+  "version": 1,
+  "semantic": {
+    "enabled": false,
+    "backend": "local",
+    "model": "bge-small-zh-v1.5",
+    "top_k": 10
+  },
+  "openers": [
+    { "mime": "application/pdf", "command": "evince %f", "label": "Evince" }
+  ],
+  "virtual_roots": [2, 5],
+  "search_trees": [],
+  "ui": { "width": 1200, "height": 800 }
+}
+```
+
+- `openers` 为空 = 一律交给系统默认程序；匹配顺序精确 → `type/*` → `*`；
+- `virtual_roots` 只存 `tag_id`，是「打开过的虚根」这一应用层视图；
+- `search_trees` 存搜索树节点（查询、模式、子节点），重启恢复；
+- 标签页不持久化，重启后为空白工作区；
+- 远程 embedding 的 API key 不进这个文件：优先 keyring，退化到 0600 配置并在设置页提示。
+
+## 3. 受管目录与文件
+
+- 受管根：`<程序目录>/file/`，在实目录栏中显示；
+- `file/default/` 存放未指定路径的文件，**目录页不显示**；
+- 其他目录通过「添加目录」原地扫描登记，仍以磁盘为真源；
+- `root_key` 用绝对路径的规范化形式，`rel_path` 相对该根；
+- 文件名全局唯一是应用层检查（DB 只保证同根同路径唯一）；重名时拒绝并提示；
+- 注册文件 = 写 `file` 行 + 至少一条 `file_tag`；注销 = 删 `file` 行（级联清挂接与文件边）。
+
+## 4. 目录与虚目录
+
+实目录：
+
+- `list_dir(path)` 读磁盘；DB 只用来补 `file_id`、mime、标签；
+- 展开只列直接子项；深度靠缩进与图标；
+- 不跟随符号链接；不可读目录显示错误行。
+
+虚目录（根 `Tag`）：
+
+- 文件子项：`file_tag(tag_id = Tag)`；
+- 子目录：`tag_rel(src = Tag, rel = Tag)` 的 `dst`，以及每个 `(src, dst, rel = Tag)` 分量图的根（多根取 `tag_id` 最小者，纯环不产生子目录）；
+- 对称关系按 `tag_id` 小者为源；
+- 成环冗余显示，同一 tag 高亮联动，同组最多展开一个；
+- 虚目录只读；新增/删除挂接通过文件或标签操作完成。
+
+## 5. 搜索
+
+- 基础搜索：`file` 名（`original_name` / `rel_path` 末段）、`tag.tag_name`、`tag.tag_info`，`lower(...) LIKE '%q%'`，不搜正文；
+- 关系搜索：位置 `(file,tag)`、`(file,file,tag)`、`(tag,tag,tag)`，可多选取并；
+- 搜索树：节点缓存结果，子节点在父结果上再搜，层与层为「与」、节点内为「或」；
+- 语义搜索：LanceDB，`file_vectors` / `tag_vectors` 两个集合，写入时更新，首次启用后台回填；失败时星号置灰，不影响基础与关系搜索。
+
+## 6. service 接口（草案）
+
+只读：
+
+```
+list_dir(path) -> [DirEntry]
+file_page(file_id) -> {file, tags, out_edges, in_edges}
+tag_page(tag_id) -> {tag, files, out_edges, in_edges}
+virtual_page(tag_id) -> [VirtualEntry]
+search_basic(q) -> {files, tags}
+search_relations(q, positions) -> [RelationHit]
+```
+
+写入：
+
+```
+register_file(path, tags) / unregister_file(file_id)
+create_tag(name, info) / rename_tag / delete_tag
+add_file_tag / remove_file_tag
+add_tag_edge / remove_tag_edge
+create_file(path) / rename_file / move_file
+```
+
+所有写操作在 service 内开事务；GUI 不直接写 SQL。
+
+## 7. 页面与状态（清单）
+
+| 页面 | 状态 |
+|---|---|
+| 目录页 | 空（无登记目录）、加载、正常、单目录错误 |
+| 搜索页 | 空查询、加载、有结果、无结果、语义关闭 |
+| 文件页 | 正常、文件缺失、非文本（交给 opener） |
+| 标签页 | 正常、空（无文件无入边）、错误 |
+| 设置页 | 正常、保存失败、配置损坏 |
+| 账户页 | 占位 |
+| 虚目录页 | 正常、空、纯环、引用不存在 |
+
+确认框：注销、删除、重命名重名、删除虚子目录、移动目录。
