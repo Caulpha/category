@@ -1293,6 +1293,65 @@ class Window(Gtk.ApplicationWindow):
                 row.remove_css_class("kb-tag-hit")
         self.status.set_text(f"重复显示的虚目录：{tag_id}")
 
+    def _unhook_virtual(self, entry: dict[str, Any]) -> None:
+        self._confirm(
+            "注销虚目录",
+            f"只解除「{entry['name']}」与父目录的挂接；标签与文件都保留。",
+            lambda: self._do_unhook_virtual(entry),
+        )
+
+    def _do_unhook_virtual(self, entry: dict[str, Any]) -> None:
+        root = int(entry["root_id"])
+        node = int(entry["tag_id"])
+        try:
+            with db.connect() as conn, conn.transaction():
+                rows = db.rows(
+                    conn,
+                    "select src from category.tag_rel where dst = %s and rel = %s",
+                    (node, root),
+                )
+                parents = {int(r["src"]) for r in rows}
+                if len(parents) != 1:
+                    raise actions.ActionError("该虚目录有多个父目录，不能直接注销")
+                db.rows(
+                    conn,
+                    "delete from category.tag_rel where src = %s and dst = %s and rel = %s",
+                    (next(iter(parents)), node, root),
+                )
+        except Exception as exc:
+            self._error(f"注销失败：{exc}")
+            return
+        self._invalidate_search_cache()
+        self.refresh()
+        self.status.set_text(f"已解除挂接：{entry['name']}")
+
+    def _delete_virtual_tag(self, entry: dict[str, Any]) -> None:
+        self._confirm(
+            "删除标签",
+            f"会删除标签「{entry['name']}」及其所有挂接与关系边；磁盘文件保留。\n"
+            "其他虚目录里使用这个标签的位置也会一起消失。",
+            lambda: self._do_delete_virtual_tag(entry),
+        )
+
+    def _do_delete_virtual_tag(self, entry: dict[str, Any]) -> None:
+        tag_id = int(entry["tag_id"])
+        try:
+            with db.connect() as conn, conn.transaction():
+                db.rows(conn, "delete from category.tag where tag_id = %s", (tag_id,))
+        except Exception as exc:
+            self._error(f"删除失败：{exc}")
+            return
+        if entry.get("root_id") == tag_id:
+            roots = [int(x) for x in self.config.data.get("virtual_roots", []) if int(x) != tag_id]
+            self.config.data["virtual_roots"] = roots
+            try:
+                self.config.save()
+            except Exception:
+                pass
+        self._invalidate_search_cache()
+        self.refresh()
+        self.status.set_text(f"已删除标签：{entry['name']}")
+
     def _delete_virtual(self, entry: dict[str, Any]) -> None:
         self._confirm(
             "删除虚目录",
@@ -1729,11 +1788,13 @@ class Window(Gtk.ApplicationWindow):
                 ("移动到虚目录…", lambda: self._virtual_move_node(entry, False)),
                 ("复制到虚目录…", lambda: self._virtual_move_node(entry, True)),
                 ("重命名…", lambda: self._rename_virtual(entry["tag_id"], entry["name"])),
+                ("删除标签…", lambda: self._delete_virtual_tag(entry)),
             ]
             if entry["tag_id"] == entry["root_id"]:
                 items.append(("从列表移除", lambda: self._remove_virtual_root(entry["tag_id"])))
             else:
                 items += [
+                    ("注销（解除挂接）…", lambda: self._unhook_virtual(entry)),
                     ("抽出虚目录…", lambda: self._extract_virtual(entry)),
                     ("删除虚目录…", lambda: self._delete_virtual(entry)),
                 ]
