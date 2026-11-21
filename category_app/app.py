@@ -1443,6 +1443,8 @@ class Window(Gtk.ApplicationWindow):
                 items += [
                     ("注销…", lambda: self._unregister(entry)),
                     ("重命名…", lambda: self._rename(entry)),
+                    ("移动到目录…", lambda: self._move(entry)),
+                    ("添加到虚目录…", lambda: self._add_to_virtual(entry)),
                 ]
             else:
                 items += [("登记…", lambda: self._register(entry))]
@@ -1624,6 +1626,74 @@ class Window(Gtk.ApplicationWindow):
             actions.update_file_path(conn, entry["file_id"], root_key=root, rel_path=rel)
 
         self._run(work, success=f"已重命名：{new_name}")
+
+    def _move(self, entry: dict[str, Any]) -> None:
+        self._form(
+            "移动文件",
+            [("目标目录（绝对路径）", str(Path(entry["path"]).parent)), ("新文件名（留空不改）", "")],
+            lambda values: self._do_move(entry, values["目标目录（绝对路径）"], values["新文件名（留空不改）"]),
+        )
+
+    def _do_move(self, entry: dict[str, Any], raw_dir: str, raw_name: str) -> None:
+        target_dir = Path(raw_dir).expanduser()
+        if not target_dir.is_dir():
+            self._error(f"目标目录不存在：{target_dir}")
+            return
+        name = raw_name.strip() or entry["name"]
+        old = Path(entry["path"])
+        new = target_dir.resolve() / name
+        if new.exists():
+            self._error(f"已存在：{new}")
+            return
+        try:
+            old.rename(new)
+        except OSError as exc:
+            self._error(f"移动失败：{exc}")
+            return
+        root = self._root_for(new)
+        rel = new.relative_to(root)
+
+        def work(conn):
+            if name != entry["name"]:
+                actions.rename_file_record(conn, entry["file_id"], name)
+            actions.update_file_path(conn, entry["file_id"], root_key=root, rel_path=rel)
+
+        self._run(work, success=f"已移动：{new}")
+        self._schedule_semantic_refresh()
+
+    def _add_to_virtual(self, entry: dict[str, Any]) -> None:
+        roots = [int(x) for x in self.config.data.get("virtual_roots", [])]
+        if not roots:
+            self._error("还没有虚根目录")
+            return
+        with db.connect() as conn:
+            names = []
+            for tag_id in roots:
+                tag = service.get_tag(conn, tag_id)
+                if tag:
+                    names.append(tag["tag_name"])
+        self._form(
+            "添加到虚目录",
+            [("虚目录 tag 名", names[0] if names else "")],
+            lambda values: self._do_add_to_virtual(entry, values["虚目录 tag 名"]),
+        )
+
+    def _do_add_to_virtual(self, entry: dict[str, Any], raw: str) -> None:
+        text = raw.strip()
+        if not text:
+            return
+        with db.connect() as conn:
+            tag = actions.find_tag_by_name(conn, text)
+        if tag is None:
+            self._error(f"找不到虚目录：{text}")
+            return
+        tag_id = int(tag["tag_id"])
+
+        def work(conn):
+            actions.add_tag_to_file(conn, entry["file_id"], tag_id)
+
+        self._run(work, success=f"已添加到虚目录 {text}")
+        self._schedule_semantic_refresh()
 
     def _open_entry_file(self, entry: dict[str, Any]) -> None:
         self._open_external(Path(entry["path"]), entry.get("mime"))
