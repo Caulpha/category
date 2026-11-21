@@ -374,6 +374,7 @@ class Window(Gtk.ApplicationWindow):
         self.search_gear.set_can_focus(False)
         self.search_gear.connect("toggled", lambda b: self.search_config.set_reveal_child(b.get_active()))
         row.append(self.search_gear)
+        self._sem_pending = False
         self.semantic_star = Gtk.ToggleButton(icon_name="starred-symbolic")
         self.semantic_star.add_css_class("flat")
         self.semantic_star.set_can_focus(False)
@@ -666,6 +667,19 @@ class Window(Gtk.ApplicationWindow):
             f"{len(related)} 条关系结果 · {len(semantic_hits)} 条语义结果"
         )
 
+    def _schedule_semantic_refresh(self) -> None:
+        if getattr(self, "_sem_pending", False):
+            return
+        if not semantic.status(self.config)["available"]:
+            return
+        self._sem_pending = True
+        GLib.timeout_add(800, self._semantic_tick)
+
+    def _semantic_tick(self) -> bool:
+        self._sem_pending = False
+        self._semantic_backfill()
+        return False
+
     def _semantic_backfill(self) -> None:
         st = semantic.status(self.config)
         if not st["available"]:
@@ -815,6 +829,7 @@ class Window(Gtk.ApplicationWindow):
             self._error(f"配置保存失败：{exc}")
         self.expanded.add(f"v{tag_id}")
         self.refresh()
+        self._schedule_semantic_refresh()
 
 
     def _add_virtual_file(self, root_id: int, tag_id: int) -> None:
@@ -851,6 +866,7 @@ class Window(Gtk.ApplicationWindow):
             self._error(f"创建文件失败：{exc}")
             return
         self.refresh()
+        self._schedule_semantic_refresh()
 
     def _rename_virtual(self, tag_id: int, current: str) -> None:
         self._form(
@@ -873,6 +889,7 @@ class Window(Gtk.ApplicationWindow):
             self._error(f"重命名失败：{exc}")
             return
         self.refresh()
+        self._schedule_semantic_refresh()
 
 
     def _highlight_tag(self, tag_id: int) -> None:
@@ -901,6 +918,7 @@ class Window(Gtk.ApplicationWindow):
             self._error(f"删除失败：{exc}")
             return
         self.refresh()
+        self._schedule_semantic_refresh()
         self.status.set_text(f"已删除虚目录节点 {n} 个")
 
     def _extract_virtual(self, entry: dict[str, Any]) -> None:
@@ -918,6 +936,7 @@ class Window(Gtk.ApplicationWindow):
             self._error(f"抽出失败：{exc}")
             return
         self.refresh()
+        self._schedule_semantic_refresh()
         self.status.set_text(f"已抽出虚目录节点 {n} 个")
 
     def _remove_virtual_root(self, tag_id: int) -> None:
@@ -1232,6 +1251,7 @@ class Window(Gtk.ApplicationWindow):
         if success:
             self.status.set_text(success)
         self.refresh()
+        self._schedule_semantic_refresh()
         return True
 
     def _context_menu(self, row: Gtk.ListBoxRow) -> None:
