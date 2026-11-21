@@ -389,6 +389,28 @@ class Window(Gtk.ApplicationWindow):
             tag = Gtk.Label(label=badge)
             tag.add_css_class("dim-label")
             box.append(tag)
+        if entry["is_dir"] and entry.get("kind") != "vdir":
+            target = Path(entry["path"])
+            add = Gtk.MenuButton(icon_name="list-add-symbolic")
+            add.add_css_class("flat")
+            add.set_tooltip_text("添加")
+            add.set_can_focus(False)
+            pop = Gtk.Popover()
+            menu = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            menu.set_margin_top(6); menu.set_margin_bottom(6)
+            menu.set_margin_start(6); menu.set_margin_end(6)
+            for label, handler in (
+                ("新建文件…", lambda: self._new_file(target)),
+                ("新建目录…", lambda: self._new_dir(target)),
+            ):
+                btn = Gtk.Button(label=label)
+                btn.add_css_class("flat")
+                btn.set_halign(Gtk.Align.FILL)
+                btn.connect("clicked", lambda _b, h=handler, p=pop: (p.popdown(), h()))
+                menu.append(btn)
+            pop.set_child(menu)
+            add.set_popover(pop)
+            box.append(add)
         row.set_child(box)
         row.entry = entry  # type: ignore[attr-defined]
 
