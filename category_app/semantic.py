@@ -1,0 +1,165 @@
+"""语义搜索：本地（fastembed + LanceDB）或远程（OpenAI 兼容 embeddings）。
+
+没有安装依赖时保持关闭：GUI 的星号置灰，基础/关系搜索照常。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from .config import Config
+
+
+class SemanticUnavailable(RuntimeError):
+    pass
+
+
+def _data_root() -> Path:
+    base = os.environ.get("XDG_DATA_HOME")
+    root = Path(base) if base else Path.home() / ".local" / "share"
+    return root / "category" / "vectors"
+
+
+def _missing() -> list[str]:
+    missing: list[str] = []
+    try:
+        import lancedb  # noqa: F401
+    except Exception:
+        missing.append("lancedb")
+    try:
+        import fastembed  # noqa: F401
+    except Exception:
+        missing.append("fastembed")
+    return missing
+
+
+def status(config: Config | dict[str, Any]) -> dict[str, Any]:
+    sem = config.semantic if hasattr(config, "semantic") else config
+    if not sem.get("enabled"):
+        return {"available": False, "reason": "语义搜索未启用"}
+    missing = _missing()
+    if missing:
+        return {"available": False, "reason": "缺少依赖：" + "、".join(missing)}
+    if sem.get("backend") == "remote" and not sem.get("api_base"):
+        return {"available": False, "reason": "远程后端未配置 api_base"}
+    return {"available": True, "reason": "", "backend": sem.get("backend"), "model": sem.get("model")}
+
+
+def _require(config: Config) -> None:
+    st = status(config)
+    if not st["available"]:
+        raise SemanticUnavailable(st["reason"])
+
+
+def _embed_local(texts: list[str], model: str) -> list[list[float]]:
+    from fastembed import TextEmbedding
+
+    embedder = TextEmbedding(model_name=model)
+    return [list(map(float, vec)) for vec in embedder.embed(texts)]
+
+
+def _embed_remote(texts: list[str], sem: dict[str, Any]) -> list[list[float]]:
+    body = json.dumps({"model": sem.get("model"), "input": texts}).encode()
+    request = urllib.request.Request(
+        sem["api_base"].rstrip("/") + "/embeddings",
+        data=body,
+        headers={"Content-Type": "application/json"},
+    )
+    key = sem.get("api_key") or os.environ.get("CATEGORY_SEMANTIC_KEY")
+    if key:
+        request.add_header("Authorization", f"Bearer {key}")
+    with urllib.request.urlopen(request, timeout=30) as response:
+        payload = json.loads(response.read().decode())
+    return [list(map(float, item["embedding"])) for item in payload["data"]]
+
+
+def embed(config: Config, texts: list[str]) -> list[list[float]]:
+    _require(config)
+    sem = config.semantic
+    if sem.get("backend") == "remote":
+        return _embed_remote(texts, sem)
+    return _embed_local(texts, sem.get("model") or "bge-small-zh-v1.5")
+
+
+def _open_table(config: Config):
+    import lancedb
+
+    root = _data_root()
+    root.mkdir(parents=True, exist_ok=True)
+    database = lancedb.connect(str(root))
+    if "items" in database.table_names():
+        return database.open_table("items")
+    return None
+
+
+def _table_for(config: Config, rows: list[dict[str, Any]]):
+    import lancedb
+
+    table = _open_table(config)
+    if table is not None:
+        return table
+    root = _data_root()
+    database = lancedb.connect(str(root))
+    return database.create_table("items", data=rows)
+
+
+def _text_for_tag(tag: dict[str, Any]) -> str:
+    return " ".join(x for x in (tag.get("tag_name"), tag.get("tag_info")) if x)
+
+
+def upsert_tags(config: Config, tags: list[dict[str, Any]]) -> None:
+    _require(config)
+    if not tags:
+        return
+    vectors = embed(config, [_text_for_tag(t) for t in tags])
+    rows = [
+        {
+            "key": f"tag:{int(t['tag_id'])}",
+            "kind": "tag",
+            "item_id": int(t["tag_id"]),
+            "text": _text_for_tag(t),
+            "vector": v,
+        }
+        for t, v in zip(tags, vectors)
+    ]
+    table = _table_for(config, rows)
+    table.merge_insert("key").when_matched_update_all().when_not_matched_insert_all().execute(rows)
+
+
+def upsert_files(config: Config, files: list[dict[str, Any]]) -> None:
+    _require(config)
+    if not files:
+        return
+    texts = [f.get("original_name") or Path(f["rel_path"]).name for f in files]
+    vectors = embed(config, texts)
+    rows = [
+        {
+            "key": f"file:{int(f['file_id'])}",
+            "kind": "file",
+            "item_id": int(f["file_id"]),
+            "text": t,
+            "vector": v,
+        }
+        for f, t, v in zip(files, texts, vectors)
+    ]
+    table = _table_for(config, rows)
+    table.merge_insert("key").when_matched_update_all().when_not_matched_insert_all().execute(rows)
+
+
+def search(config: Config, query: str, top_k: int | None = None) -> list[dict[str, Any]]:
+    _require(config)
+    limit = int(top_k or config.top_k)
+    table = _open_table(config)
+    if table is None:
+        return []
+    vector = embed(config, [query])[0]
+    rows = table.search(vector).limit(limit).to_list()
+    return [
+        {"kind": row.get("kind"), "id": int(row.get("item_id", 0)), "text": row.get("text", ""), "score": row.get("_distance")}
+        for row in rows
+        if int(row.get("item_id", 0)) > 0
+    ]

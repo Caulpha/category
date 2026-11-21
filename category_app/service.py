@@ -115,6 +115,17 @@ def list_tags(conn: psycopg.Connection[Any]) -> list[dict[str, Any]]:
     )
 
 
+def list_files(conn: psycopg.Connection[Any]) -> list[dict[str, Any]]:
+    return db.rows(
+        conn,
+        """
+        select file_id, root_key, rel_path, original_name, mime
+        from category.file
+        order by file_id
+        """,
+    )
+
+
 def get_tag(conn: psycopg.Connection[Any], tag_id: int) -> dict[str, Any] | None:
     return db.one(
         conn,

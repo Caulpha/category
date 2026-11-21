@@ -17,7 +17,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib, Gio  # noqa: E402
 
 from . import config as cfg  # noqa: E402
-from . import actions, db, openers, service  # noqa: E402
+from . import actions, db, openers, semantic, service  # noqa: E402
 
 APP_ID = os.environ.get("CATEGORY_GUI_APP_ID", "local.category.dev")
 
@@ -374,7 +374,13 @@ class Window(Gtk.ApplicationWindow):
         self.search_gear.set_can_focus(False)
         self.search_gear.connect("toggled", lambda b: self.search_config.set_reveal_child(b.get_active()))
         row.append(self.search_gear)
+        self.semantic_star = Gtk.ToggleButton(icon_name="starred-symbolic")
+        self.semantic_star.add_css_class("flat")
+        self.semantic_star.set_can_focus(False)
+        self.semantic_star.connect("toggled", lambda b: b.get_active() and self._do_search())
+        row.append(self.semantic_star)
         page.append(row)
+        self._refresh_semantic_state()
 
         self.search_config = Gtk.Revealer()
         self.search_config.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
@@ -614,7 +620,58 @@ class Window(Gtk.ApplicationWindow):
                 else:
                     btn.connect("clicked", lambda _b, i=item["id"]: self._open_tag(i))
                 self.search_results.append(btn)
-        self.status.set_text(f"「{q}」：{len(basic['files'])} 个文件 · {len(basic['tags'])} 个标签 · {len(related)} 条关系结果")
+        semantic_hits: list[dict[str, Any]] = []
+        if self.semantic_star.get_active():
+            try:
+                semantic_hits = semantic.search(self.config, q, self.config.top_k)
+            except semantic.SemanticUnavailable as exc:
+                self.status.set_text(f"语义搜索不可用：{exc}")
+            except Exception as exc:
+                self.status.set_text(f"语义搜索失败：{exc}")
+            else:
+                self._search_add_header(f"语义结果（{len(semantic_hits)}）")
+                for item in semantic_hits:
+                    score = item.get("score")
+                    suffix = f"  ·  {score:.3f}" if isinstance(score, (int, float)) else ""
+                    btn = Gtk.Button(label=f"{item['text']}  ·  {item['kind']}{suffix}")
+                    btn.add_css_class("flat")
+                    btn.set_halign(Gtk.Align.START)
+                    if item["kind"] == "file":
+                        btn.connect("clicked", lambda _b, i=item["id"]: self._open_file(i))
+                    else:
+                        btn.connect("clicked", lambda _b, i=item["id"]: self._open_tag(i))
+                    self.search_results.append(btn)
+        self.status.set_text(
+            f"「{q}」：{len(basic['files'])} 个文件 · {len(basic['tags'])} 个标签 · "
+            f"{len(related)} 条关系结果 · {len(semantic_hits)} 条语义结果"
+        )
+
+    def _semantic_backfill(self) -> None:
+        st = semantic.status(self.config)
+        if not st["available"]:
+            self.status.set_text(f"语义搜索不可用：{st['reason']}")
+            return
+        try:
+            with db.connect() as conn:
+                tags = service.list_tags(conn)
+                files = service.list_files(conn)
+            semantic.upsert_tags(self.config, tags)
+            semantic.upsert_files(self.config, files)
+        except semantic.SemanticUnavailable as exc:
+            self.status.set_text(f"语义搜索不可用：{exc}")
+        except Exception as exc:
+            self.status.set_text(f"语义索引回填失败：{exc}")
+        else:
+            self.status.set_text(f"语义索引已回填：{len(tags)} 个标签 · {len(files)} 个文件")
+
+    def _refresh_semantic_state(self) -> None:
+        st = semantic.status(self.config)
+        self.semantic_star.set_sensitive(bool(st["available"]))
+        self.semantic_star.set_tooltip_text(
+            "语义搜索" if st["available"] else f"语义搜索不可用：{st['reason']}"
+        )
+        if not st["available"] and self.semantic_star.get_active():
+            self.semantic_star.set_active(False)
 
     def _assemble_parent_links(self) -> None:
         def walk(nodes: list[dict[str, Any]], parent: dict[str, Any] | None) -> None:
@@ -1483,6 +1540,8 @@ class Window(Gtk.ApplicationWindow):
     # -- 设置 ---------------------------------------------------------
     def _settings(self) -> None:
         win = Gtk.Window(transient_for=self, modal=True, title="应用设置")
+        bar = Gtk.HeaderBar()
+        win.set_titlebar(bar)
         win.set_default_size(520, -1)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.set_margin_top(14); box.set_margin_bottom(14)
@@ -1502,6 +1561,21 @@ class Window(Gtk.ApplicationWindow):
         switch.set_halign(Gtk.Align.START)
         srow.append(switch)
         box.append(srow)
+        status_label = Gtk.Label(xalign=0)
+        status_label.add_css_class("dim-label")
+        status_label.set_wrap(True)
+        box.append(status_label)
+
+        def refresh_semantic_status(*_args):
+            preview = dict(self.config.semantic)
+            preview["enabled"] = switch.get_active()
+            st = semantic.status(preview)
+            status_label.set_text(
+                "语义搜索可用" if st["available"] else "语义搜索不可用：" + st["reason"]
+            )
+
+        switch.connect("notify::active", refresh_semantic_status)
+        refresh_semantic_status()
 
         box.append(Gtk.Separator())
         head = Gtk.Label(label="opener（留空表示交给系统默认程序）", xalign=0)
@@ -1563,7 +1637,10 @@ class Window(Gtk.ApplicationWindow):
             except Exception as exc:
                 self._error(f"保存失败：{exc}")
                 return
+            self._refresh_semantic_state()
             win.close()
+            if switch.get_active():
+                self._semantic_backfill()
             self.status.set_text("设置已保存")
         save.connect("clicked", do_save)
         buttons.append(cancel)
@@ -1658,12 +1735,19 @@ class App(Gtk.Application):
         if self.window is None:
             self.window = Window(self)
         self.window.present()
+        if "--settings" in sys.argv:
+            GLib.timeout_add(300, self._open_settings)
         if self.demo_search:
             self.window.btn_search.set_active(True)
             self.window.search_entry.set_text(self.demo_search)
             self.window._do_search()
         if "--selftest" in sys.argv:
             GLib.timeout_add(400, self._selftest)
+
+    def _open_settings(self) -> bool:
+        assert self.window is not None
+        self.window._settings()
+        return False
 
     def _selftest(self) -> bool:
         assert self.window is not None
@@ -1700,6 +1784,8 @@ class App(Gtk.Application):
         assert child.get("_results") is not None
         assert w.config.data["search_trees"], "搜索树没有写入配置"
         w.btn_dir.set_active(True)
+        assert not w.semantic_star.get_sensitive()
+        assert "不可用" in (w.semantic_star.get_tooltip_text() or "")
         w._settings()
         tops = list(Gtk.Window.get_toplevels())
         assert any(win is not w and win.get_visible() for win in tops), "设置窗口没有出现"

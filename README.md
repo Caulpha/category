@@ -18,3 +18,16 @@
 | 数据库 | PostgreSQL 16，库名 `category`（空库） |
 | 应用状态 | `~/.config/category/config.json`，`CATEGORY_CONFIG` 可覆盖 |
 | 语义向量 | LanceDB（未接入） |
+
+## 语义搜索（可选）
+
+默认关闭。安装可选依赖后可在「应用设置 → 启用语义搜索」打开：
+
+```bash
+python3 -m pip install -r requirements-semantic.txt
+```
+
+- 本地后端（S1）：`fastembed` + `bge-small-zh-v1.5`，向量写入 `~/.local/share/category/vectors`；
+- 远程后端（S2）：任何 OpenAI 兼容的 embeddings 接口，在配置文件的 `semantic.api_base` / `api_key` 中设置；
+- 依赖缺失、模型加载失败或未启用时，搜索框右侧的星号置灰，基础/关系搜索照常工作；
+- 打开开关时会回填现有标签与文件；增量接口 `semantic.upsert_tags` / `upsert_files` 已提供，GUI 写入钩子待后端可用后接入。
