@@ -39,7 +39,8 @@ class Window(Gtk.ApplicationWindow):
 
         provider = Gtk.CssProvider()
         provider.load_from_string(
-            ".chip { border-radius: 999px; padding: 2px 10px; min-height: 22px; background-color: alpha(currentColor, 0.08); border: 1px solid alpha(currentColor, 0.16); }"
+            ".chip { border-radius: 999px; padding: 2px 10px; min-height: 22px; background-color: alpha(currentColor, 0.08); border: 1px solid alpha(currentColor, 0.16); }\n"
+            "paned.tb-bar > separator { min-width: 1px; min-height: 1px; padding: 0; border: 0; margin: 0; background-color: alpha(currentColor, 0.18); }"
         )
         display = Gdk.Display.get_default()
         if display is not None:
@@ -53,8 +54,12 @@ class Window(Gtk.ApplicationWindow):
 
     # -- 标题栏 -------------------------------------------------------
     def _build_titlebar(self) -> None:
-        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        bar.set_margin_start(8)
+        bar = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        self.tb_bar = bar
+        bar.add_css_class("tb-bar")
+        bar.set_position(300)
+        bar.set_wide_handle(False)
+        bar.set_margin_start(0)
         bar.set_margin_end(4)
         bar.set_margin_top(4)
         bar.set_margin_bottom(4)
@@ -64,6 +69,9 @@ class Window(Gtk.ApplicationWindow):
 
         self.tb_left = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         self.tb_left.set_valign(Gtk.Align.FILL)
+        pad = Gtk.Box()
+        pad.set_size_request(8, -1)
+        self.tb_left.append(pad)
         self.btn_dir = Gtk.ToggleButton(icon_name="folder-symbolic")
         self.btn_dir.add_css_class("flat")
         self.btn_dir.set_tooltip_text("目录页")
@@ -109,43 +117,45 @@ class Window(Gtk.ApplicationWindow):
         add.set_popover(pop)
         self.add_button = add
         self.tb_left.append(add)
-        bar.append(self.tb_left)
-        self.tb_sep = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
-        bar.append(self.tb_sep)
+        bar.set_start_child(self.tb_left)
+
+        mid = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        mid.set_hexpand(True)
+        mid.set_margin_start(6)
         self.btn_left = Gtk.Button(icon_name="sidebar-show-symbolic")
         self.btn_left.add_css_class("flat")
         self.btn_left.set_tooltip_text("收起/展开左栏")
         self.btn_left.set_can_focus(False)
         self.btn_left.connect("clicked", lambda _b: self._toggle_left())
-        bar.append(self.btn_left)
+        mid.append(self.btn_left)
         self.btn_back = Gtk.Button(icon_name="go-previous-symbolic")
         self.btn_back.add_css_class("flat")
         self.btn_back.set_tooltip_text("后退")
         self.btn_back.set_can_focus(False)
         self.btn_back.set_sensitive(False)
         self.btn_back.connect("clicked", lambda _b: self._go_history(-1))
-        bar.append(self.btn_back)
+        mid.append(self.btn_back)
         self.btn_forward = Gtk.Button(icon_name="go-next-symbolic")
         self.btn_forward.add_css_class("flat")
         self.btn_forward.set_tooltip_text("前进")
         self.btn_forward.set_can_focus(False)
         self.btn_forward.set_sensitive(False)
         self.btn_forward.connect("clicked", lambda _b: self._go_history(1))
-        bar.append(self.btn_forward)
+        mid.append(self.btn_forward)
         self.tabbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         self.tabbar.set_valign(Gtk.Align.CENTER)
         tabsw = Gtk.ScrolledWindow()
         tabsw.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
         tabsw.set_hexpand(True)
-        tabsw.set_size_request(240, -1)
+        tabsw.set_size_request(120, -1)
         tabsw.set_child(self.tabbar)
-        bar.append(tabsw)
+        mid.append(tabsw)
         self.btn_right = Gtk.ToggleButton(icon_name="sidebar-show-symbolic")
         self.btn_right.add_css_class("flat")
         self.btn_right.set_tooltip_text("收起/展开右栏")
         self.btn_right.set_can_focus(False)
         self.btn_right.connect("toggled", lambda b: self._toggle_right(b.get_active()))
-        bar.append(self.btn_right)
+        mid.append(self.btn_right)
         account = Gtk.MenuButton(icon_name="avatar-default-symbolic")
         account.add_css_class("flat")
         account.set_tooltip_text("账户（未登录）")
@@ -155,13 +165,14 @@ class Window(Gtk.ApplicationWindow):
         account_label.set_margin_start(12); account_label.set_margin_end(12)
         account_pop.set_child(account_label)
         account.set_popover(account_pop)
-        bar.append(account)
+        mid.append(account)
         gear = Gtk.Button(icon_name="emblem-system-symbolic")
         gear.add_css_class("flat")
         gear.set_tooltip_text("应用设置")
         gear.connect("clicked", lambda _b: self._settings())
-        bar.append(gear)
-        bar.append(Gtk.WindowControls(side=Gtk.PackType.END))
+        mid.append(gear)
+        mid.append(Gtk.WindowControls(side=Gtk.PackType.END))
+        bar.set_end_child(mid)
 
         handle = Gtk.WindowHandle()
         handle.set_child(bar)
@@ -174,6 +185,8 @@ class Window(Gtk.ApplicationWindow):
         outer.set_shrink_start_child(False)
         self.outer = outer
         outer.connect("notify::position", lambda *_: self._sync_title_sections())
+        self._syncing_pos = False
+        self.tb_bar.connect("notify::position", self._title_bar_dragged)
 
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         left.set_size_request(240, -1)
@@ -455,6 +468,15 @@ class Window(Gtk.ApplicationWindow):
 
 
     # -- 搜索页 -------------------------------------------------------
+    def _title_bar_dragged(self, *_args) -> None:
+        if getattr(self, "_syncing_pos", False):
+            return
+        if not self.tb_left.get_visible():
+            return
+        pos = self.tb_bar.get_position()
+        if pos != self.outer.get_position():
+            self.outer.set_position(pos)
+
     def _show_left(self, show: bool) -> None:
         self.outer.get_start_child().set_visible(show)
         self.outer.set_position(300 if show else 0)
@@ -469,9 +491,11 @@ class Window(Gtk.ApplicationWindow):
         pane = self.outer.get_start_child()
         show = pane.get_visible() and self.outer.get_position() > 0
         self.tb_left.set_visible(show)
-        self.tb_sep.set_visible(show)
-        if show:
-            self.tb_left.set_size_request(max(120, self.outer.get_position() - 8), -1)
+        self._syncing_pos = True
+        try:
+            self.tb_bar.set_position(max(120, self.outer.get_position()) if show else 0)
+        finally:
+            self._syncing_pos = False
         return False
 
     def _toggle_right(self, show: bool) -> None:
