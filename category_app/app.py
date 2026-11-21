@@ -405,6 +405,19 @@ class Window(Gtk.ApplicationWindow):
         self.search_config.set_child(box)
         page.append(self.search_config)
 
+        self.search_nodes: list[dict[str, Any]] = self.config.data.setdefault("search_trees", [])
+        ids = [int(n["id"][1:]) for n in self._walk_nodes(self.search_nodes) if str(n.get("id", "")).startswith("n") and n["id"][1:].isdigit()]
+        self._node_seq = max(ids, default=0)
+        self._assemble_parent_links()
+        self.search_expanded: set[str] = set()
+        self.current_search_node: dict[str, Any] | None = None
+        self.tree_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        tree_head = Gtk.Label(label="搜索树", xalign=0)
+        tree_head.add_css_class("dim-label")
+        page.append(tree_head)
+        page.append(self.tree_box)
+        self._render_search_tree()
+
         self.search_results = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         sw = Gtk.ScrolledWindow()
         sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -413,6 +426,140 @@ class Window(Gtk.ApplicationWindow):
         page.append(sw)
         self._search_root = page
         return page
+
+
+    # -- 搜索树 -------------------------------------------------------
+    def _new_node(self, query: str = "", positions: list[str] | None = None) -> dict[str, Any]:
+        self._node_seq = getattr(self, "_node_seq", 0) + 1
+        return {"id": f"n{self._node_seq}", "query": query, "positions": positions or [], "children": []}
+
+    def _walk_nodes(self, nodes: list[dict[str, Any]]):
+        for node in nodes:
+            yield node
+            yield from self._walk_nodes(node.get("children", []))
+
+    def _find_parent_list(self, target: dict[str, Any], nodes: list[dict[str, Any]] | None = None) -> list[dict[str, Any]] | None:
+        nodes = self.search_nodes if nodes is None else nodes
+        if target in nodes:
+            return nodes
+        for node in nodes:
+            found = self._find_parent_list(target, node.get("children", []))
+            if found is not None:
+                return found
+        return None
+
+    def _save_search_tree(self) -> None:
+        try:
+            self.config.save()
+        except Exception as exc:
+            self._error(f"搜索树保存失败：{exc}")
+
+    def _render_search_tree(self) -> None:
+        child = self.tree_box.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.tree_box.remove(child)
+            child = nxt
+
+        def walk(nodes: list[dict[str, Any]], depth: int) -> None:
+            for node in nodes:
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+                row.set_margin_start(depth * 12)
+                label = Gtk.Button(label=node.get("query") or "（空）")
+                label.add_css_class("flat")
+                label.set_hexpand(True)
+                label.set_halign(Gtk.Align.START)
+                label.connect("clicked", lambda _b, n=node: self._load_node(n))
+                if node is self.current_search_node:
+                    label.add_css_class("accent")
+                row.append(label)
+                for icon, handler, tip in (
+                    ("edit-copy-symbolic", lambda _b, n=node: self._fork_node(n), "fork 一份配置"),
+                    ("list-add-symbolic", lambda _b, n=node: self._add_child_node(n), "增加子节点"),
+                    ("emblem-system-symbolic", lambda _b, n=node: self._node_settings(n), "配置"),
+                ):
+                    btn = Gtk.Button(icon_name=icon)
+                    btn.add_css_class("flat")
+                    btn.set_can_focus(False)
+                    btn.set_tooltip_text(tip)
+                    btn.connect("clicked", handler)
+                    row.append(btn)
+                self.tree_box.append(row)
+                if node.get("children"):
+                    walk(node["children"], depth + 1)
+
+        walk(self.search_nodes, 0)
+
+    def _load_node(self, node: dict[str, Any]) -> None:
+        self.current_search_node = node
+        self.search_entry.set_text(node.get("query", ""))
+        for key, check in self.search_positions.items():
+            check.set_active(key in node.get("positions", []))
+        self._render_search_tree()
+        if node.get("query"):
+            self._do_search()
+
+    def _fork_node(self, node: dict[str, Any]) -> None:
+        def clone(source: dict[str, Any]) -> dict[str, Any]:
+            copy = self._new_node(source.get("query", ""), list(source.get("positions", [])))
+            copy["children"] = [clone(c) for c in source.get("children", [])]
+            return copy
+
+        parent = self._find_parent_list(node)
+        if parent is None:
+            return
+        parent.insert(parent.index(node) + 1, clone(node))
+        self._save_search_tree()
+        self._render_search_tree()
+
+    def _add_child_node(self, node: dict[str, Any]) -> None:
+        node.setdefault("children", []).append(self._new_node())
+        self._save_search_tree()
+        self._render_search_tree()
+
+    def _node_settings(self, node: dict[str, Any]) -> None:
+        pop = Gtk.Popover()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.set_margin_top(6); box.set_margin_bottom(6)
+        box.set_margin_start(8); box.set_margin_end(8)
+        for key, label in (
+            ("file_tag", "文件 · 标签"),
+            ("file_file_tag", "文件 · 文件 · 标签"),
+            ("tag_tag_tag", "标签 · 标签 · 标签"),
+        ):
+            check = Gtk.CheckButton(label=label)
+            check.set_active(key in node.get("positions", []))
+            def toggled(b, k=key, n=node):
+                pos = set(n.get("positions", []))
+                (pos.add if b.get_active() else pos.discard)(k)
+                n["positions"] = sorted(pos)
+                self._save_search_tree()
+            check.connect("toggled", toggled)
+            box.append(check)
+        pop.set_child(box)
+        anchor = self.tree_box.get_last_child()
+        if anchor is not None:
+            pop.set_parent(anchor)
+            pop.popup()
+
+    def _compute_node(self, node: dict[str, Any]) -> dict[str, Any]:
+        q = node.get("query", "").strip()
+        positions = set(node.get("positions", []))
+        with db.connect() as conn:
+            basic = service.basic_search(conn, q) if q else {"files": [], "tags": []}
+            related = service.relation_search(conn, q, positions) if q and positions else []
+        if node.get("parent_node") is not None:
+            parent = self._compute_node(node["parent_node"])
+            pf = {f["file_id"] for f in parent["basic"]["files"]}
+            pt = {t["tag_id"] for t in parent["basic"]["tags"]}
+            pr = {(r["kind"], r["id"]) for r in parent["related"]}
+            basic = {
+                "files": [f for f in basic["files"] if f["file_id"] in pf],
+                "tags": [t for t in basic["tags"] if t["tag_id"] in pt],
+            }
+            related = [r for r in related if (r["kind"], r["id"]) in pr]
+        node["_results"] = {"basic": basic, "related": related}
+        return node["_results"]
 
     def _do_search(self) -> None:
         q = self.search_entry.get_text().strip()
@@ -424,14 +571,24 @@ class Window(Gtk.ApplicationWindow):
         if not q:
             self.status.set_text("搜索内容为空")
             return
-        positions = {key for key, check in self.search_positions.items() if check.get_active()}
+        positions = sorted(key for key, check in self.search_positions.items() if check.get_active())
+        node = self.current_search_node
+        if node is None:
+            node = self._new_node()
+            self.search_nodes.append(node)
+            self.current_search_node = node
+        node["query"] = q
+        node["positions"] = positions
+        self._assemble_parent_links()
+        self._save_search_tree()
         try:
-            with db.connect() as conn:
-                basic = service.basic_search(conn, q)
-                related = service.relation_search(conn, q, positions) if positions else []
+            data = self._compute_node(node)
         except Exception as exc:
             self._error(f"搜索失败：{exc}")
             return
+        basic = data["basic"]
+        related = data["related"]
+        self._render_search_tree()
         self._search_add_header(f"文件（{len(basic['files'])}）")
         for f in basic["files"]:
             btn = Gtk.Button(label=f["original_name"] or f["rel_path"])
@@ -458,6 +615,14 @@ class Window(Gtk.ApplicationWindow):
                     btn.connect("clicked", lambda _b, i=item["id"]: self._open_tag(i))
                 self.search_results.append(btn)
         self.status.set_text(f"「{q}」：{len(basic['files'])} 个文件 · {len(basic['tags'])} 个标签 · {len(related)} 条关系结果")
+
+    def _assemble_parent_links(self) -> None:
+        def walk(nodes: list[dict[str, Any]], parent: dict[str, Any] | None) -> None:
+            for node in nodes:
+                node["parent_node"] = parent
+                walk(node.get("children", []), node)
+
+        walk(self.search_nodes, None)
 
     def _search_add_header(self, text: str) -> None:
         label = Gtk.Label(label=text, xalign=0)
@@ -1520,6 +1685,20 @@ class App(Gtk.Application):
         w.search_entry.set_text("x")
         w._do_search()
         assert w.left_stack.get_visible_child_name() == "search"
+        assert w.search_nodes, "搜索树没有节点"
+        node = w.search_nodes[0]
+        w._add_child_node(node)
+        assert node["children"]
+        w._fork_node(node)
+        assert len(w.search_nodes) >= 2
+        child = node["children"][0]
+        w._load_node(child)
+        w.search_entry.set_text("y")
+        w._do_search()
+        assert w.current_search_node is child
+        assert child.get("parent_node") is node
+        assert child.get("_results") is not None
+        assert w.config.data["search_trees"], "搜索树没有写入配置"
         w.btn_dir.set_active(True)
         w._settings()
         tops = list(Gtk.Window.get_toplevels())
