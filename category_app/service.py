@@ -353,8 +353,7 @@ def basic_search(conn: psycopg.Connection[Any], q: str, limit: int = 200) -> dic
     files = db.rows(
         conn,
         """
-        select f.file_id, f.original_name, f.rel_path, f.root_key, f.mime,
-               (select count(*) from category.file_tag ft where ft.file_id = f.file_id) as tag_count
+        select f.file_id, f.original_name, f.rel_path, f.root_key, f.mime
         from category.file f
         where f.original_name ilike %s or f.rel_path ilike %s
         order by lower(coalesce(f.original_name, f.rel_path))

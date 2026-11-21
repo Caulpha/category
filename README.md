@@ -35,3 +35,7 @@ python3 -m pip install -r requirements-semantic.txt
 ## 验收
 
 `CATEGORY_DSN=... PYTHONPATH=. python3 tools/acceptance.py`：外键不变量、各页面读取、搜索冒烟与简单基线。
+
+## 基线
+
+`PERF_TAGS=5000 PERF_FILES=2000 CATEGORY_DSN=... PYTHONPATH=. python3 tools/benchmark.py`：在一次性库上造数并测主要读取路径（会清空该库数据）。
