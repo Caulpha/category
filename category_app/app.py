@@ -1693,9 +1693,13 @@ class Window(Gtk.ApplicationWindow):
                 ]
         elif entry.get("kind") == "vfile":
             items += [
-                ("从虚目录移除", lambda: self._virtual_remove_file(entry)),
+                ("注销…", lambda: self._unregister(entry)),
+                ("删除…", lambda: self._delete(entry)),
+                ("从虚目录中移除", lambda: self._virtual_remove_file(entry)),
+                ("移动到目录…", lambda: self._move(entry)),
                 ("移动到虚目录…", lambda: self._virtual_transfer(entry, True)),
                 ("复制到虚目录…", lambda: self._virtual_transfer(entry, False)),
+                ("重命名…", lambda: self._rename(entry)),
                 ("用外部程序打开", lambda: self._open_entry_file(entry)),
                 ("复制路径", lambda: self._copy(entry["path"])),
             ]
