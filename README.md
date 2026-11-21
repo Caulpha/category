@@ -31,3 +31,7 @@ python3 -m pip install -r requirements-semantic.txt
 - 远程后端（S2）：任何 OpenAI 兼容的 embeddings 接口，在配置文件的 `semantic.api_base` / `api_key` 中设置；
 - 依赖缺失、模型加载失败或未启用时，搜索框右侧的星号置灰，基础/关系搜索照常工作；
 - 打开开关时会回填现有标签与文件；此后新建/重命名/登记/删除等写入会触发 800ms 防抖的全量增量刷新（数据量大时应改成按 id 增量，见 `DESIGN.md`）。
+
+## 验收
+
+`CATEGORY_DSN=... PYTHONPATH=. python3 tools/acceptance.py`：外键不变量、各页面读取、搜索冒烟与简单基线。

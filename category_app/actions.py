@@ -350,6 +350,54 @@ def _descendants(conn: psycopg.Connection[Any], root: int, start: int) -> set[in
     return seen
 
 
+def virtual_move_node(
+    conn: psycopg.Connection[Any], root: int, node: int, parent: int
+) -> bool:
+    """把虚目录挂到另一个父目录下（单父、无环）。"""
+    if node == root:
+        raise ActionError("虚根不能移动")
+    if parent == node:
+        raise ActionError("不能移动到自己下面")
+    if parent in _descendants(conn, root, node):
+        raise ActionError("不能移动到自己的子目录下")
+    _children, parents = _virtual_graph(conn, root)
+    if len(parents.get(node, ())) != 1:
+        raise ActionError("该虚目录有多个父目录，不能移动")
+    old = next(iter(parents[node]))
+    if old == parent:
+        return False
+    taken = db.scalar(
+        conn,
+        "select 1 from category.tag_rel where src = %s and dst = %s and rel = %s",
+        (parent, node, root),
+    )
+    if taken:
+        raise ActionError("目标虚目录下已经有这个子目录")
+    db.rows(
+        conn,
+        "update category.tag_rel set src = %s where src = %s and dst = %s and rel = %s",
+        (parent, old, node, root),
+    )
+    return True
+
+
+def virtual_copy_node(conn: psycopg.Connection[Any], root: int, node: int, parent: int) -> bool:
+    """复制虚目录挂接（允许多父，后续按冗余显示处理）。"""
+    if parent == node or parent in _descendants(conn, root, node):
+        raise ActionError("不能复制到自己的子目录下")
+    inserted = db.scalar(
+        conn,
+        """
+        insert into category.tag_rel (src, dst, rel)
+        values (%s, %s, %s)
+        on conflict do nothing
+        returning 1
+        """,
+        (parent, node, root),
+    )
+    return bool(inserted)
+
+
 def virtual_delete(conn: psycopg.Connection[Any], root: int, start: int) -> int:
     subtree = virtual_subtree(conn, root, start)
     _children, parents = _virtual_graph(conn, root)

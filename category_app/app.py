@@ -1165,6 +1165,32 @@ class Window(Gtk.ApplicationWindow):
         self._schedule_semantic_refresh()
 
 
+    def _virtual_move_node(self, entry: dict[str, Any], copy: bool) -> None:
+        self._form(
+            "复制到虚目录" if copy else "移动到虚目录",
+            [("目标虚目录 tag 名", "")],
+            lambda values: self._do_virtual_move_node(entry, values["目标虚目录 tag 名"], copy),
+        )
+
+    def _do_virtual_move_node(self, entry: dict[str, Any], raw: str, copy: bool) -> None:
+        name = raw.strip()
+        if not name:
+            return
+        with db.connect() as conn:
+            tag = actions.find_tag_by_name(conn, name)
+        if tag is None:
+            self._error(f"找不到标签：{name}")
+            return
+        parent = int(tag["tag_id"])
+        root = int(entry["root_id"])
+        node = int(entry["tag_id"])
+        work = (
+            lambda conn: actions.virtual_copy_node(conn, root, node, parent)
+            if copy
+            else actions.virtual_move_node(conn, root, node, parent)
+        )
+        self._run(work, success=("已复制" if copy else "已移动") + f"到：{name}")
+
     def _virtual_remove_file(self, entry: dict[str, Any]) -> None:
         self._confirm(
             "从虚目录移除",
@@ -1654,6 +1680,8 @@ class Window(Gtk.ApplicationWindow):
             items += [
                 ("添加文件…", lambda: self._add_virtual_file(entry["root_id"], entry["tag_id"])),
                 ("添加虚子目录…", lambda: self._add_virtual_child(entry["root_id"], entry["tag_id"])),
+                ("移动到虚目录…", lambda: self._virtual_move_node(entry, False)),
+                ("复制到虚目录…", lambda: self._virtual_move_node(entry, True)),
                 ("重命名…", lambda: self._rename_virtual(entry["tag_id"], entry["name"])),
             ]
             if entry["tag_id"] == entry["root_id"]:
