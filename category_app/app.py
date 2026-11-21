@@ -35,6 +35,7 @@ class Window(Gtk.ApplicationWindow):
         self.current_tab = -1
         self._page_seq = 0
         self._suppress_select = False
+        self.section_open = {"real": True, "virtual": True}
 
         provider = Gtk.CssProvider()
         provider.load_from_string(
@@ -295,11 +296,13 @@ class Window(Gtk.ApplicationWindow):
             self.list.remove(child)
             child = nxt
         self.rows: list[Gtk.ListBoxRow] = []
-        for root in self._root_paths():
-            self._render_dir(root, 0)
+        self._section_row("实目录", 0, "real", self._add_dir)
+        if self.section_open["real"]:
+            for root in self._root_paths():
+                self._render_dir(root, 0)
         vroots = [int(x) for x in self.config.data.get("virtual_roots", [])]
-        if vroots:
-            self._section_row("虚目录", 0)
+        self._section_row("虚目录", 0, "virtual", self._add_virtual_root)
+        if self.section_open["virtual"]:
             for root_id in vroots:
                 self._render_virtual(root_id, 1, f"v{root_id}", root_id, None)
         self._suppress_select = False
@@ -877,17 +880,38 @@ class Window(Gtk.ApplicationWindow):
         self.search_results.append(label)
 
     # -- 虚目录 -------------------------------------------------------
-    def _section_row(self, text: str, depth: int) -> None:
+    def _section_row(self, text: str, depth: int, key: str | None = None, on_add=None) -> None:
         row = Gtk.ListBoxRow()
         row.set_activatable(False)
         row.set_selectable(False)
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        box.set_margin_start(6 + depth * 16)
+        box.set_margin_top(6)
+        box.set_margin_bottom(2)
+        if key is not None:
+            arrow = Gtk.Button(label="▾" if self.section_open.get(key, True) else "▸")
+            arrow.add_css_class("flat")
+            arrow.set_can_focus(False)
+            arrow.connect("clicked", lambda _b, k=key: self._toggle_section(k))
+            box.append(arrow)
         label = Gtk.Label(label=text, xalign=0)
         label.add_css_class("heading")
-        label.set_margin_start(10 + depth * 16)
-        label.set_margin_top(8)
-        row.set_child(label)
+        label.set_hexpand(True)
+        box.append(label)
+        if on_add is not None:
+            add = Gtk.Button(icon_name="list-add-symbolic")
+            add.add_css_class("flat")
+            add.set_tooltip_text(f"添加到{text}")
+            add.set_can_focus(False)
+            add.connect("clicked", lambda _b, fn=on_add: fn())
+            box.append(add)
+        row.set_child(box)
         self.list.append(row)
         self.rows.append(row)
+
+    def _toggle_section(self, key: str) -> None:
+        self.section_open[key] = not self.section_open.get(key, True)
+        self._render_tree()
 
     def _render_virtual(
         self,
