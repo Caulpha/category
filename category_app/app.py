@@ -54,6 +54,7 @@ class Window(Gtk.ApplicationWindow):
             "button.position-btn:checked { background-image: none; background-color: #3584e4; color: #ffffff; }\n"
             "paned.tb-bar > separator { min-width: 1px; min-height: 1px; padding: 0; border: 0; margin: 0; background-color: alpha(currentColor, 0.18); }\n"
             ".semantic-star { font-size: 1.25em; min-width: 26px; padding: 0 4px; }\n"
+            "row.kb-tag-hit { background-color: alpha(#3584e4, 0.20); }\n"
             ".match-badge { font-size: 0.82em; padding: 0 5px; border-radius: 4px; background-color: alpha(currentColor, 0.10); }"
         )
         display = Gdk.Display.get_default()
@@ -530,8 +531,13 @@ class Window(Gtk.ApplicationWindow):
                     self.expanded.discard(key)
                 else:
                     self.expanded.add(key)
+                self._clear_highlights()
                 self.refresh()
                 return
+            if item.get("kind") == "vfile":
+                self._highlight_file(item["file_id"])
+            else:
+                self._clear_highlights()
             state = _gesture.get_current_event_state()
             if n_press == 1 and (state & Gdk.ModifierType.CONTROL_MASK):
                 self.list.select_row(r)
@@ -1952,15 +1958,35 @@ class Window(Gtk.ApplicationWindow):
         self._schedule_semantic_refresh()
 
     def _highlight_tag(self, tag_id: int) -> None:
+        hits = 0
         for row in self.rows:
             entry = getattr(row, "entry", None)
             if not entry:
                 continue
             if entry.get("kind") == "vdir" and entry.get("tag_id") == tag_id:
                 row.add_css_class("kb-tag-hit")
+                hits += 1
             else:
                 row.remove_css_class("kb-tag-hit")
-        self.status.set_text(f"重复显示的虚目录：{tag_id}")
+        self.status.set_text(f"重复显示的虚目录「{tag_id}」：{hits} 处")
+
+    def _highlight_file(self, file_id: int) -> None:
+        hits = 0
+        for row in self.rows:
+            entry = getattr(row, "entry", None)
+            if not entry:
+                continue
+            if entry.get("kind") == "vfile" and entry.get("file_id") == file_id:
+                row.add_css_class("kb-tag-hit")
+                hits += 1
+            else:
+                row.remove_css_class("kb-tag-hit")
+        if hits > 1:
+            self.status.set_text(f"同一文件出现在 {hits} 个虚目录位置")
+
+    def _clear_highlights(self) -> None:
+        for row in self.rows:
+            row.remove_css_class("kb-tag-hit")
 
     def _unhook_virtual(self, entry: dict[str, Any]) -> None:
         self._confirm(
