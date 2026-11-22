@@ -461,7 +461,7 @@ class Window(Gtk.ApplicationWindow):
 
     def _repeat_folder_icon(self) -> Gtk.Widget:
         icon = Gtk.Fixed()
-        icon.set_size_request(26, 18)
+        icon.set_size_request(23, 19)
         back = Gtk.Image.new_from_icon_name("folder-symbolic")
         back.set_pixel_size(16)
         mask = Gtk.Box()
@@ -469,9 +469,9 @@ class Window(Gtk.ApplicationWindow):
         mask.set_size_request(16, 16)
         front = Gtk.Image.new_from_icon_name("folder-symbolic")
         front.set_pixel_size(16)
-        icon.put(back, 0, 2)
-        icon.put(mask, 10, 0)
-        icon.put(front, 10, 0)
+        icon.put(back, 0, 3)
+        icon.put(mask, 7, 0)
+        icon.put(front, 7, 0)
         icon.set_tooltip_text("重复显示的虚目录")
         return icon
 
