@@ -87,7 +87,7 @@ class HistoryStore:
         self.root = Path(root).expanduser() if root else history_root()
         self.files = self.root / "files"
         self.blobs = self.root / "blobs"
-        self.drafts = self.root / "drafts"
+        self.drafts_dir = self.root / "drafts"
         self._lock = RLock()
 
     # -- 路径/元数据 -------------------------------------------------
@@ -255,7 +255,7 @@ class HistoryStore:
     # -- 草稿 ---------------------------------------------------------
     def _draft_paths(self, path: Path | str) -> tuple[Path, Path]:
         key = _file_key(path)
-        return self.drafts / key / "content.z", self.drafts / key / "meta.json"
+        return self.drafts_dir / key / "content.z", self.drafts_dir / key / "meta.json"
 
     def save_draft(
         self,
@@ -292,9 +292,9 @@ class HistoryStore:
 
     def drafts(self) -> list[dict[str, Any]]:
         found: list[dict[str, Any]] = []
-        if not self.drafts.exists():
+        if not self.drafts_dir.exists():
             return found
-        for meta_path in self.drafts.glob("*/meta.json"):
+        for meta_path in self.drafts_dir.glob("*/meta.json"):
             try:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):

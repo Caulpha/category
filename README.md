@@ -46,11 +46,21 @@ python3 -m venv --system-site-packages .venv
 .venv/bin/python -m category_app.app
 ```
 
+## 内置 Markdown 编辑器
+
+```bash
+python3 -m category_app.app --editor path/to/file.md
+```
+
+文件页对文本文件也有「编辑」按钮。编辑器左侧源码、右侧 Markdown/KaTeX 预览，代码块由 Pygments 高亮并可复制；设置页可开启 Vim 模式（第一版按键见 `GUI.md`）。KaTeX 与 GtkSourceView typelib 已随仓库放在 `category_app/vendor/`，无需联网；保存前会把旧内容写入应用私有历史，未保存草稿会自动保存并在重开时提示。
+
 ## 验收
 
 ```bash
 CATEGORY_CONFIG=/tmp/c.json python3 -m category_app.app --selftest   # 构建/页面/搜索/标签页断言
 CATEGORY_DSN=... PYTHONPATH=. python3 tools/acceptance.py            # 外键不变量、各页面读取、搜索冒烟
+xvfb-run -a python3 tools/test_vim.py                                # Vim 引擎断言
+python3 tools/test_history.py                                        # 快照/保留/草稿断言
 ```
 
 ## 基线

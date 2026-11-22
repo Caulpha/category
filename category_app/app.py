@@ -14,6 +14,13 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+_TYPELIB_DIR = Path(__file__).resolve().parent / "vendor" / "girepository-1.0"
+if _TYPELIB_DIR.is_dir():
+    _old_typelib_path = os.environ.get("GI_TYPELIB_PATH")
+    os.environ["GI_TYPELIB_PATH"] = str(_TYPELIB_DIR) + (
+        os.pathsep + _old_typelib_path if _old_typelib_path else ""
+    )
+
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -2323,6 +2330,21 @@ class Window(Gtk.ApplicationWindow):
     def _close_tab(self, index: int) -> None:
         if not (0 <= index < len(self.tabs)):
             return
+        page = self.tabs[index].get("editor")
+        if page is not None and getattr(page, "dirty", False):
+            name = getattr(page, "path", "文件")
+            self._confirm(
+                "未保存的修改",
+                f"{name} 还有未保存的修改。关闭会丢弃这些修改（草稿仍可恢复）。",
+                lambda: self._close_tab_now(index),
+                yes="放弃并关闭",
+            )
+            return
+        self._close_tab_now(index)
+
+    def _close_tab_now(self, index: int) -> None:
+        if not (0 <= index < len(self.tabs)):
+            return
         tab = self.tabs.pop(index)
         page = tab["page"]
         if page.get_parent() is self.stack:
@@ -2661,6 +2683,11 @@ class Window(Gtk.ApplicationWindow):
         open_btn.set_halign(Gtk.Align.START)
         open_btn.connect("clicked", lambda _b, p=path, m=f["mime"]: self._open_external(p, m))
         top.append(open_btn)
+        if (f["mime"] or "").startswith("text/") or path.suffix.lower() in (".md", ".markdown"):
+            edit_btn = Gtk.Button(label="编辑")
+            edit_btn.set_tooltip_text("在内置 Markdown 编辑器中打开")
+            edit_btn.connect("clicked", lambda _b, p=path: self._open_editor(p))
+            top.append(edit_btn)
         box.append(top)
         meta = Gtk.Label(
             label=f"{f['rel_path']} · {f['mime'] or '未知类型'} · id {f['file_id']}",
@@ -2909,6 +2936,38 @@ class Window(Gtk.ApplicationWindow):
 
     def _open_tag(self, tag_id: int) -> None:
         self._navigate_to({"kind": "tag", "id": tag_id}, new_tab=False)
+
+    def _open_editor(self, path: Path | str) -> None:
+        target = str(Path(path).expanduser().resolve(strict=False))
+        for index, tab in enumerate(self.tabs):
+            if tab.get("editor_path") == target:
+                self._switch_tab(index)
+                return
+        from .editor import MarkdownEditor
+
+        page = MarkdownEditor(self, Path(target))
+        self._new_tab(page.tab_title(), f"editor:{target}", page)
+        if not self.tabs:
+            return
+        tab = self.tabs[-1]
+        tab["editor_path"] = target
+        tab["editor"] = page
+        page.on_title_changed = lambda title, p=target: self._set_editor_tab_title(p, title)
+        self._set_editor_tab_title(target, page.tab_title())
+
+    def _set_editor_tab_title(self, path: str, title: str) -> None:
+        for tab in self.tabs:
+            if tab.get("editor_path") == path:
+                tab["title"] = title
+                self._refresh_tabbar()
+                return
+
+    def _request_close_editor(self, path: Path | str) -> None:
+        target = str(Path(path).expanduser().resolve(strict=False))
+        for index, tab in enumerate(self.tabs):
+            if tab.get("editor_path") == target:
+                self._close_tab(index)
+                return
 
     def _open_file(self, file_id: int) -> None:
         self._navigate_to({"kind": "file", "id": file_id}, new_tab=False)
@@ -4926,6 +4985,11 @@ class App(Gtk.Application):
             index = sys.argv.index("--open-file")
             if index + 1 < len(sys.argv):
                 GLib.timeout_add(300, lambda fid=int(sys.argv[index + 1]): (self.window._open_file(fid), False)[1])
+        if "--editor" in sys.argv:
+            index = sys.argv.index("--editor")
+            if index + 1 < len(sys.argv):
+                path = sys.argv[index + 1]
+                GLib.timeout_add(300, lambda p=path: (self.window._open_editor(p), False)[1])
         if "--positions" in sys.argv:
             index = sys.argv.index("--positions")
             if index + 1 < len(sys.argv):
@@ -4986,6 +5050,7 @@ class App(Gtk.Application):
         return False
 
     def _selftest(self) -> bool:
+        GLib.timeout_add(20000, self.quit)
         assert self.window is not None
         w = self.window
         w.refresh()
@@ -5233,6 +5298,20 @@ class App(Gtk.Application):
         assert w.tabs[w.current_tab]["key"] == "settings", "设置标签页没有切换"
         w._settings()
         assert sum(tab["key"] == "settings" for tab in w.tabs) == 1, "设置标签页重复"
+        from . import markdown_render, vim
+
+        body = markdown_render.render_body("**粗体** $a^2$\n\n```cpp\nint main() {}\n```")
+        assert "<strong>" in body and 'data-tex="a^2"' in body, "Markdown 渲染不完整"
+        assert 'class="code-block"' in body and 'class="kt"' in body, "代码块没有语法高亮"
+        view = Gtk.TextView()
+        engine = vim.VimEngine(view)
+        view.get_buffer().set_text("one\ntwo\n")
+        view.get_buffer().place_cursor(view.get_buffer().get_start_iter())
+        engine.handle_key("d")
+        engine.handle_key("d")
+        assert view.get_buffer().get_text(
+            view.get_buffer().get_start_iter(), view.get_buffer().get_end_iter(), False
+        ) == "two\n", "Vim dd 失败"
         print("selftest ok")
         self.quit()
         return False
