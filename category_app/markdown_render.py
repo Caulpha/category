@@ -96,7 +96,9 @@ def _fence(tokens: list[Any], idx: int, options: dict[str, Any], env: Any) -> st
     badge = f'<span class="code-lang">{html.escape(lang)}</span>' if lang else ""
     return (
         '<div class="code-block">'
-        '<button class="copy-code" type="button">复制</button>'
+        '<button class="copy-code" type="button" title="复制代码" aria-label="复制代码">'
+        '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="8" height="9" rx="1.5"/><path d="M3 11V3.5A1.5 1.5 0 0 1 4.5 2H10"/></svg>'
+        "</button>"
         f"{badge}<pre><code>{rendered}</code></pre></div>"
     )
 
@@ -160,7 +162,8 @@ pre code {{ background: transparent; padding: 0; }}
 .code-block {{ position: relative; margin: 0.8em 0; border: 1px solid #e2e2e2;
                border-radius: 7px; overflow: hidden; background: #f7f7f7; }}
 .copy-code {{ position: absolute; top: 7px; right: 8px; z-index: 2; border: 1px solid #c9c9c9;
-              border-radius: 5px; background: #ffffffcc; padding: 2px 8px; font-size: 12px;
+              border-radius: 5px; background: #ffffffcc; width: 26px; height: 24px; padding: 0;
+              display: flex; align-items: center; justify-content: center; color: #555;
               cursor: pointer; }}
 .copy-code:hover {{ background: #fff; }}
 .code-lang {{ position: absolute; top: 7px; left: 10px; z-index: 2; font-size: 12px;
