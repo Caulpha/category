@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -68,6 +71,54 @@ def _clamp_top_k(value: Any) -> int:
     except (TypeError, ValueError):
         return TOP_K_DEFAULT
     return max(TOP_K_MIN, min(TOP_K_MAX, k))
+
+
+_MIME_RE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*")
+_TYPE_RE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]*")
+_EXT_RE = re.compile(r"[a-z0-9][a-z0-9._+-]*")
+
+
+def normalize_opener_key(raw: str) -> str:
+    """校验并归一化 MIME / 扩展名 / type/* / *。"""
+    key = raw.strip().lower()
+    if not key:
+        raise ValueError("MIME 或扩展名不能为空")
+    if key == "*":
+        return key
+    if key.startswith("."):
+        key = key[1:]
+    if "/" in key:
+        if key.endswith("/*"):
+            if _TYPE_RE.fullmatch(key[:-2]):
+                return key
+        elif _MIME_RE.fullmatch(key):
+            return key
+        raise ValueError("MIME 格式无效，应形如 text/markdown 或 text/*")
+    if _EXT_RE.fullmatch(key):
+        return key
+    raise ValueError("扩展名只能包含字母、数字、点、下划线、加号或减号")
+
+
+def validate_opener_command(raw: str | None) -> str | None:
+    """校验命令；空命令表示交给系统默认程序。"""
+    if raw is None:
+        return None
+    command = raw.strip()
+    if not command:
+        return None
+    try:
+        parts = shlex.split(command)
+    except ValueError as exc:
+        raise ValueError("命令引号不匹配") from exc
+    if not parts:
+        raise ValueError("命令不能为空")
+    for part in parts:
+        if "%" in part.replace("%f", ""):
+            raise ValueError("命令只支持 %f 占位符")
+    exe = os.path.expanduser(parts[0])
+    if not (shutil.which(exe) or (os.path.isabs(exe) and os.access(exe, os.X_OK))):
+        raise ValueError(f"找不到可执行程序：{parts[0]}")
+    return command
 
 
 class Config:
@@ -138,8 +189,9 @@ class Config:
         for item in openers:
             if not isinstance(item, dict) or not isinstance(item.get("mime"), str):
                 continue
-            mime = item["mime"].strip().lower()
-            if not mime:
+            try:
+                mime = normalize_opener_key(item["mime"])
+            except ValueError:
                 continue
             command = item.get("command")
             if command is not None and not isinstance(command, str):
@@ -200,27 +252,90 @@ class Config:
         return self.data["semantic"]
 
     # -- opener -------------------------------------------------------
-    def opener_for(
+    def openers_for(
         self, mime: str | None, suffix: str | None = None
-    ) -> dict[str, str] | None:
-        """按「精确 → 扩展名 → type/* → *」返回 opener；None 表示交给系统。"""
+    ) -> list[dict[str, str]]:
+        """返回所有匹配的候选，严格按配置列表顺序即优先级。"""
         wanted = (mime or "").strip().lower()
         ext = (suffix or "").strip().lower().lstrip(".")
         type_wide = wanted.split("/", 1)[0] + "/*" if "/" in wanted else None
-        ext_match = None
-        wide_match = None
-        star_match = None
+        matches: list[dict[str, str]] = []
         for item in self.data["openers"]:
             key = item["mime"]
-            if wanted and key == wanted:
-                return item
-            if ext and "/" not in key and key == ext:
-                ext_match = ext_match or item
-            elif type_wide and key == type_wide:
-                wide_match = wide_match or item
-            elif key == "*":
-                star_match = star_match or item
-        return ext_match or wide_match or star_match
+            if (
+                (wanted and key == wanted)
+                or (ext and "/" not in key and key == ext)
+                or (type_wide and key == type_wide)
+                or key == "*"
+            ):
+                matches.append(item)
+        return matches
+
+    def opener_for(
+        self, mime: str | None, suffix: str | None = None
+    ) -> dict[str, str] | None:
+        """返回优先级最高的 opener；None 表示交给系统。"""
+        entries = self.openers_for(mime, suffix)
+        return entries[0] if entries else None
+
+    def add_opener(
+        self,
+        mime: str,
+        command: str | None,
+        label: str | None = None,
+        app_id: str | None = None,
+        front: bool = False,
+    ) -> int:
+        key = normalize_opener_key(mime)
+        entry: dict[str, str] = {"mime": key, "command": command}
+        if label:
+            entry["label"] = label
+        if app_id:
+            entry["app_id"] = app_id
+        if app_id:
+            self.data["openers"] = [
+                x for x in self.data["openers"]
+                if not (x["mime"] == key and x.get("app_id") == app_id)
+            ]
+        if front:
+            self.data["openers"].insert(0, entry)
+            return 0
+        self.data["openers"].append(entry)
+        return len(self.data["openers"]) - 1
+
+    def update_opener(
+        self,
+        index: int,
+        mime: str,
+        command: str | None,
+        label: str | None = None,
+        app_id: str | None = None,
+    ) -> None:
+        key = normalize_opener_key(mime)
+        if not 0 <= index < len(self.data["openers"]):
+            raise IndexError("opener 索引无效")
+        entry: dict[str, str] = {"mime": key, "command": command}
+        if label:
+            entry["label"] = label
+        if app_id:
+            entry["app_id"] = app_id
+        self.data["openers"][index] = entry
+
+    def remove_opener_at(self, index: int) -> bool:
+        if not 0 <= index < len(self.data["openers"]):
+            return False
+        del self.data["openers"][index]
+        return True
+
+    def move_opener(self, index: int, delta: int) -> bool:
+        target = index + delta
+        if not (0 <= index < len(self.data["openers"])) or not (
+            0 <= target < len(self.data["openers"])
+        ):
+            return False
+        items = self.data["openers"]
+        items[index], items[target] = items[target], items[index]
+        return True
 
     def set_opener(
         self,
@@ -229,21 +344,18 @@ class Config:
         label: str | None = None,
         app_id: str | None = None,
     ) -> None:
-        mime = mime.strip().lower()
-        if not mime:
-            raise ValueError("mime 不能为空")
-        entry: dict[str, str] = {"mime": mime, "command": command}
-        if label:
-            entry["label"] = label
-        if app_id:
-            entry["app_id"] = app_id
-        self.data["openers"] = [x for x in self.data["openers"] if x["mime"] != mime]
-        self.data["openers"].append(entry)
+        """兼容旧调用：替换该键的全部条目。"""
+        key = normalize_opener_key(mime)
+        self.data["openers"] = [x for x in self.data["openers"] if x["mime"] != key]
+        self.add_opener(key, command, label=label, app_id=app_id)
 
     def remove_opener(self, mime: str) -> bool:
-        mime = mime.strip().lower()
+        try:
+            key = normalize_opener_key(mime)
+        except ValueError:
+            return False
         before = len(self.data["openers"])
-        self.data["openers"] = [x for x in self.data["openers"] if x["mime"] != mime]
+        self.data["openers"] = [x for x in self.data["openers"] if x["mime"] != key]
         return len(self.data["openers"]) != before
 
     # -- 虚根 ---------------------------------------------------------

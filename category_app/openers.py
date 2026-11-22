@@ -94,16 +94,29 @@ def system_open(path: Path) -> Result:
 
 
 def open_path(path: Path, mime: str | None, config: Config) -> Result:
-    """按配置打开；opener 启动失败时抛 OpenError，由 UI 询问是否回退。"""
+    """按优先级尝试 opener；全部失败时抛 OpenError，由 UI 询问回退。"""
     path = Path(path).expanduser()
     if not path.exists():
         raise OpenError(f"文件不存在：{path}")
-    entry = config.opener_for(mime, path.suffix)
-    if entry and entry.get("app_id"):
-        return _launch_app(entry["app_id"], path, entry.get("label"))
-    if entry and entry.get("command"):
-        command = entry["command"]
-        argv = _substitute(command, path)
-        _spawn(argv, command)
-        return Result(True, entry.get("label") or command, command)
-    return system_open(path)
+    entries = config.openers_for(mime, path.suffix)
+    if not entries:
+        return system_open(path)
+    errors: list[str] = []
+    for entry in entries:
+        if entry.get("app_id"):
+            try:
+                return _launch_app(entry["app_id"], path, entry.get("label"))
+            except OpenError as exc:
+                errors.append(str(exc))
+                continue
+        if entry.get("command"):
+            command = entry["command"]
+            try:
+                _spawn(_substitute(command, path), command)
+            except OpenError as exc:
+                errors.append(str(exc))
+                continue
+            return Result(True, entry.get("label") or command, command)
+        # 明确留空的条目：交给系统默认程序
+        return system_open(path)
+    raise OpenError("；".join(errors) or "没有可用的 opener")

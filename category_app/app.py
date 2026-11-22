@@ -3423,8 +3423,7 @@ class Window(Gtk.ApplicationWindow):
         self._open_external(Path(entry["path"]), entry.get("mime"))
 
     def _open_external(self, path: Path, mime: str | None) -> None:
-        entry = self.config.opener_for(mime, path.suffix)
-        if entry is None:
+        if not self.config.openers_for(mime, path.suffix):
             self._choose_app_dialog(path, mime)
             return
         try:
@@ -3481,8 +3480,8 @@ class Window(Gtk.ApplicationWindow):
             win.close()
             app_id = info.get_id()
             if remember.get_active() and app_id:
-                self.config.set_opener(
-                    content_type, None, label=label, app_id=app_id
+                self.config.add_opener(
+                    content_type, None, label=label, app_id=app_id, front=True
                 )
                 try:
                     self.config.save()
@@ -4290,50 +4289,150 @@ class Window(Gtk.ApplicationWindow):
         refresh_semantic_status()
 
         box.append(Gtk.Separator())
-        head = Gtk.Label(label="opener（留空表示交给系统默认程序）", xalign=0)
+        head = Gtk.Label(
+            label="opener（同一键可有多条，列表顺序即优先顺序）", xalign=0
+        )
         head.add_css_class("heading")
         box.append(head)
 
         listing = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         box.append(listing)
 
-        def rebuild():
-            child = listing.get_first_child()
-            while child is not None:
-                nxt = child.get_next_sibling()
-                listing.remove(child)
-                child = nxt
-            for item in list(self.config.data["openers"]):
-                line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                target = item.get("label") or item.get("command") or item.get("app_id") or "系统默认"
-                text = f"{item['mime']} → {target}"
-                line.append(Gtk.Label(label=text, xalign=0))
-                rm = Gtk.Button(label="移除")
-                rm.add_css_class("flat")
-                rm.connect("clicked", lambda _b, m=item["mime"]: (self.config.remove_opener(m), rebuild()))
-                line.append(rm)
-                listing.append(line)
-
-        rebuild()
-
-        addrow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         mime_entry = Gtk.Entry(placeholder_text="MIME 或扩展名，如 text/markdown / md")
         cmd_entry = Gtk.Entry(placeholder_text="命令，如 evince %f（可留空）")
         mime_entry.set_hexpand(True)
         cmd_entry.set_hexpand(True)
         add = Gtk.Button(label="添加")
-        def add_opener(_b=None):
-            mime = mime_entry.get_text().strip()
-            if not mime:
-                return
-            self.config.set_opener(mime, cmd_entry.get_text().strip() or None)
+        cancel_edit = Gtk.Button(label="取消修改")
+        cancel_edit.set_visible(False)
+        form_hint = Gtk.Label(
+            label="命令留空表示交给系统默认程序；可执行文件必须存在。", xalign=0
+        )
+        form_hint.add_css_class("dim-label")
+        editing_index: int | None = None
+
+        def target_text(item: dict[str, Any]) -> str:
+            return (
+                item.get("label")
+                or item.get("command")
+                or item.get("app_id")
+                or "系统默认"
+            )
+
+        def clear_edit() -> None:
+            nonlocal editing_index
+            editing_index = None
             mime_entry.set_text("")
             cmd_entry.set_text("")
+            cmd_entry.set_placeholder_text("命令，如 evince %f（可留空）")
+            add.set_label("添加")
+            cancel_edit.set_visible(False)
+
+        def begin_edit(index: int) -> None:
+            nonlocal editing_index
+            item = self.config.data["openers"][index]
+            editing_index = index
+            mime_entry.set_text(item["mime"])
+            cmd_entry.set_text(item.get("command") or "")
+            cmd_entry.set_placeholder_text(
+                f"应用：{item.get('label') or item.get('app_id')}（留空保留）"
+                if item.get("app_id")
+                else "命令，如 evince %f（可留空）"
+            )
+            add.set_label("保存修改")
+            cancel_edit.set_visible(True)
+            mime_entry.grab_focus()
+
+        def rebuild() -> None:
+            child = listing.get_first_child()
+            while child is not None:
+                nxt = child.get_next_sibling()
+                listing.remove(child)
+                child = nxt
+            for index, item in enumerate(list(self.config.data["openers"])):
+                line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                rank = Gtk.Label(label=f"{index + 1}.")
+                rank.add_css_class("dim-label")
+                rank.set_size_request(22, -1)
+                line.append(rank)
+                text = f"{item['mime']} → {target_text(item)}"
+                label = Gtk.Label(label=text, xalign=0)
+                label.set_hexpand(True)
+                label.set_ellipsize(Pango.EllipsizeMode.END)
+                line.append(label)
+                up = Gtk.Button(label="↑")
+                up.add_css_class("flat")
+                up.set_tooltip_text("提高优先级")
+                up.set_sensitive(index > 0)
+                up.connect("clicked", lambda _b, i=index: (clear_edit(), self.config.move_opener(i, -1), rebuild()))
+                down = Gtk.Button(label="↓")
+                down.add_css_class("flat")
+                down.set_tooltip_text("降低优先级")
+                down.set_sensitive(index < len(self.config.data["openers"]) - 1)
+                down.connect("clicked", lambda _b, i=index: (clear_edit(), self.config.move_opener(i, 1), rebuild()))
+                edit = Gtk.Button(label="编辑")
+                edit.add_css_class("flat")
+                edit.connect("clicked", lambda _b, i=index: begin_edit(i))
+                rm = Gtk.Button(label="移除")
+                rm.add_css_class("flat")
+
+                def remove(_b, i=index):
+                    nonlocal editing_index
+                    if self.config.remove_opener_at(i):
+                        if editing_index == i:
+                            clear_edit()
+                        elif editing_index is not None and editing_index > i:
+                            editing_index -= 1
+                        rebuild()
+
+                rm.connect("clicked", remove)
+                line.append(up); line.append(down); line.append(edit); line.append(rm)
+                listing.append(line)
+
+        def form_values() -> tuple[str, str | None] | None:
+            try:
+                key = cfg.normalize_opener_key(mime_entry.get_text())
+            except ValueError as exc:
+                self._error(f"opener 无效：{exc}")
+                return None
+            try:
+                command = cfg.validate_opener_command(cmd_entry.get_text())
+            except ValueError as exc:
+                self._error(f"opener 无效：{exc}")
+                return None
+            return key, command
+
+        def commit_opener(_b=None) -> None:
+            nonlocal editing_index
+            values = form_values()
+            if values is None:
+                return
+            key, command = values
+            if editing_index is None:
+                self.config.add_opener(key, command)
+            else:
+                old = self.config.data["openers"][editing_index]
+                keep_app = old.get("app_id") if command is None else None
+                self.config.update_opener(
+                    editing_index,
+                    key,
+                    command,
+                    label=old.get("label") if keep_app else None,
+                    app_id=keep_app,
+                )
+            clear_edit()
             rebuild()
-        add.connect("clicked", add_opener)
+
+        add.connect("clicked", commit_opener)
+        cancel_edit.connect("clicked", lambda _b: clear_edit())
+        rebuild()
+
+        addrow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         addrow.append(mime_entry)
         addrow.append(cmd_entry)
         addrow.append(add)
+        addrow.append(cancel_edit)
+        box.append(form_hint)
         box.append(addrow)
 
         buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -4343,6 +4442,13 @@ class Window(Gtk.ApplicationWindow):
         save = Gtk.Button(label="保存")
         save.add_css_class("suggested-action")
         def do_save(_b=None):
+            try:
+                for item in self.config.data["openers"]:
+                    cfg.normalize_opener_key(item["mime"])
+                    cfg.validate_opener_command(item.get("command"))
+            except ValueError as exc:
+                self._error(f"opener 无效：{exc}")
+                return
             self.config.top_k = int(spin.get_value())
             self.config.semantic["enabled"] = switch.get_active()
             try:
@@ -4656,6 +4762,17 @@ class App(Gtk.Application):
         w.config.set_opener("md", "code")
         assert (w.config.opener_for("text/markdown", ".md") or {}).get("command") == "code"
         w.config.remove_opener("md")
+        w.config.add_opener("md", "true")
+        w.config.add_opener("md", "false")
+        assert [x["command"] for x in w.config.openers_for("text/markdown", ".md")] == ["true", "false"]
+        w.config.move_opener(0, 1)
+        assert [x["command"] for x in w.config.openers_for("text/markdown", ".md")] == ["false", "true"]
+        w.config.remove_opener("md")
+        try:
+            cfg.normalize_opener_key("bad key")
+            raise AssertionError("非法 opener 键应被拒绝")
+        except ValueError:
+            pass
         assert w.tb_left.get_visible(), "标题栏左段应显示"
         w._show_left(False)
         assert not w.tb_left.get_visible(), "标题栏左段应随左栏收起"
