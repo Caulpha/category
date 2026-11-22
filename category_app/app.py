@@ -55,6 +55,7 @@ class Window(Gtk.ApplicationWindow):
             "paned.tb-bar > separator { min-width: 1px; min-height: 1px; padding: 0; border: 0; margin: 0; background-color: alpha(currentColor, 0.18); }\n"
             ".semantic-star { font-size: 1.25em; min-width: 26px; padding: 0 4px; }\n"
             ".status-label { font-size: 0.98em; font-weight: 700; }\n"
+            ".self-ref { font-weight: 700; color: #3584e4; }\n"
             "row.kb-tag-hit { background-color: #dbe9fb; color: #000000; }\n"
             "row.kb-tag-hit:selected { background-color: #cfe1fa; color: #000000; }\n"
             ".repeat-folder-mask { background-color: @theme_bg_color; }\n"
@@ -2779,23 +2780,41 @@ class Window(Gtk.ApplicationWindow):
         return box, lambda: self._tag_side(data)
 
     def _file_side(self, data: dict[str, Any]) -> Gtk.Widget:
+        f = data["file"]
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         box.set_margin_start(10)
         box.set_margin_end(10)
         box.set_margin_top(8)
         box.set_margin_bottom(10)
-        self._append_edges(box, "出边", data["edges_out"], kind="file")
-        self._append_edges(box, "入边", data["edges_in"], kind="file")
+        self._append_edges(
+            box, "出边", data["edges_out"], kind="file",
+            self_id=int(f["file_id"]),
+            self_name=f["original_name"] or f["rel_path"],
+            outgoing=True,
+        )
+        self._append_edges(
+            box, "入边", data["edges_in"], kind="file",
+            self_id=int(f["file_id"]),
+            self_name=f["original_name"] or f["rel_path"],
+            outgoing=False,
+        )
         return box
 
     def _tag_side(self, data: dict[str, Any]) -> Gtk.Widget:
+        t = data["tag"]
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         box.set_margin_start(10)
         box.set_margin_end(10)
         box.set_margin_top(8)
         box.set_margin_bottom(10)
-        self._append_edges(box, "出边", data["edges_out"], kind="tag")
-        self._append_edges(box, "入边", data["edges_in"], kind="tag")
+        self._append_edges(
+            box, "出边", data["edges_out"], kind="tag",
+            self_id=int(t["tag_id"]), self_name=t["tag_name"], outgoing=True,
+        )
+        self._append_edges(
+            box, "入边", data["edges_in"], kind="tag",
+            self_id=int(t["tag_id"]), self_name=t["tag_name"], outgoing=False,
+        )
         self._relation_type_section(box, "作为关系：标签 → 标签", data.get("rel_tag_edges", []), "tag")
         self._relation_type_section(box, "作为关系：文件 → 文件", data.get("rel_file_edges", []), "file")
         return box
@@ -2873,16 +2892,40 @@ class Window(Gtk.ApplicationWindow):
         title: str,
         edges: list[dict[str, Any]],
         kind: str,
+        *,
+        self_id: int,
+        self_name: str,
+        outgoing: bool,
     ) -> None:
         box.append(self._section_label(f"{title}（{len(edges)}）"))
         if not edges:
             box.append(self._dim("没有"))
             return
         for edge in edges:
-            btn = Gtk.Button(label=f"{edge['rel_name']} · {edge['other_name']}")
+            other = edge["other_id"]
+            if outgoing:
+                src_name, dst_name = self_name, edge["other_name"]
+                src_self, dst_self = True, other == self_id
+            else:
+                src_name, dst_name = edge["other_name"], self_name
+                src_self, dst_self = other == self_id, True
+            btn = Gtk.Button()
             btn.add_css_class("flat")
             btn.set_halign(Gtk.Align.START)
-            other = edge["other_id"]
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            prefix = Gtk.Label(label=f"{edge['rel_name']}: ")
+            row.append(prefix)
+            src = Gtk.Label(label=src_name)
+            dst = Gtk.Label(label=dst_name)
+            if src_self:
+                src.add_css_class("self-ref")
+            if dst_self:
+                dst.add_css_class("self-ref")
+            row.append(src)
+            row.append(Gtk.Label(label="→"))
+            row.append(dst)
+            btn.set_child(row)
+            btn.set_tooltip_text(f"{edge['rel_name']}: {src_name} → {dst_name}")
             if kind == "file":
                 btn.connect("clicked", lambda _b, o=other: self._open_file(o))
             else:
@@ -4674,6 +4717,24 @@ class App(Gtk.Application):
         assert first_chip is not None and first_chip.has_css_class("tab-chip")
         w._set_right_mode("detail")
         assert w.right_detail.get_first_child() is not None, "标签页详情为空"
+
+        def find_self_ref(widget):
+            if isinstance(widget, Gtk.Label) and widget.has_css_class("self-ref"):
+                return True
+            child = widget.get_first_child()
+            while child is not None:
+                if find_self_ref(child):
+                    return True
+                child = child.get_next_sibling()
+            return False
+
+        probe = Gtk.Box()
+        w._append_edges(
+            probe, "出边",
+            [{"rel_name": "rel", "other_id": 1, "other_name": "other"}],
+            "tag", self_id=9, self_name="self", outgoing=True,
+        )
+        assert find_self_ref(probe), "详情边应高亮本条实体"
         w._set_right_mode("graph")
         doomed = w._new_node("selftest-doom")
         w.search_nodes.append(doomed)
