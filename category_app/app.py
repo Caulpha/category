@@ -2226,6 +2226,16 @@ class Window(Gtk.ApplicationWindow):
         self._refresh_tabbar()
 
     # -- 页面 ---------------------------------------------------------
+    def _reload_file_view(self, file_id: int) -> None:
+        title, page, side = self._spec_page({"kind": "file", "id": file_id})
+        self._replace_current(title, f"file:{file_id}", page, record=False, side=side)
+        self._refresh_right_detail()
+
+    def _reload_tag_view(self, tag_id: int) -> None:
+        title, page, side = self._spec_page({"kind": "tag", "id": tag_id})
+        self._replace_current(title, f"tag:{tag_id}", page, record=False, side=side)
+        self._refresh_right_detail()
+
     def _spec_page(self, spec: dict[str, Any]) -> tuple[str, Gtk.Widget, Callable[[], Gtk.Widget] | None]:
         kind = spec.get("kind")
         if kind == "file":
@@ -2550,7 +2560,13 @@ class Window(Gtk.ApplicationWindow):
         meta.set_wrap(True)
         box.append(meta)
 
-        box.append(self._section_label(f"标签（{len(data['tags'])}）"))
+        tags_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        tags_head.append(self._section_label(f"标签（{len(data['tags'])}）"))
+        add_tag_btn = Gtk.Button(icon_name="list-add-symbolic")
+        add_tag_btn.add_css_class("flat")
+        add_tag_btn.set_tooltip_text("添加标签")
+        tags_head.append(add_tag_btn)
+        box.append(tags_head)
         if data["tags"]:
             flow = Gtk.FlowBox()
             flow.set_selection_mode(Gtk.SelectionMode.NONE)
@@ -2563,6 +2579,48 @@ class Window(Gtk.ApplicationWindow):
             box.append(flow)
         else:
             box.append(self._dim("没有标签"))
+
+        add_tag_area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        add_tag_area.set_visible(False)
+        tag_field = self._candidate_entry("tag", "搜索要添加的标签…")
+        tag_field.set_hexpand(True)
+        tag_confirm = Gtk.Button(label="添加")
+        tag_confirm.set_valign(Gtk.Align.START)
+        tag_confirm.set_tooltip_text("添加")
+        tag_confirm.add_css_class("suggested-action")
+        tag_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        tag_row.append(tag_field)
+        tag_row.append(tag_confirm)
+        add_tag_area.append(tag_row)
+        box.append(add_tag_area)
+
+        def toggle_tag_add(*_args):
+            add_tag_area.set_visible(not add_tag_area.get_visible())
+            if add_tag_area.get_visible():
+                tag_field._entry.grab_focus()
+
+        def add_tag(*_args):
+            chosen = getattr(tag_field._entry, "_sel", None)
+            if chosen is not None and any(int(tag["tag_id"]) == int(chosen[0]) for tag in data["tags"]):
+                self.status.set_text("该标签已经在文件中")
+                return
+            try:
+                tag_id = self._pick_tag(tag_field)
+                tag_name = tag_field._entry.get_text().strip()
+            except actions.ActionError as exc:
+                self.status.set_text(str(exc))
+                return
+
+            def work(conn):
+                actions.add_tag_to_file(conn, file_id, tag_id)
+
+            if self._run(work, success=f"已添加标签：{tag_name}"):
+                self._reload_file_view(file_id)
+                self.status.set_text(f"已添加标签：{tag_name}")
+
+        add_tag_btn.connect("clicked", toggle_tag_add)
+        tag_confirm.connect("clicked", add_tag)
+        tag_field._entry.connect("activate", add_tag)
 
         return box, lambda: self._file_side(data)
 
@@ -2598,7 +2656,13 @@ class Window(Gtk.ApplicationWindow):
         info_entry = self._info_entry(t["tag_info"] or "", submit_info)
         box.append(info_entry)
 
-        box.append(self._section_label(f"文件（{len(data['files'])}）"))
+        files_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        files_head.append(self._section_label(f"文件（{len(data['files'])}）"))
+        add_file_btn = Gtk.Button(icon_name="list-add-symbolic")
+        add_file_btn.add_css_class("flat")
+        add_file_btn.set_tooltip_text("添加文件")
+        files_head.append(add_file_btn)
+        box.append(files_head)
         if data["files"]:
             for f in data["files"]:
                 btn = Gtk.Button(label=f["original_name"] or f["rel_path"])
@@ -2608,6 +2672,47 @@ class Window(Gtk.ApplicationWindow):
                 box.append(btn)
         else:
             box.append(self._dim("没有文件"))
+
+        add_file_area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        add_file_area.set_visible(False)
+        file_field = self._candidate_entry("file", "搜索要添加的文件…")
+        file_field.set_hexpand(True)
+        file_confirm = Gtk.Button(label="添加")
+        file_confirm.set_valign(Gtk.Align.START)
+        file_confirm.set_tooltip_text("添加")
+        file_confirm.add_css_class("suggested-action")
+        file_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        file_row.append(file_field)
+        file_row.append(file_confirm)
+        add_file_area.append(file_row)
+        box.append(add_file_area)
+
+        def toggle_file_add(*_args):
+            add_file_area.set_visible(not add_file_area.get_visible())
+            if add_file_area.get_visible():
+                file_field._entry.grab_focus()
+
+        def add_file(*_args):
+            try:
+                file_id = self._pick_file(file_field)
+                if any(int(f["file_id"]) == int(file_id) for f in data["files"]):
+                    self.status.set_text("该文件已经在标签中")
+                    return
+                file_name = file_field._entry.get_text().strip()
+            except actions.ActionError as exc:
+                self.status.set_text(str(exc))
+                return
+
+            def work(conn):
+                actions.add_tag_to_file(conn, file_id, tag_id)
+
+            if self._run(work, success=f"已添加文件：{file_name}"):
+                self._reload_tag_view(tag_id)
+                self.status.set_text(f"已添加文件：{file_name}")
+
+        add_file_btn.connect("clicked", toggle_file_add)
+        file_confirm.connect("clicked", add_file)
+        file_field._entry.connect("activate", add_file)
 
         return box, lambda: self._tag_side(data)
 
