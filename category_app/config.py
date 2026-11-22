@@ -22,6 +22,12 @@ TOP_K_MIN = 5
 TOP_K_MAX = 30
 TOP_K_DEFAULT = 10
 BACKENDS = ("local", "remote")
+HISTORY_VERSIONS_MIN = 3
+HISTORY_VERSIONS_MAX = 100
+HISTORY_VERSIONS_DEFAULT = 10
+HISTORY_DAYS_MIN = 2
+HISTORY_DAYS_MAX = 365
+HISTORY_DAYS_DEFAULT = 7
 
 
 class ConfigError(Exception):
@@ -40,6 +46,11 @@ def config_path() -> Path:
 def _defaults() -> dict[str, Any]:
     return {
         "version": 1,
+        "editor": {"vim_mode": False},
+        "history": {
+            "max_versions": HISTORY_VERSIONS_DEFAULT,
+            "max_days": HISTORY_DAYS_DEFAULT,
+        },
         "semantic": {
             "enabled": False,
             "backend": "local",
@@ -72,6 +83,14 @@ def _clamp_top_k(value: Any) -> int:
     except (TypeError, ValueError):
         return TOP_K_DEFAULT
     return max(TOP_K_MIN, min(TOP_K_MAX, k))
+
+
+def _clamp_int(value: Any, low: int, high: int, default: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, number))
 
 
 _MIME_RE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*")
@@ -175,6 +194,29 @@ class Config:
 
     # -- 校验 ---------------------------------------------------------
     def _validate(self) -> None:
+        editor = self.data.setdefault("editor", {})
+        if not isinstance(editor, dict):
+            editor = {}
+            self.data["editor"] = editor
+        editor["vim_mode"] = bool(editor.get("vim_mode", False))
+
+        history = self.data.setdefault("history", {})
+        if not isinstance(history, dict):
+            history = {}
+            self.data["history"] = history
+        history["max_versions"] = _clamp_int(
+            history.get("max_versions"),
+            HISTORY_VERSIONS_MIN,
+            HISTORY_VERSIONS_MAX,
+            HISTORY_VERSIONS_DEFAULT,
+        )
+        history["max_days"] = _clamp_int(
+            history.get("max_days"),
+            HISTORY_DAYS_MIN,
+            HISTORY_DAYS_MAX,
+            HISTORY_DAYS_DEFAULT,
+        )
+
         semantic = self.data.setdefault("semantic", {})
         if semantic.get("backend") not in BACKENDS:
             semantic["backend"] = "local"
@@ -269,6 +311,40 @@ class Config:
     @property
     def semantic(self) -> dict[str, Any]:
         return self.data["semantic"]
+
+    @property
+    def history_max_versions(self) -> int:
+        return int(self.data["history"]["max_versions"])
+
+    @history_max_versions.setter
+    def history_max_versions(self, value: int) -> None:
+        self.data["history"]["max_versions"] = _clamp_int(
+            value,
+            HISTORY_VERSIONS_MIN,
+            HISTORY_VERSIONS_MAX,
+            HISTORY_VERSIONS_DEFAULT,
+        )
+
+    @property
+    def history_max_days(self) -> int:
+        return int(self.data["history"]["max_days"])
+
+    @history_max_days.setter
+    def history_max_days(self, value: int) -> None:
+        self.data["history"]["max_days"] = _clamp_int(
+            value,
+            HISTORY_DAYS_MIN,
+            HISTORY_DAYS_MAX,
+            HISTORY_DAYS_DEFAULT,
+        )
+
+    @property
+    def vim_mode(self) -> bool:
+        return bool(self.data["editor"]["vim_mode"])
+
+    @vim_mode.setter
+    def vim_mode(self, value: bool) -> None:
+        self.data["editor"]["vim_mode"] = bool(value)
 
     # -- opener -------------------------------------------------------
     def opener_keys(self) -> list[str]:

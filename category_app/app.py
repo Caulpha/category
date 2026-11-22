@@ -20,7 +20,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib, Gio, Gdk, GObject, Pango  # noqa: E402
 
 from . import config as cfg  # noqa: E402
-from . import actions, db, openers, semantic, service  # noqa: E402
+from . import actions, db, history, openers, semantic, service  # noqa: E402
 
 GLib.set_prgname("category")
 
@@ -32,6 +32,7 @@ class Window(Gtk.ApplicationWindow):
         super().__init__(application=app, title="category")
         self.set_default_size(1040, 700)
         self.config = cfg.Config()
+        self.history = history.HistoryStore()
         self.current_dir = service.MANAGED_ROOT
         self.expanded: set[str] = {str(service.MANAGED_ROOT.resolve())}
         self.rows: list[Gtk.ListBoxRow] = []
@@ -4342,6 +4343,51 @@ class Window(Gtk.ApplicationWindow):
         refresh_semantic_status()
 
         box.append(Gtk.Separator())
+
+        editor_head = Gtk.Label(label="编辑器", xalign=0)
+        editor_head.add_css_class("heading")
+        box.append(editor_head)
+
+        vrow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        vrow.append(Gtk.Label(label="Vim 模式", xalign=0))
+        vim_switch = Gtk.Switch()
+        vim_switch.set_active(bool(draft.vim_mode))
+        vim_switch.set_halign(Gtk.Align.START)
+        vrow.append(vim_switch)
+        box.append(vrow)
+
+        hist_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        hist_row.append(Gtk.Label(label="保留最近版本", xalign=0))
+        hist_versions = Gtk.SpinButton.new_with_range(3, 100, 1)
+        hist_versions.set_value(draft.history_max_versions)
+        hist_row.append(hist_versions)
+        hist_row.append(Gtk.Label(label="个；保留天数", xalign=0))
+        hist_days = Gtk.SpinButton.new_with_range(2, 365, 1)
+        hist_days.set_value(draft.history_max_days)
+        hist_row.append(hist_days)
+        box.append(hist_row)
+        hist_hint = Gtk.Label(
+            label="两个条件同时满足才保留；最新一份始终保留。仅在文件保存前记录旧版本。",
+            xalign=0,
+        )
+        hist_hint.add_css_class("dim-label")
+        hist_hint.set_wrap(True)
+        box.append(hist_hint)
+
+        def clear_history(_button=None):
+            self._confirm(
+                "清空历史",
+                "确定删除所有文件的历史快照和未保存草稿？此操作不可撤销。",
+                self._clear_all_history,
+                yes="清空",
+            )
+
+        hist_clear = Gtk.Button(label="清空全部历史…")
+        hist_clear.set_halign(Gtk.Align.START)
+        hist_clear.connect("clicked", clear_history)
+        box.append(hist_clear)
+
+        box.append(Gtk.Separator())
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         actions.set_halign(Gtk.Align.END)
         box.append(actions)
@@ -4592,6 +4638,9 @@ class Window(Gtk.ApplicationWindow):
                 return
             draft.top_k = int(spin.get_value())
             draft.semantic["enabled"] = switch.get_active()
+            draft.vim_mode = vim_switch.get_active()
+            draft.history_max_versions = int(hist_versions.get_value())
+            draft.history_max_days = int(hist_days.get_value())
             try:
                 draft.save()
             except Exception as exc:
@@ -4600,14 +4649,35 @@ class Window(Gtk.ApplicationWindow):
             self.config.data = draft.data
             self.config._validate()
             self._refresh_semantic_state()
+            removed = 0
+            try:
+                removed = self.history.prune_all(
+                    max_versions=draft.history_max_versions,
+                    max_days=draft.history_max_days,
+                )
+            except Exception as exc:
+                self.status.set_text(f"设置已保存，但历史清理失败：{exc}")
+            else:
+                self.status.set_text(
+                    "设置已保存" + (f"，已清理 {removed} 个历史版本" if removed else "")
+                )
             self._close_settings_tab()
             if switch.get_active():
                 self._semantic_backfill()
-            self.status.set_text("设置已保存")
         save.connect("clicked", do_save)
         actions.append(cancel)
         actions.append(save)
+        box.remove(actions)
+        box.prepend(actions)
         return box
+
+    def _clear_all_history(self) -> None:
+        try:
+            self.history.clear()
+        except Exception as exc:
+            self._error(f"清空历史失败：{exc}")
+            return
+        self.status.set_text("历史已清空")
 
     def _close_settings_tab(self) -> None:
         for index, tab in enumerate(self.tabs):
