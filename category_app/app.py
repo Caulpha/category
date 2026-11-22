@@ -456,6 +456,18 @@ class Window(Gtk.ApplicationWindow):
                 self.list.append(row)
                 self.rows.append(row)
 
+    def _repeat_folder_icon(self) -> Gtk.Widget:
+        icon = Gtk.Fixed()
+        icon.set_size_request(22, 16)
+        back = Gtk.Image.new_from_icon_name("folder-symbolic")
+        back.set_pixel_size(16)
+        front = Gtk.Image.new_from_icon_name("folder-symbolic")
+        front.set_pixel_size(16)
+        icon.put(back, 0, 0)
+        icon.put(front, 6, 0)
+        icon.set_tooltip_text("重复显示的虚目录")
+        return icon
+
     def _row(self, entry: dict[str, Any], depth: int = 0, dir_open: bool = False) -> Gtk.ListBoxRow:
         row = Gtk.ListBoxRow()
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -470,8 +482,9 @@ class Window(Gtk.ApplicationWindow):
         else:
             icon_name = "text-x-generic-symbolic"
         if entry.get("repeat"):
-            icon_name = "edit-copy-symbolic"
-        box.append(Gtk.Image.new_from_icon_name(icon_name))
+            box.append(self._repeat_folder_icon())
+        else:
+            box.append(Gtk.Image.new_from_icon_name(icon_name))
         label = Gtk.Label(label=entry["name"], xalign=0, ellipsize=3)
         label.set_hexpand(True)
         box.append(label)
