@@ -55,8 +55,11 @@ class Window(Gtk.ApplicationWindow):
             "paned.tb-bar > separator { min-width: 1px; min-height: 1px; padding: 0; border: 0; margin: 0; background-color: alpha(currentColor, 0.18); }\n"
             ".semantic-star { font-size: 1.25em; min-width: 26px; padding: 0 4px; }\n"
             ".status-label { font-size: 0.98em; font-weight: 700; }\n"
-            "row.kb-tag-hit { background-color: alpha(#3584e4, 0.20); color: #000000; }\n"
-            "row.kb-tag-hit:selected { background-color: alpha(#3584e4, 0.28); color: #000000; }\n"
+            "row.kb-tag-hit { background-color: #dbe9fb; color: #000000; }\n"
+            "row.kb-tag-hit:selected { background-color: #cfe1fa; color: #000000; }\n"
+            ".repeat-folder-mask { background-color: @theme_bg_color; }\n"
+            "row.kb-tag-hit .repeat-folder-mask { background-color: #dbe9fb; }\n"
+            "row.kb-tag-hit:selected .repeat-folder-mask { background-color: #cfe1fa; }\n"
             "row.kb-tag-hit label, row.kb-tag-hit image, row.kb-tag-hit:selected label, row.kb-tag-hit:selected image { color: #000000; }\n"
             ".match-badge { font-size: 0.82em; padding: 0 5px; border-radius: 4px; background-color: alpha(currentColor, 0.10); }"
         )
@@ -458,13 +461,17 @@ class Window(Gtk.ApplicationWindow):
 
     def _repeat_folder_icon(self) -> Gtk.Widget:
         icon = Gtk.Fixed()
-        icon.set_size_request(22, 16)
+        icon.set_size_request(26, 18)
         back = Gtk.Image.new_from_icon_name("folder-symbolic")
         back.set_pixel_size(16)
+        mask = Gtk.Box()
+        mask.add_css_class("repeat-folder-mask")
+        mask.set_size_request(16, 16)
         front = Gtk.Image.new_from_icon_name("folder-symbolic")
         front.set_pixel_size(16)
-        icon.put(back, 0, 0)
-        icon.put(front, 6, 0)
+        icon.put(back, 0, 2)
+        icon.put(mask, 10, 0)
+        icon.put(front, 10, 0)
         icon.set_tooltip_text("重复显示的虚目录")
         return icon
 
