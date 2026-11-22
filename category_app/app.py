@@ -52,6 +52,8 @@ class Window(Gtk.ApplicationWindow):
             ".candidate-list row { padding: 4px 8px; }\n"
             ".candidate-scroller { border: 1px solid alpha(currentColor, 0.15); border-radius: 6px; background-color: alpha(currentColor, 0.03); }\n"
             ".position-btn { min-height: 22px; padding: 1px 8px; }\n"
+            ".position-compact { min-height: 20px; padding: 1px 5px; font-size: 0.86em; }\n"
+            ".position-sep { opacity: 0.65; }\n"
             "button.position-btn:checked { background-image: none; background-color: #3584e4; color: #ffffff; }\n"
             "paned.tb-bar > separator { min-width: 1px; min-height: 1px; padding: 0; border: 0; margin: 0; background-color: alpha(currentColor, 0.18); }\n"
             ".semantic-star { font-size: 1.25em; min-width: 26px; padding: 0 4px; }\n"
@@ -818,10 +820,14 @@ class Window(Gtk.ApplicationWindow):
         self.position_buttons: dict[str, Gtk.ToggleButton] = {}
         self._position_active: set[str] = set()
 
-        def comp_button(kind: str, comp: str, label: str) -> Gtk.ToggleButton:
+        def comp_button(
+            kind: str, comp: str, label: str, compact: bool = False
+        ) -> Gtk.ToggleButton:
             btn = Gtk.ToggleButton(label=label)
             btn.add_css_class("position-btn")
-            btn.set_tooltip_text(f"点击选择 {label} 位置，再次点击取消")
+            if compact:
+                btn.add_css_class("position-compact")
+            btn.set_tooltip_text(f"点击选择位置「{label}」，再次点击取消")
             key = f"{kind}:{comp}"
             btn.connect("toggled", lambda b, k=key: self._toggle_position(k, b.get_active()))
             self.position_buttons[key] = btn
@@ -834,18 +840,20 @@ class Window(Gtk.ApplicationWindow):
         binary.append(comma)
         binary.append(comp_button("file_tag", "tag", "tag"))
         box.append(binary)
-        for kind in ("file_file_tag", "tag_tag_tag"):
-            grid = Gtk.Grid(column_spacing=6, row_spacing=2)
-            grid.set_margin_top(3)
-            rel = comp_button(kind, "rel", "rel")
-            grid.attach(rel, 1, 0, 1, 1)
-            src = comp_button(kind, "src", "src")
-            grid.attach(src, 0, 1, 1, 1)
+        for kind, source_label, destination_label in (
+            ("file_file_tag", "source file", "destination file"),
+            ("tag_tag_tag", "source tag", "destination tag"),
+        ):
+            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+            line.set_margin_top(2)
+            line.set_halign(Gtk.Align.START)
+            line.append(comp_button(kind, "rel", "rel:", compact=True))
+            line.append(comp_button(kind, "src", source_label, compact=True))
             arrow = Gtk.Label(label="→")
-            grid.attach(arrow, 1, 1, 1, 1)
-            dst = comp_button(kind, "dst", "dst")
-            grid.attach(dst, 2, 1, 1, 1)
-            box.append(grid)
+            arrow.add_css_class("position-sep")
+            line.append(arrow)
+            line.append(comp_button(kind, "dst", destination_label, compact=True))
+            box.append(line)
         quick = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         for label, kinds in (
             ("文件", ("file_tag", "file_file_tag")),
@@ -1058,9 +1066,9 @@ class Window(Gtk.ApplicationWindow):
         box.set_margin_top(6); box.set_margin_bottom(6)
         box.set_margin_start(8); box.set_margin_end(8)
         for key, label in (
-            ("file_tag", "文件 · 标签"),
-            ("file_file_tag", "文件 · 文件 · 标签"),
-            ("tag_tag_tag", "标签 · 标签 · 标签"),
+            ("file_tag", "file , tag"),
+            ("file_file_tag", "rel: source file → destination file"),
+            ("tag_tag_tag", "rel: source tag → destination tag"),
         ):
             check = Gtk.CheckButton(label=label)
             check.set_active(key in node.get("positions", []))
@@ -4975,6 +4983,8 @@ class App(Gtk.Application):
         w._apply_positions(["file_file_tag"])
         assert w._selected_positions() == ["file_file_tag"]
         assert w.position_buttons["file_file_tag:rel"].get_active()
+        assert w.position_buttons["file_file_tag:src"].get_label() == "source file"
+        assert w.position_buttons["tag_tag_tag:dst"].get_label() == "destination tag"
         w._apply_positions([])
         field = w._candidate_entry("tag")
         assert field._scroller is not None and field._entry is not None
