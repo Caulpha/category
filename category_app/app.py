@@ -197,8 +197,14 @@ class Window(Gtk.ApplicationWindow):
         outer = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         outer.set_position(300)
         outer.set_shrink_start_child(False)
+        outer.set_resize_start_child(False)
         self.outer = outer
-        outer.connect("notify::position", lambda *_: self._sync_title_sections())
+        self.left_ratio = 300 / 1040
+        self.right_ratio = 300 / 1040
+        self._syncing_panes = False
+        self._pane_cooldown = 0.0
+        self._last_width = 0
+        outer.connect("notify::position", self._left_dragged)
         self._syncing_pos = False
         self.tb_bar.connect("notify::position", self._title_bar_dragged)
 
@@ -235,7 +241,9 @@ class Window(Gtk.ApplicationWindow):
         inner = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         inner.set_position(1200)
         inner.set_shrink_start_child(False)
+        inner.set_resize_start_child(False)
         self.inner = inner
+        inner.connect("notify::position", self._right_dragged)
 
         mid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         mid.set_size_request(360, -1)
@@ -309,6 +317,12 @@ class Window(Gtk.ApplicationWindow):
         self.status.add_css_class("caption")
         root.append(self.status)
         self.set_child(root)
+        self._pointer_down = False
+        pointer = Gtk.EventControllerLegacy()
+        pointer.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        pointer.connect("event", self._pane_pointer_event)
+        self.add_controller(pointer)
+        GLib.timeout_add(250, self._watch_window_size)
 
     # -- 目录 ---------------------------------------------------------
     def _root_paths(self) -> list[Path]:
@@ -556,10 +570,99 @@ class Window(Gtk.ApplicationWindow):
         if pos != self.outer.get_position():
             self.outer.set_position(pos)
 
+    def _pane_now(self) -> float:
+        return GLib.get_monotonic_time() / 1_000_000
+
+    def _pane_pointer_event(self, _controller, event) -> bool:
+        if event is None:
+            return False
+        if event.type == Gdk.EventType.BUTTON_PRESS and event.button == 1:
+            self._pointer_down = True
+        elif event.type == Gdk.EventType.BUTTON_RELEASE and event.button == 1:
+            self._pointer_down = False
+        return False
+
+    def _left_dragged(self, *_args) -> None:
+        if getattr(self, "_syncing_panes", False):
+            self._sync_title_sections()
+            return
+        if not self._pointer_down:
+            self._sync_title_sections()
+            return
+        width = self.outer.get_width()
+        if width > 0 and width != self._last_width:
+            self._last_width = width
+            GLib.idle_add(self._apply_left_ratio)
+            self._sync_title_sections()
+            return
+        if width > 0 and self.outer.get_start_child().get_visible():
+            self.left_ratio = self.outer.get_position() / width
+        self._sync_title_sections()
+
+    def _right_dragged(self, *_args) -> None:
+        pane = getattr(self, "right_pane", None)
+        if getattr(self, "_syncing_panes", False) or pane is None or not pane.get_visible():
+            return
+        if not self._pointer_down:
+            return
+        width = self.get_width()
+        if width > 0:
+            inner = self.inner.get_width()
+            self.right_ratio = max(0.0, (inner - self.inner.get_position()) / width)
+
+    def _apply_left_ratio(self) -> None:
+        width = self.outer.get_width()
+        if width <= 0 or not self.outer.get_start_child().get_visible():
+            return
+        position = max(240, round(width * self.left_ratio))
+        self._pane_cooldown = self._pane_now() + 0.4
+        self._syncing_panes = True
+        try:
+            self.outer.set_position(position)
+        finally:
+            self._syncing_panes = False
+        self._sync_title_sections()
+        GLib.idle_add(self._apply_right_ratio)
+
+    def _apply_right_ratio(self) -> bool:
+        if not hasattr(self, "right_pane") or not self.right_pane.get_visible():
+            return False
+        width = self.inner.get_width()
+        total = self.get_width()
+        if width > 0 and total > 0:
+            right = max(240, round(total * self.right_ratio))
+            position = max(360, width - right)
+            self._pane_cooldown = self._pane_now() + 0.4
+            self._syncing_panes = True
+            try:
+                self.inner.set_position(position)
+            finally:
+                self._syncing_panes = False
+        return False
+
+    def _watch_window_size(self) -> bool:
+        width = self.get_width()
+        if width and abs(width - self._last_width) > 2:
+            self._last_width = width
+            if not self._syncing_panes:
+                self._apply_left_ratio()
+        return True
+
     def _show_left(self, show: bool) -> None:
         self.outer.get_start_child().set_visible(show)
-        self.outer.set_position(300 if show else 0)
-        self._sync_title_sections()
+        if show:
+            width = self.outer.get_width()
+            position = max(240, round(width * self.left_ratio)) if width else 300
+            self._syncing_panes = True
+            try:
+                self.outer.set_position(position)
+            finally:
+                self._syncing_panes = False
+            self._sync_title_sections()
+            GLib.idle_add(self._apply_right_ratio)
+        else:
+            self.outer.set_position(0)
+            self._sync_title_sections()
 
     def _toggle_left(self) -> None:
         self._show_left(not self.outer.get_start_child().get_visible())
@@ -580,15 +683,12 @@ class Window(Gtk.ApplicationWindow):
     def _toggle_right(self, show: bool) -> None:
         self.right_pane.set_visible(show)
         if show:
-            GLib.idle_add(self._place_right)
+            GLib.idle_add(self._apply_right_ratio)
         else:
             self.inner.set_position(self.inner.get_width())
 
     def _place_right(self) -> bool:
-        width = self.inner.get_width()
-        if width > 300:
-            self.inner.set_position(width - 300)
-        return False
+        return self._apply_right_ratio()
 
     def _set_right_mode(self, mode: str) -> None:
         self.right_mode = mode
