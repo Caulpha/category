@@ -253,6 +253,19 @@ class Window(Gtk.ApplicationWindow):
         plugin.append(phint)
         self.left_stack.add_named(plugin, "plugin")
         left.append(self.left_stack)
+        self.status = Gtk.Label(xalign=0)
+        self.status.set_margin_start(10)
+        self.status.set_margin_end(10)
+        self.status.set_margin_top(3)
+        self.status.set_margin_bottom(3)
+        self.status.set_ellipsize(Pango.EllipsizeMode.END)
+        self.status.set_max_width_chars(24)
+        self.status.add_css_class("status-label")
+        self.status.connect(
+            "notify::label",
+            lambda label, _pspec: label.set_tooltip_text(label.get_text()),
+        )
+        left.append(self.status)
         outer.set_start_child(left)
 
         inner = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
@@ -326,13 +339,6 @@ class Window(Gtk.ApplicationWindow):
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         root.append(outer)
-        self.status = Gtk.Label(xalign=0)
-        self.status.set_margin_start(10)
-        self.status.set_margin_end(10)
-        self.status.set_margin_top(3)
-        self.status.set_margin_bottom(3)
-        self.status.add_css_class("status-label")
-        root.append(self.status)
         self.set_child(root)
         self._pointer_down = False
         pointer = Gtk.EventControllerLegacy()
