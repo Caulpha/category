@@ -48,7 +48,8 @@ class Window(Gtk.ApplicationWindow):
             ".tab-close { min-width: 16px; min-height: 16px; padding: 0; }\n"
             ".right-tab { padding: 2px 8px; }\n"
             "paned.tb-bar { border-bottom: 1px solid alpha(currentColor, 0.18); }\n"
-            "paned.tb-bar > separator { min-width: 1px; min-height: 1px; padding: 0; border: 0; margin: 0; background-color: alpha(currentColor, 0.18); }"
+            "paned.tb-bar > separator { min-width: 1px; min-height: 1px; padding: 0; border: 0; margin: 0; background-color: alpha(currentColor, 0.18); }\n"
+            ".match-badge { font-size: 0.82em; padding: 0 5px; border-radius: 4px; background-color: alpha(currentColor, 0.10); }"
         )
         display = Gdk.Display.get_default()
         if display is not None:
@@ -978,6 +979,62 @@ class Window(Gtk.ApplicationWindow):
         if last and self._search_tab_current():
             self._render_search_results(last["basic"], last["related"], last["positions"], [])
 
+    def _merge_file_entries(
+        self, files: list[dict[str, Any]], sem_files: list[dict[str, Any]]
+    ) -> dict[int, dict[str, Any]]:
+        entries: dict[int, dict[str, Any]] = {}
+        for f in files:
+            fid = int(f["file_id"])
+            entry = entries.setdefault(
+                fid, {"name": f["original_name"] or f["rel_path"], "badges": []}
+            )
+            entry["badges"].append("模糊")
+        for h in sem_files:
+            fid = int(h["id"])
+            entry = entries.setdefault(fid, {"name": h.get("text", ""), "badges": []})
+            score = h.get("score")
+            entry["badges"].append(
+                f"语义 {score:.3f}" if isinstance(score, (int, float)) else "语义"
+            )
+        return entries
+
+    def _merge_tag_entries(
+        self,
+        tags_name: list[dict[str, Any]],
+        tags_info: list[dict[str, Any]],
+        sem_names: list[dict[str, Any]],
+        sem_infos: list[dict[str, Any]],
+        names: dict[int, str],
+    ) -> dict[int, dict[str, Any]]:
+        entries: dict[int, dict[str, Any]] = {}
+
+        def add_tag(tid: int, name: str, badge: str) -> None:
+            entry = entries.setdefault(int(tid), {"name": name, "badges": []})
+            if badge not in entry["badges"]:
+                entry["badges"].append(badge)
+
+        for t in tags_name:
+            add_tag(t["tag_id"], t["tag_name"], "名称模糊")
+        for t in tags_info:
+            add_tag(t["tag_id"], t["tag_name"], "备注模糊")
+        for h in sem_names:
+            tid = int(h["id"])
+            score = h.get("score")
+            add_tag(
+                tid,
+                names.get(tid, h.get("text", "")),
+                f"名称语义 {score:.3f}" if isinstance(score, (int, float)) else "名称语义",
+            )
+        for h in sem_infos:
+            tid = int(h["id"])
+            score = h.get("score")
+            add_tag(
+                tid,
+                names.get(tid, h.get("text", "")),
+                f"备注语义 {score:.3f}" if isinstance(score, (int, float)) else "备注语义",
+            )
+        return entries
+
     def _render_search_results(
         self,
         basic: dict[str, Any],
@@ -1007,11 +1064,14 @@ class Window(Gtk.ApplicationWindow):
                 )
             names = {int(row["tag_id"]): row["tag_name"] for row in rows}
 
-        def score_text(hit: dict[str, Any]) -> str:
-            score = hit.get("score")
-            if isinstance(score, (int, float)):
-                return f"{hit.get('text', '')} · {score:.3f}"
-            return str(hit.get("text", ""))
+        file_entries = self._merge_file_entries(basic["files"], sem_files)
+        tag_entries = self._merge_tag_entries(
+            basic.get("tags_name", []),
+            basic.get("tags_info", []),
+            sem_names,
+            sem_infos,
+            names,
+        )
 
         def chips(entries: list[tuple[str, Callable[[], None]]]) -> None:
             if not entries:
@@ -1032,22 +1092,43 @@ class Window(Gtk.ApplicationWindow):
                 flow.append(btn)
             target.append(flow)
 
-        self._search_add_header(
-            target,
-            f"文件：模糊（{len(basic['files'])}）· 语义（{len(sem_files)}）"
-        )
-        chips([((f["original_name"] or f["rel_path"]), lambda fid=int(f["file_id"]): self._open_file_new_tab(fid)) for f in basic["files"]])
-        chips([(score_text(h), lambda fid=int(h["id"]): self._open_file_new_tab(fid)) for h in sem_files])
+        def entity_chips(entries: list[tuple[str, list[str], Callable[[], None]]]) -> None:
+            if not entries:
+                return
+            flow = Gtk.FlowBox()
+            flow.set_selection_mode(Gtk.SelectionMode.NONE)
+            flow.set_max_children_per_line(8)
+            flow.set_column_spacing(4)
+            flow.set_row_spacing(4)
+            flow.set_margin_start(4)
+            flow.set_margin_end(4)
+            for name, badges, handler in entries:
+                btn = Gtk.Button()
+                btn.add_css_class("chip")
+                btn.add_css_class("flat")
+                btn.set_halign(Gtk.Align.START)
+                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                box.append(Gtk.Label(label=name))
+                for badge in badges:
+                    label = Gtk.Label(label=badge)
+                    label.add_css_class("match-badge")
+                    box.append(label)
+                btn.set_child(box)
+                btn.connect("clicked", lambda _b, h=handler: h())
+                flow.append(btn)
+            target.append(flow)
 
-        self._search_add_header(
-            target,
-            f"标签：名称模糊（{len(basic.get('tags_name', []))}）· 名称语义（{len(sem_names)}）"
-            f"· 备注模糊（{len(basic.get('tags_info', []))}）· 备注语义（{len(sem_infos)}）"
-        )
-        chips([(t["tag_name"], lambda tid=int(t["tag_id"]): self._open_tag_new_tab(tid)) for t in basic.get("tags_name", [])])
-        chips([(f"{names.get(int(h['id']), h.get('text', ''))} · {h['score']:.3f}", lambda tid=int(h["id"]): self._open_tag_new_tab(tid)) for h in sem_names])
-        chips([(t["tag_name"], lambda tid=int(t["tag_id"]): self._open_tag_new_tab(tid)) for t in basic.get("tags_info", [])])
-        chips([(f"{names.get(int(h['id']), h.get('text', ''))} · {h['score']:.3f}", lambda tid=int(h["id"]): self._open_tag_new_tab(tid)) for h in sem_infos])
+        self._search_add_header(target, f"文件（{len(file_entries)}）")
+        entity_chips([
+            (entry["name"], entry["badges"], lambda fid=int(fid): self._open_file_new_tab(fid))
+            for fid, entry in file_entries.items()
+        ])
+
+        self._search_add_header(target, f"标签（{len(tag_entries)}）")
+        entity_chips([
+            (entry["name"], entry["badges"], lambda tid=int(tid): self._open_tag_new_tab(tid))
+            for tid, entry in tag_entries.items()
+        ])
 
         order = [("file_tag", "（文件, 标签）"), ("file_file_tag", "（文件, 文件, 标签）"), ("tag_tag_tag", "（标签, 标签, 标签）")]
         if positions:
@@ -1074,13 +1155,13 @@ class Window(Gtk.ApplicationWindow):
         self._show_search_tab(scroller, f"搜索：{q}" if q else "搜索")
         if pending:
             self.status.set_text(
-                f"「{q}」：{len(basic['files'])} 个文件 · {len(basic['tags'])} 个标签 · "
+                f"「{q}」：{len(file_entries)} 个文件 · {len(tag_entries)} 个标签 · "
                 f"{len(related)} 条关系结果 · 语义搜索中…"
             )
         else:
             self.status.set_text(
-                f"「{q}」：{len(basic['files'])} 个文件 · {len(basic['tags'])} 个标签 · "
-                f"{len(related)} 条关系结果 · {len(semantic_hits)} 条语义结果"
+                f"「{q}」：{len(file_entries)} 个文件 · {len(tag_entries)} 个标签 · "
+                f"{len(related)} 条关系结果 · {len(semantic_hits)} 条语义命中"
             )
 
     def _schedule_semantic_refresh(self) -> None:
@@ -3623,6 +3704,23 @@ class App(Gtk.Application):
         assert not w.tb_left.get_visible(), "标题栏左段应随左栏收起"
         w._show_left(True)
         assert w.tb_left.get_visible(), "标题栏左段应随左栏展开"
+        merged_tags = w._merge_tag_entries(
+            [{"tag_id": 1, "tag_name": "x"}],
+            [{"tag_id": 1, "tag_name": "x"}],
+            [{"id": 1, "score": 0.4}],
+            [{"id": 1, "score": 0.6}],
+            {1: "x"},
+        )
+        assert len(merged_tags) == 1, "同一标签应合并为一条结果"
+        assert merged_tags[1]["badges"] == [
+            "名称模糊", "备注模糊", "名称语义 0.400", "备注语义 0.600"
+        ], merged_tags[1]["badges"]
+        merged_files = w._merge_file_entries(
+            [{"file_id": 2, "original_name": "a.md", "rel_path": "a.md"}],
+            [{"id": 2, "text": "a.md", "score": 0.5}],
+        )
+        assert len(merged_files) == 1, "同一文件应合并为一条结果"
+        assert merged_files[2]["badges"] == ["模糊", "语义 0.500"], merged_files[2]["badges"]
         with db.connect() as conn:
             assert set(service.rename_impact(conn, "file", 1)) == {"file_tag", "file_rel_out", "file_rel_in"}
             assert set(service.rename_impact(conn, "tag", 1)) == {
