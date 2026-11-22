@@ -54,7 +54,9 @@ class Window(Gtk.ApplicationWindow):
             "button.position-btn:checked { background-image: none; background-color: #3584e4; color: #ffffff; }\n"
             "paned.tb-bar > separator { min-width: 1px; min-height: 1px; padding: 0; border: 0; margin: 0; background-color: alpha(currentColor, 0.18); }\n"
             ".semantic-star { font-size: 1.25em; min-width: 26px; padding: 0 4px; }\n"
-            "row.kb-tag-hit { background-color: alpha(#3584e4, 0.20); }\n"
+            "row.kb-tag-hit { background-color: alpha(#3584e4, 0.20); color: #000000; }\n"
+            "row.kb-tag-hit:selected { background-color: alpha(#3584e4, 0.28); color: #000000; }\n"
+            "row.kb-tag-hit label, row.kb-tag-hit image, row.kb-tag-hit:selected label, row.kb-tag-hit:selected image { color: #000000; }\n"
             ".match-badge { font-size: 0.82em; padding: 0 5px; border-radius: 4px; background-color: alpha(currentColor, 0.10); }"
         )
         display = Gdk.Display.get_default()
