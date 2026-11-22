@@ -151,6 +151,11 @@ class MultaeView(Gtk.Box):
         self._build_toolbar()
         self._build_body()
         self.connect("destroy", self._on_destroy)
+        # A zero-byte .multae is treated as a newly created document instead of
+        # failing with "shorter than the header". A corrupt non-empty file still
+        # goes through the normal validation error path.
+        if self.path.is_file() and self.path.stat().st_size == 0:
+            multae.write_multae(self.path, [])
         self._load_reader()
 
     # -- 构架 ---------------------------------------------------------
@@ -190,6 +195,11 @@ class MultaeView(Gtk.Box):
         self.apply_btn.set_sensitive(False)
         self.apply_btn.connect("clicked", lambda _b: self._apply_external())
         bar.append(self.apply_btn)
+
+        self.add_text_btn = Gtk.Button(label="＋ 文本")
+        self.add_text_btn.set_tooltip_text("在容器末尾添加一个空 Markdown packet")
+        self.add_text_btn.connect("clicked", lambda _b: self._add_text_packet())
+        bar.append(self.add_text_btn)
         self.append(bar)
 
     def _build_body(self) -> None:
@@ -290,7 +300,7 @@ class MultaeView(Gtk.Box):
         self._suppress_selection = False
         if not packets:
             self._selected_id = None
-            self._show_placeholder("容器是空的", "可以用 multae CLI 添加 packet")
+            self._show_placeholder("容器是空的", "点工具栏「＋ 文本」添加第一个 packet")
             return
         target = None
         if select_id is not None:
@@ -299,6 +309,21 @@ class MultaeView(Gtk.Box):
             target = self.listbox.get_row_at_index(0)
         if target is not None:
             self.listbox.select_row(target)
+
+    def _add_text_packet(self) -> None:
+        try:
+            multae.append_packet(self.path, data=b"", format="text/markdown", role="body")
+        except Exception as exc:
+            self.app._error(f"添加文本 packet 失败：{exc}")
+            return
+        self._load_reader()
+        if self.reader is None or not self.reader.packets:
+            return
+        packet_id = self.reader.packets[-1].packet_id
+        self._select_packet(packet_id)
+        if self._source_view is not None:
+            self._source_view.grab_focus()
+        self.app.status.set_text(f"已添加空文本 packet #{packet_id}")
 
     def _select_packet(self, packet_id: int) -> None:
         for row in self.listbox:

@@ -35,6 +35,8 @@ def main() -> int:
     tmp = tempfile.TemporaryDirectory(prefix="multae-view-test-")
     root = Path(tmp.name)
     path = root / "book.multae"
+    empty = root / "empty.multae"
+    empty.write_bytes(b"")
     write_multae(
         path,
         [
@@ -60,6 +62,26 @@ def main() -> int:
             window = app.window
             assert window is not None
             window.config.data.setdefault("editor", {})["vim_mode"] = True
+            window._open_multae(empty)
+            empty_tab = next(
+                (t for t in window.tabs if t.get("multae_path") == str(empty.resolve())),
+                None,
+            )
+            check(empty_tab is not None, "empty multae opened")
+            if empty_tab is not None:
+                empty_view = empty_tab["multae"]
+                check(len(empty_view.reader.packets) == 0, "empty packet count")
+                with MultaeReader(empty) as reader:
+                    check(len(reader.packets) == 0, "empty container valid")
+                empty_view._add_text_packet()
+                check(len(empty_view.reader.packets) == 1, "add text packet")
+                with MultaeReader(empty) as reader:
+                    check(
+                        reader.formats[reader.packets[0].format_id] == "text/markdown",
+                        "new text format",
+                    )
+                    check(reader.roles[reader.packets[0].role_id] == "body", "new text role")
+                window._close_tab_now(window.tabs.index(empty_tab))
             window._open_multae(path)
             tab = next(
                 (t for t in window.tabs if t.get("multae_path") == str(path.resolve())),
