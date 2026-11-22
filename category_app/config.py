@@ -92,6 +92,19 @@ class Config:
         self.data = _merge(_defaults(), raw)
         self._validate()
 
+    @staticmethod
+    def _persistable(value):
+        """去掉运行期的父子互指与下划线私有字段，避免 json 循环引用。"""
+        if isinstance(value, dict):
+            return {
+                key: Config._persistable(item)
+                for key, item in value.items()
+                if key != "parent_node" and not str(key).startswith("_")
+            }
+        if isinstance(value, (list, tuple)):
+            return [Config._persistable(item) for item in value]
+        return value
+
     def save(self) -> None:
         self._validate()
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -100,7 +113,7 @@ class Config:
         )
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(self.data, handle, ensure_ascii=False, indent=2)
+                json.dump(self._persistable(self.data), handle, ensure_ascii=False, indent=2)
                 handle.write("\n")
             os.chmod(tmp, 0o600)
             os.replace(tmp, self.path)

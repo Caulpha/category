@@ -3787,6 +3787,14 @@ class App(Gtk.Application):
         w._render_search_results(sample_basic, [], [], [])
         expanders = find_expanders(w.stack.get_visible_child())
         assert not expanders[0].get_expanded(), "收起状态应在重绘后保留"
+        live_trees = w.config.data.get("search_trees", [])
+        dirty = [{"id": "n1", "query": "x", "children": [{"id": "n2", "query": "y", "children": []}]}]
+        dirty[0]["children"][0]["parent_node"] = dirty[0]
+        w.config.data["search_trees"] = dirty
+        w.config.save()
+        assert "parent_node" not in w.config.path.read_text(), "保存配置不应写入循环引用"
+        w.config.data["search_trees"] = live_trees
+        w.config.save()
         with db.connect() as conn:
             assert set(service.rename_impact(conn, "file", 1)) == {"file_tag", "file_rel_out", "file_rel_in"}
             assert set(service.rename_impact(conn, "tag", 1)) == {
