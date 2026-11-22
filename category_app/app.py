@@ -3117,7 +3117,16 @@ class Window(Gtk.ApplicationWindow):
         scroller.set_child(listbox)
         field._listbox = listbox
         field._scroller = scroller
-        field.append(entry)
+        entry.set_hexpand(True)
+        entry_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        entry_row.append(entry)
+        expand_btn = Gtk.Button(icon_name="view-grid-symbolic")
+        expand_btn.add_css_class("flat")
+        expand_btn.set_tooltip_text("展开候选列表")
+        expand_btn.set_can_focus(False)
+        entry_row.append(expand_btn)
+        field._expand_btn = expand_btn
+        field.append(entry_row)
         field.append(scroller)
 
         state: dict[str, Any] = {"seq": 0, "items": {}}
@@ -3141,6 +3150,7 @@ class Window(Gtk.ApplicationWindow):
 
         def render() -> None:
             listbox.remove_all()
+            expand_btn.set_sensitive(bool(state["items"]))
             if not state["items"]:
                 scroller.set_visible(False)
                 return
@@ -3168,6 +3178,64 @@ class Window(Gtk.ApplicationWindow):
                 select(row._ident, row._name)
 
         listbox.connect("row-selected", on_selected)
+
+        def open_expanded() -> None:
+            win = Gtk.Window(transient_for=self, modal=True, title="选择文件" if kind == "file" else "选择标签")
+            win.set_default_size(max(760, self.get_width() - 80), max(480, self.get_height() - 100))
+            header = Gtk.HeaderBar()
+            close = Gtk.Button(label="关闭")
+            close.connect("clicked", lambda _b: win.close())
+            header.pack_end(close)
+            win.set_titlebar(header)
+            scroller_big = Gtk.ScrolledWindow()
+            scroller_big.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            flow = Gtk.FlowBox()
+            flow.set_selection_mode(Gtk.SelectionMode.NONE)
+            flow.set_max_children_per_line(2)
+            flow.set_min_children_per_line(1)
+            flow.set_column_spacing(8)
+            flow.set_row_spacing(8)
+            flow.set_valign(Gtk.Align.START)
+            flow.set_margin_top(8)
+            flow.set_margin_bottom(8)
+            flow.set_margin_start(8)
+            flow.set_margin_end(8)
+            for (_item_kind, ident), item in state["items"].items():
+                chip = Gtk.Button()
+                chip.add_css_class("chip")
+                chip.add_css_class("candidate-chip")
+                chip.set_hexpand(False)
+                chip.set_vexpand(False)
+                chip.set_halign(Gtk.Align.START)
+                chip.set_valign(Gtk.Align.START)
+                hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                name_label = Gtk.Label(label=item["name"], xalign=0)
+                name_label.set_hexpand(True)
+                name_label.set_ellipsize(Pango.EllipsizeMode.END)
+                name_label.set_max_width_chars(40)
+                hbox.append(name_label)
+                for badge in item["badges"]:
+                    badge_label = Gtk.Label(label=badge)
+                    badge_label.add_css_class("match-badge")
+                    hbox.append(badge_label)
+                chip.set_child(hbox)
+                if item.get("tip"):
+                    chip.set_tooltip_text(item["tip"])
+                chip.connect("clicked", lambda _b, i=ident, n=item["name"]: (select(i, n), win.close()))
+                flow.append(chip)
+            if not flow.get_first_child():
+                empty = Gtk.Label(label="没有候选，请先在输入框中输入内容", xalign=0)
+                empty.add_css_class("dim-label")
+                empty.set_margin_top(12)
+                empty.set_margin_start(12)
+                flow.append(empty)
+            scroller_big.set_child(flow)
+            win.set_child(scroller_big)
+            field._expanded_window = win
+            field._expanded_flow = flow
+            win.present()
+
+        expand_btn.connect("clicked", lambda _b: open_expanded())
 
         def apply_semantic(seq: int, hits: list[dict[str, Any]]) -> bool:
             if state["seq"] != seq:
@@ -3262,6 +3330,7 @@ class Window(Gtk.ApplicationWindow):
                         f"名称：{row['tag_name']}\n备注：{info}",
                     )
             render()
+            expand_btn.set_sensitive(bool(state["items"]))
             semantic_fill(text, seq)
 
         def changed(_entry) -> None:
@@ -4071,6 +4140,7 @@ class App(Gtk.Application):
         assert service.MANAGED_ROOT.resolve() not in w._visible_root_paths(), "受管根不应出现在实目录栏"
         field = w._candidate_entry("tag")
         assert field._scroller is not None and field._entry is not None
+        assert field._expand_btn is not None, "候选字段应有展开按钮"
         try:
             w._pick_tag(field)
             raise AssertionError("未选择时不应通过")
