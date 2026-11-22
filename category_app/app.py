@@ -65,7 +65,8 @@ class Window(Gtk.ApplicationWindow):
             "row.kb-tag-hit .repeat-folder-mask { background-color: #dbe9fb; }\n"
             "row.kb-tag-hit:selected .repeat-folder-mask { background-color: #cfe1fa; }\n"
             "row.kb-tag-hit label, row.kb-tag-hit image, row.kb-tag-hit:selected label, row.kb-tag-hit:selected image { color: #000000; }\n"
-            ".match-badge { font-size: 0.82em; padding: 0 5px; border-radius: 4px; background-color: alpha(currentColor, 0.10); }"
+            ".match-badge { font-size: 0.82em; padding: 0 5px; border-radius: 4px; background-color: alpha(currentColor, 0.10); }\n"
+            ".opener-rank { font-size: 0.82em; padding: 1px 6px; border-radius: 6px; border: 1px solid alpha(currentColor, 0.25); background-color: alpha(currentColor, 0.06); }"
         )
         display = Gdk.Display.get_default()
         if display is not None:
@@ -4253,7 +4254,7 @@ class Window(Gtk.ApplicationWindow):
         win = Gtk.Window(transient_for=self, modal=True, title="应用设置")
         bar = Gtk.HeaderBar()
         win.set_titlebar(bar)
-        win.set_default_size(520, -1)
+        win.set_default_size(700, -1)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.set_margin_top(14); box.set_margin_bottom(14)
         box.set_margin_start(14); box.set_margin_end(14)
@@ -4306,7 +4307,8 @@ class Window(Gtk.ApplicationWindow):
         cancel_edit = Gtk.Button(label="取消修改")
         cancel_edit.set_visible(False)
         form_hint = Gtk.Label(
-            label="命令留空表示交给系统默认程序；可执行文件必须存在。", xalign=0
+            label="左侧「键:序号」表示同一键内的优先级；命令留空表示交给系统默认程序，可执行文件必须存在。",
+            xalign=0,
         )
         form_hint.add_css_class("dim-label")
         editing_index: int | None = None
@@ -4351,9 +4353,14 @@ class Window(Gtk.ApplicationWindow):
                 child = nxt
             for index, item in enumerate(list(self.config.data["openers"])):
                 line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                rank = Gtk.Label(label=f"{index + 1}.")
-                rank.add_css_class("dim-label")
-                rank.set_size_request(22, -1)
+                same_key_before = sum(
+                    1
+                    for prior in self.config.data["openers"][:index]
+                    if prior["mime"] == item["mime"]
+                )
+                rank = Gtk.Label(label=f"{item['mime']}:{same_key_before + 1}")
+                rank.add_css_class("opener-rank")
+                rank.set_tooltip_text("同一键内的优先级；数字越小越优先")
                 line.append(rank)
                 text = f"{item['mime']} → {target_text(item)}"
                 label = Gtk.Label(label=text, xalign=0)
