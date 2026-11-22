@@ -630,11 +630,23 @@ class Window(Gtk.ApplicationWindow):
                 return found
         return None
 
+    def _persistable_nodes(self, nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for node in nodes:
+            item = {k: v for k, v in node.items() if not k.startswith("_") and k != "parent_node"}
+            item["children"] = self._persistable_nodes(node.get("children", []))
+            out.append(item)
+        return out
+
     def _save_search_tree(self) -> None:
+        live = self.config.data.get("search_trees", [])
         try:
+            self.config.data["search_trees"] = self._persistable_nodes(live)
             self.config.save()
         except Exception as exc:
             self._error(f"搜索树保存失败：{exc}")
+        finally:
+            self.config.data["search_trees"] = live
 
     def _render_search_tree(self) -> None:
         child = self.tree_box.get_first_child()
@@ -2695,6 +2707,9 @@ class App(Gtk.Application):
         child["_results"] = {"basic": [], "related": []}
         w._invalidate_search_cache()
         assert "_results" not in child
+        w._assemble_parent_links()
+        w._save_search_tree()
+        assert "parent_node" not in Path(w.config.path).read_text(), "搜索树不应写入 UI 父引用"
         w._load_node(child)
         w.search_entry.set_text("y")
         w._do_search()
