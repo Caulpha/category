@@ -147,6 +147,8 @@ class Config:
             entry = {"mime": mime, "command": command}
             if isinstance(item.get("label"), str):
                 entry["label"] = item["label"]
+            if isinstance(item.get("app_id"), str) and item["app_id"].strip():
+                entry["app_id"] = item["app_id"].strip()
             clean.append(entry)
         self.data["openers"] = clean
 
@@ -198,29 +200,43 @@ class Config:
         return self.data["semantic"]
 
     # -- opener -------------------------------------------------------
-    def opener_for(self, mime: str | None) -> dict[str, str] | None:
-        """按「精确 → type/* → *」返回 opener；None 表示交给系统。"""
-        if not mime:
-            return None
-        wanted = mime.strip().lower()
+    def opener_for(
+        self, mime: str | None, suffix: str | None = None
+    ) -> dict[str, str] | None:
+        """按「精确 → 扩展名 → type/* → *」返回 opener；None 表示交给系统。"""
+        wanted = (mime or "").strip().lower()
+        ext = (suffix or "").strip().lower().lstrip(".")
         type_wide = wanted.split("/", 1)[0] + "/*" if "/" in wanted else None
-        fallback = None
+        ext_match = None
+        wide_match = None
+        star_match = None
         for item in self.data["openers"]:
-            if item["mime"] == wanted:
+            key = item["mime"]
+            if wanted and key == wanted:
                 return item
-            if type_wide and item["mime"] == type_wide:
-                fallback = item
-            elif item["mime"] == "*":
-                fallback = fallback or item
-        return fallback
+            if ext and "/" not in key and key == ext:
+                ext_match = ext_match or item
+            elif type_wide and key == type_wide:
+                wide_match = wide_match or item
+            elif key == "*":
+                star_match = star_match or item
+        return ext_match or wide_match or star_match
 
-    def set_opener(self, mime: str, command: str | None, label: str | None = None) -> None:
+    def set_opener(
+        self,
+        mime: str,
+        command: str | None,
+        label: str | None = None,
+        app_id: str | None = None,
+    ) -> None:
         mime = mime.strip().lower()
         if not mime:
             raise ValueError("mime 不能为空")
         entry: dict[str, str] = {"mime": mime, "command": command}
         if label:
             entry["label"] = label
+        if app_id:
+            entry["app_id"] = app_id
         self.data["openers"] = [x for x in self.data["openers"] if x["mime"] != mime]
         self.data["openers"].append(entry)
 

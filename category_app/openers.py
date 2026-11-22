@@ -8,7 +8,12 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import Config
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gio, GLib  # noqa: E402
+
+from .config import Config  # noqa: E402
 
 
 class OpenError(Exception):
@@ -72,6 +77,17 @@ def _spawn(argv: list[str], command: str) -> None:
         raise OpenError(message, command)
 
 
+def _launch_app(app_id: str, path: Path, label: str | None) -> Result:
+    info = Gio.DesktopAppInfo.new(app_id)
+    if info is None:
+        raise OpenError(f"找不到应用：{app_id}", app_id)
+    try:
+        info.launch([Gio.File.new_for_path(str(path))], None)
+    except GLib.Error as exc:
+        raise OpenError(f"启动失败：{exc.message}", app_id) from exc
+    return Result(True, label or info.get_display_name() or app_id, app_id)
+
+
 def system_open(path: Path) -> Result:
     _spawn(["xdg-open", str(path)], "xdg-open")
     return Result(True, "系统默认程序", "xdg-open")
@@ -82,7 +98,9 @@ def open_path(path: Path, mime: str | None, config: Config) -> Result:
     path = Path(path).expanduser()
     if not path.exists():
         raise OpenError(f"文件不存在：{path}")
-    entry = config.opener_for(mime)
+    entry = config.opener_for(mime, path.suffix)
+    if entry and entry.get("app_id"):
+        return _launch_app(entry["app_id"], path, entry.get("label"))
     if entry and entry.get("command"):
         command = entry["command"]
         argv = _substitute(command, path)

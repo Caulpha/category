@@ -3423,12 +3423,77 @@ class Window(Gtk.ApplicationWindow):
         self._open_external(Path(entry["path"]), entry.get("mime"))
 
     def _open_external(self, path: Path, mime: str | None) -> None:
+        entry = self.config.opener_for(mime, path.suffix)
+        if entry is None:
+            self._choose_app_dialog(path, mime)
+            return
         try:
             result = openers.open_path(path, mime, self.config)
         except openers.OpenError as exc:
             self._open_failed_dialog(path, exc)
             return
         self.status.set_text(f"已用 {result.label} 打开")
+
+    def _choose_app_dialog(self, path: Path, mime: str | None) -> None:
+        content_type = (mime or "").strip()
+        if not content_type:
+            try:
+                content_type = Gio.content_type_guess(str(path), None)[0]
+            except Exception:
+                content_type = ""
+        content_type = content_type or "application/octet-stream"
+        win = Gtk.Window(transient_for=self, modal=True, title=f"打开方式：{path.name}")
+        win.set_titlebar(Gtk.HeaderBar())
+        win.set_default_size(520, 480)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12); box.set_margin_bottom(12)
+        box.set_margin_start(12); box.set_margin_end(12)
+        chooser = Gtk.AppChooserWidget.new(content_type)
+        chooser.set_show_other(True)
+        chooser.set_show_fallback(True)
+        chooser.set_vexpand(True)
+        chooser.set_hexpand(True)
+        box.append(chooser)
+        remember = Gtk.CheckButton(label=f"始终用所选应用打开 {content_type}")
+        box.append(remember)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        buttons.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label="取消")
+        cancel.connect("clicked", lambda _b: win.close())
+        open_btn = Gtk.Button(label="打开")
+        open_btn.add_css_class("suggested-action")
+
+        def choose(_b=None) -> None:
+            info = chooser.get_app_info()
+            if info is None:
+                self._error("请先选择一个应用")
+                return
+            label = info.get_display_name() or info.get_name() or content_type
+            try:
+                info.launch(
+                    [Gio.File.new_for_path(str(path))],
+                    Gio.AppLaunchContext(),
+                )
+            except Exception as exc:
+                self._error(f"打开失败：{exc}")
+                return
+            self.status.set_text(f"已用 {label} 打开")
+            win.close()
+            app_id = info.get_id()
+            if remember.get_active() and app_id:
+                self.config.set_opener(
+                    content_type, None, label=label, app_id=app_id
+                )
+                try:
+                    self.config.save()
+                except Exception as exc:
+                    self._error(f"配置保存失败：{exc}")
+
+        open_btn.connect("clicked", choose)
+        buttons.append(cancel); buttons.append(open_btn)
+        box.append(buttons)
+        win.set_child(box)
+        win.present()
 
     def _open_failed_dialog(self, path: Path, exc: openers.OpenError) -> None:
         win = Gtk.Window(transient_for=self, modal=True, title="打开失败")
@@ -3453,14 +3518,19 @@ class Window(Gtk.ApplicationWindow):
         buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         buttons.set_halign(Gtk.Align.END)
         cancel = Gtk.Button(label="取消")
+        choose = Gtk.Button(label="选择其他应用…")
+        choose.add_css_class("suggested-action")
         fallback = Gtk.Button(label="用系统默认打开")
-        fallback.add_css_class("suggested-action")
         cancel.connect("clicked", lambda _b: win.close())
         def use_system(_b):
             win.close()
             self._system_open(path)
+        def choose_app(_b):
+            win.close()
+            self._choose_app_dialog(path, None)
         fallback.connect("clicked", use_system)
-        buttons.append(cancel); buttons.append(fallback)
+        choose.connect("clicked", choose_app)
+        buttons.append(cancel); buttons.append(fallback); buttons.append(choose)
         box.append(buttons)
         win.set_child(box)
         win.present()
@@ -4235,7 +4305,8 @@ class Window(Gtk.ApplicationWindow):
                 child = nxt
             for item in list(self.config.data["openers"]):
                 line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                text = f"{item['mime']} → {item.get('command') or '系统默认'}"
+                target = item.get("label") or item.get("command") or item.get("app_id") or "系统默认"
+                text = f"{item['mime']} → {target}"
                 line.append(Gtk.Label(label=text, xalign=0))
                 rm = Gtk.Button(label="移除")
                 rm.add_css_class("flat")
@@ -4246,8 +4317,8 @@ class Window(Gtk.ApplicationWindow):
         rebuild()
 
         addrow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        mime_entry = Gtk.Entry(placeholder_text="mime，如 text/markdown")
-        cmd_entry = Gtk.Entry(placeholder_text="命令，如 evince %f")
+        mime_entry = Gtk.Entry(placeholder_text="MIME 或扩展名，如 text/markdown / md")
+        cmd_entry = Gtk.Entry(placeholder_text="命令，如 evince %f（可留空）")
         mime_entry.set_hexpand(True)
         cmd_entry.set_hexpand(True)
         add = Gtk.Button(label="添加")
@@ -4581,6 +4652,10 @@ class App(Gtk.Application):
         dlg = w._add_dialog("relation", 1)
         assert dlg is not None
         dlg.close()
+        assert w.config.opener_for("text/markdown", ".md") is None
+        w.config.set_opener("md", "code")
+        assert (w.config.opener_for("text/markdown", ".md") or {}).get("command") == "code"
+        w.config.remove_opener("md")
         assert w.tb_left.get_visible(), "标题栏左段应显示"
         w._show_left(False)
         assert not w.tb_left.get_visible(), "标题栏左段应随左栏收起"
