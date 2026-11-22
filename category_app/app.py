@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import shutil
 import sys
@@ -16,7 +17,7 @@ from typing import Any, Callable
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, GLib, Gio, Gdk, Pango  # noqa: E402
+from gi.repository import Gtk, GLib, Gio, Gdk, GObject, Pango  # noqa: E402
 
 from . import config as cfg  # noqa: E402
 from . import actions, db, openers, semantic, service  # noqa: E402
@@ -66,7 +67,10 @@ class Window(Gtk.ApplicationWindow):
             "row.kb-tag-hit:selected .repeat-folder-mask { background-color: #cfe1fa; }\n"
             "row.kb-tag-hit label, row.kb-tag-hit image, row.kb-tag-hit:selected label, row.kb-tag-hit:selected image { color: #000000; }\n"
             ".match-badge { font-size: 0.82em; padding: 0 5px; border-radius: 4px; background-color: alpha(currentColor, 0.10); }\n"
-            ".opener-rank { font-size: 0.82em; padding: 1px 6px; border-radius: 6px; border: 1px solid alpha(currentColor, 0.25); background-color: alpha(currentColor, 0.06); }"
+            ".opener-rank { font-size: 0.82em; padding: 1px 6px; border-radius: 6px; border: 1px solid alpha(currentColor, 0.25); background-color: alpha(currentColor, 0.06); }\n"
+            ".opener-row { padding: 2px 4px; border-radius: 5px; }\n"
+            ".opener-row:hover { background-color: alpha(currentColor, 0.06); }\n"
+            ".opener-add { min-height: 22px; padding: 0; }"
         )
         display = Gdk.Display.get_default()
         if display is not None:
@@ -4251,25 +4255,35 @@ class Window(Gtk.ApplicationWindow):
 
     # -- 设置 ---------------------------------------------------------
     def _settings(self) -> None:
-        win = Gtk.Window(transient_for=self, modal=True, title="应用设置")
-        bar = Gtk.HeaderBar()
-        win.set_titlebar(bar)
-        win.set_default_size(700, -1)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for index, tab in enumerate(self.tabs):
+            if tab["key"] == "settings":
+                self._switch_tab(index)
+                return
+        page = self._settings_page()
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_child(page)
+        self._new_tab("设置", "settings", scroller)
+
+    def _settings_page(self) -> Gtk.Widget:
+        draft = copy.deepcopy(self.config)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         box.set_margin_top(14); box.set_margin_bottom(14)
         box.set_margin_start(14); box.set_margin_end(14)
+        box.set_hexpand(True)
+        box.set_valign(Gtk.Align.START)
 
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         row.append(Gtk.Label(label="语义搜索 top k", xalign=0))
         spin = Gtk.SpinButton.new_with_range(5, 30, 1)
-        spin.set_value(self.config.top_k)
+        spin.set_value(draft.top_k)
         row.append(spin)
         box.append(row)
 
         srow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         srow.append(Gtk.Label(label="启用语义搜索", xalign=0))
         switch = Gtk.Switch()
-        switch.set_active(bool(self.config.semantic.get("enabled")))
+        switch.set_active(bool(draft.semantic.get("enabled")))
         switch.set_halign(Gtk.Align.START)
         srow.append(switch)
         box.append(srow)
@@ -4279,7 +4293,7 @@ class Window(Gtk.ApplicationWindow):
         box.append(status_label)
 
         def refresh_semantic_status(*_args):
-            preview = dict(self.config.semantic)
+            preview = dict(draft.semantic)
             preview["enabled"] = switch.get_active()
             st = semantic.status(preview)
             status_label.set_text(
@@ -4290,28 +4304,29 @@ class Window(Gtk.ApplicationWindow):
         refresh_semantic_status()
 
         box.append(Gtk.Separator())
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        actions.set_halign(Gtk.Align.END)
+        box.append(actions)
+
         head = Gtk.Label(
-            label="opener（同一键可有多条，列表顺序即优先顺序）", xalign=0
+            label="opener（按 MIME 分组；展开后拖动 opener 调整优先级）", xalign=0
         )
         head.add_css_class("heading")
         box.append(head)
 
-        listing = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        add_mime = Gtk.Button(label="＋ 添加 MIME")
+        add_mime.add_css_class("flat")
+        add_mime.set_halign(Gtk.Align.START)
+        add_mime.set_tooltip_text("先添加一个 MIME/扩展名，才能在其下添加 opener")
+        add_mime.connect("clicked", lambda _b: open_editor(None))
+        box.append(add_mime)
+
+        listing = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         box.append(listing)
 
-        mime_entry = Gtk.Entry(placeholder_text="MIME 或扩展名，如 text/markdown / md")
-        cmd_entry = Gtk.Entry(placeholder_text="命令，如 evince %f（可留空）")
-        mime_entry.set_hexpand(True)
-        cmd_entry.set_hexpand(True)
-        add = Gtk.Button(label="添加")
-        cancel_edit = Gtk.Button(label="取消修改")
-        cancel_edit.set_visible(False)
-        form_hint = Gtk.Label(
-            label="左侧「键:序号」表示同一键内的优先级；命令留空表示交给系统默认程序，可执行文件必须存在。",
-            xalign=0,
-        )
-        form_hint.add_css_class("dim-label")
-        editing_index: int | None = None
+        expanded: dict[str, bool] = {
+            key: True for key in draft.opener_keys()
+        }
 
         def target_text(item: dict[str, Any]) -> str:
             return (
@@ -4321,29 +4336,48 @@ class Window(Gtk.ApplicationWindow):
                 or "系统默认"
             )
 
-        def clear_edit() -> None:
-            nonlocal editing_index
-            editing_index = None
-            mime_entry.set_text("")
-            cmd_entry.set_text("")
-            cmd_entry.set_placeholder_text("命令，如 evince %f（可留空）")
-            add.set_label("添加")
-            cancel_edit.set_visible(False)
+        def attach_drag(row: Gtk.Box, index: int, key: str) -> None:
+            source = Gtk.DragSource.new()
+            source.set_actions(Gdk.DragAction.MOVE)
 
-        def begin_edit(index: int) -> None:
-            nonlocal editing_index
-            item = self.config.data["openers"][index]
-            editing_index = index
-            mime_entry.set_text(item["mime"])
-            cmd_entry.set_text(item.get("command") or "")
-            cmd_entry.set_placeholder_text(
-                f"应用：{item.get('label') or item.get('app_id')}（留空保留）"
-                if item.get("app_id")
-                else "命令，如 evince %f（可留空）"
-            )
-            add.set_label("保存修改")
-            cancel_edit.set_visible(True)
-            mime_entry.grab_focus()
+            def prepare(_source, _x, _y):
+                value = GObject.Value()
+                value.init(GObject.TYPE_INT)
+                value.set_int(index)
+                return Gdk.ContentProvider.new_for_value(value)
+
+            def begin(src, _drag):
+                src.set_icon(Gtk.WidgetPaintable.new(row), 8, 8)
+
+            source.connect("prepare", prepare)
+            source.connect("drag-begin", begin)
+            row.add_controller(source)
+
+            target = Gtk.DropTarget.new(GObject.TYPE_INT, Gdk.DragAction.MOVE)
+
+            def drop(_target, value, _x, y):
+                try:
+                    drag_index = int(value)
+                except (TypeError, ValueError):
+                    return False
+                items = draft.data["openers"]
+                if not (0 <= drag_index < len(items)) or not (0 <= index < len(items)):
+                    return False
+                if items[drag_index]["mime"] != key:
+                    return False
+                if drag_index == index:
+                    return False
+                after = y > max(1, row.get_height()) / 2
+                if not self._reorder_opener_drop(
+                    draft, key, drag_index, index, after
+                ):
+                    return False
+                expanded[key] = True
+                rebuild()
+                return True
+
+            target.connect("drop", drop)
+            row.add_controller(target)
 
         def rebuild() -> None:
             child = listing.get_first_child()
@@ -4351,131 +4385,221 @@ class Window(Gtk.ApplicationWindow):
                 nxt = child.get_next_sibling()
                 listing.remove(child)
                 child = nxt
-            for index, item in enumerate(list(self.config.data["openers"])):
-                line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                same_key_before = sum(
-                    1
-                    for prior in self.config.data["openers"][:index]
-                    if prior["mime"] == item["mime"]
+            for key in draft.opener_keys():
+                rows = draft.openers_in_group(key)
+                group = Gtk.Expander(label=f"{key}（{len(rows)}）")
+                group.set_expanded(expanded.get(key, True))
+                group.connect(
+                    "notify::expanded",
+                    lambda ex, _param, k=key: expanded.__setitem__(k, ex.get_expanded()),
                 )
-                rank = Gtk.Label(label=f"{item['mime']}:{same_key_before + 1}")
-                rank.add_css_class("opener-rank")
-                rank.set_tooltip_text("同一键内的优先级；数字越小越优先")
-                line.append(rank)
-                text = f"{item['mime']} → {target_text(item)}"
-                label = Gtk.Label(label=text, xalign=0)
-                label.set_hexpand(True)
-                label.set_ellipsize(Pango.EllipsizeMode.END)
-                line.append(label)
-                up = Gtk.Button(label="↑")
-                up.add_css_class("flat")
-                up.set_tooltip_text("提高优先级")
-                up.set_sensitive(index > 0)
-                up.connect("clicked", lambda _b, i=index: (clear_edit(), self.config.move_opener(i, -1), rebuild()))
-                down = Gtk.Button(label="↓")
-                down.add_css_class("flat")
-                down.set_tooltip_text("降低优先级")
-                down.set_sensitive(index < len(self.config.data["openers"]) - 1)
-                down.connect("clicked", lambda _b, i=index: (clear_edit(), self.config.move_opener(i, 1), rebuild()))
-                edit = Gtk.Button(label="编辑")
-                edit.add_css_class("flat")
-                edit.connect("clicked", lambda _b, i=index: begin_edit(i))
-                rm = Gtk.Button(label="移除")
-                rm.add_css_class("flat")
+                body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+                body.set_margin_start(10)
+                body.set_margin_top(2)
+                for rank, (index, item) in enumerate(rows, 1):
+                    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                    row.add_css_class("opener-row")
+                    rank_label = Gtk.Label(label=f"#{rank}")
+                    rank_label.add_css_class("dim-label")
+                    rank_label.set_size_request(24, -1)
+                    row.append(rank_label)
+                    handle = Gtk.Label(label="⠿")
+                    handle.add_css_class("dim-label")
+                    handle.set_tooltip_text("拖动调整该 MIME 内的优先级")
+                    row.append(handle)
+                    label = Gtk.Label(label=target_text(item), xalign=0)
+                    label.set_hexpand(True)
+                    label.set_ellipsize(Pango.EllipsizeMode.END)
+                    row.append(label)
+                    edit = Gtk.Button(label="编辑")
+                    edit.add_css_class("flat")
+                    edit.connect(
+                        "clicked", lambda _b, i=index, k=key: open_editor(k, i)
+                    )
+                    remove = Gtk.Button(label="×")
+                    remove.add_css_class("flat")
+                    remove.set_tooltip_text("移除")
+                    remove.connect(
+                        "clicked",
+                        lambda _b, i=index: (
+                            draft.remove_opener_at(i) and rebuild()
+                        ),
+                    )
+                    row.append(edit)
+                    row.append(remove)
+                    attach_drag(row, index, key)
+                    body.append(row)
+                plus = Gtk.Button(label="+")
+                plus.add_css_class("flat")
+                plus.add_css_class("opener-add")
+                plus.set_hexpand(True)
+                plus.set_size_request(-1, 24)
+                plus.set_tooltip_text(f"为 {key} 添加 opener")
+                plus.connect("clicked", lambda _b, k=key: open_editor(k))
+                body.append(plus)
+                group.set_child(body)
+                listing.append(group)
 
-                def remove(_b, i=index):
-                    nonlocal editing_index
-                    if self.config.remove_opener_at(i):
-                        if editing_index == i:
-                            clear_edit()
-                        elif editing_index is not None and editing_index > i:
-                            editing_index -= 1
-                        rebuild()
+        form_hint = Gtk.Label(
+            label="先添加 MIME，再点分组末的 + 添加 opener；拖动行调整同一 MIME 内的优先级，× 移除。命令留空表示交给系统默认程序，可执行文件必须存在。",
+            xalign=0,
+        )
+        form_hint.add_css_class("dim-label")
+        form_hint.set_wrap(True)
 
-                rm.connect("clicked", remove)
-                line.append(up); line.append(down); line.append(edit); line.append(rm)
-                listing.append(line)
-
-        def form_values() -> tuple[str, str | None] | None:
-            try:
-                key = cfg.normalize_opener_key(mime_entry.get_text())
-            except ValueError as exc:
-                self._error(f"opener 无效：{exc}")
-                return None
-            try:
-                command = cfg.validate_opener_command(cmd_entry.get_text())
-            except ValueError as exc:
-                self._error(f"opener 无效：{exc}")
-                return None
-            return key, command
-
-        def commit_opener(_b=None) -> None:
-            nonlocal editing_index
-            values = form_values()
-            if values is None:
-                return
-            key, command = values
-            if editing_index is None:
-                self.config.add_opener(key, command)
+        def open_editor(key: str | None, index: int | None = None) -> None:
+            adding_key = key is None
+            title = (
+                "添加 MIME"
+                if adding_key
+                else ("编辑 opener" if index is not None else f"为 {key} 添加 opener")
+            )
+            win = Gtk.Window(transient_for=self, modal=True, title=title)
+            win.set_default_size(460, -1)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            box.set_margin_top(12); box.set_margin_bottom(12)
+            box.set_margin_start(12); box.set_margin_end(12)
+            key_entry = None
+            cmd_entry = None
+            old: dict[str, Any] | None = None
+            if adding_key:
+                box.append(Gtk.Label(label="MIME 或扩展名", xalign=0))
+                key_entry = Gtk.Entry(placeholder_text="如 text/markdown / md")
+                box.append(key_entry)
             else:
-                old = self.config.data["openers"][editing_index]
-                keep_app = old.get("app_id") if command is None else None
-                self.config.update_opener(
-                    editing_index,
-                    key,
-                    command,
-                    label=old.get("label") if keep_app else None,
-                    app_id=keep_app,
+                box.append(Gtk.Label(label=f"MIME/扩展名：{key}", xalign=0))
+                cmd_entry = Gtk.Entry()
+                if index is not None:
+                    old = draft.data["openers"][index]
+                    cmd_entry.set_text(old.get("command") or "")
+                    if old.get("app_id"):
+                        cmd_entry.set_placeholder_text(
+                            f"应用：{old.get('label') or old.get('app_id')}（留空保留）"
+                        )
+                cmd_entry.set_placeholder_text(
+                    cmd_entry.get_placeholder_text()
+                    or "命令，如 evince %f（可留空）"
                 )
-            clear_edit()
-            rebuild()
+                box.append(cmd_entry)
+            status = Gtk.Label(xalign=0)
+            status.add_css_class("error")
+            status.set_wrap(True)
+            box.append(status)
+            buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            buttons.set_halign(Gtk.Align.END)
+            cancel = Gtk.Button(label="取消")
+            cancel.connect("clicked", lambda _b: win.close())
+            save = Gtk.Button(label="确定")
+            save.add_css_class("suggested-action")
 
-        add.connect("clicked", commit_opener)
-        cancel_edit.connect("clicked", lambda _b: clear_edit())
+            def submit(_b=None) -> None:
+                try:
+                    if adding_key:
+                        assert key_entry is not None
+                        new_key = cfg.normalize_opener_key(key_entry.get_text())
+                        if new_key in draft.opener_keys():
+                            raise ValueError("该 MIME/扩展名已存在")
+                        draft.add_opener_group(new_key)
+                        expanded[new_key] = True
+                    else:
+                        assert cmd_entry is not None
+                        command = cfg.validate_opener_command(cmd_entry.get_text())
+                        if index is None:
+                            draft.add_opener(key, command)
+                        else:
+                            assert old is not None
+                            keep_app = old.get("app_id") if command is None else None
+                            draft.update_opener(
+                                index,
+                                key,
+                                command,
+                                label=old.get("label") if keep_app else None,
+                                app_id=keep_app,
+                            )
+                except ValueError as exc:
+                    status.set_text(str(exc))
+                    return
+                win.close()
+                rebuild()
+
+            save.connect("clicked", submit)
+            for entry in (key_entry, cmd_entry):
+                if entry is not None:
+                    entry.connect("activate", submit)
+            buttons.append(cancel)
+            buttons.append(save)
+            box.append(buttons)
+            win.set_child(box)
+            win.present()
+            if key_entry is not None:
+                key_entry.grab_focus()
+            elif cmd_entry is not None:
+                cmd_entry.grab_focus()
+
+        box.append(form_hint)
         rebuild()
 
-        addrow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        addrow.append(mime_entry)
-        addrow.append(cmd_entry)
-        addrow.append(add)
-        addrow.append(cancel_edit)
-        box.append(form_hint)
-        box.append(addrow)
-
-        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        buttons.set_halign(Gtk.Align.END)
         cancel = Gtk.Button(label="取消")
-        cancel.connect("clicked", lambda _b: win.close())
+        cancel.connect("clicked", lambda _b: self._close_settings_tab())
         save = Gtk.Button(label="保存")
         save.add_css_class("suggested-action")
         def do_save(_b=None):
             try:
-                for item in self.config.data["openers"]:
+                draft._validate()
+                for item in draft.data["openers"]:
                     cfg.normalize_opener_key(item["mime"])
                     cfg.validate_opener_command(item.get("command"))
             except ValueError as exc:
                 self._error(f"opener 无效：{exc}")
                 return
-            self.config.top_k = int(spin.get_value())
-            self.config.semantic["enabled"] = switch.get_active()
+            draft.top_k = int(spin.get_value())
+            draft.semantic["enabled"] = switch.get_active()
             try:
-                self.config.save()
+                draft.save()
             except Exception as exc:
                 self._error(f"保存失败：{exc}")
                 return
+            self.config.data = draft.data
+            self.config._validate()
             self._refresh_semantic_state()
-            win.close()
+            self._close_settings_tab()
             if switch.get_active():
                 self._semantic_backfill()
             self.status.set_text("设置已保存")
         save.connect("clicked", do_save)
-        buttons.append(cancel)
-        buttons.append(save)
-        box.append(buttons)
+        actions.append(cancel)
+        actions.append(save)
+        return box
 
-        win.set_child(box)
-        win.present()
+    def _close_settings_tab(self) -> None:
+        for index, tab in enumerate(self.tabs):
+            if tab["key"] == "settings":
+                self._close_tab(index)
+                return
 
+    def _reorder_opener_drop(
+        self,
+        config_obj: cfg.Config,
+        key: str,
+        drag_index: int,
+        target_index: int,
+        after: bool,
+    ) -> bool:
+        items = config_obj.data["openers"]
+        if not (0 <= drag_index < len(items)) or not (0 <= target_index < len(items)):
+            return False
+        if items[drag_index]["mime"] != key or items[target_index]["mime"] != key:
+            return False
+        if drag_index == target_index:
+            return False
+        ordered = [
+            index
+            for index, item in enumerate(items)
+            if item["mime"] == key and index != drag_index
+        ]
+        insert = ordered.index(target_index) + (1 if after else 0)
+        ordered.insert(insert, drag_index)
+        return config_obj.reorder_opener_group(key, ordered)
 
     def _move_dir(self, entry: dict[str, Any]) -> None:
         self._form(
@@ -4774,7 +4898,13 @@ class App(Gtk.Application):
         assert [x["command"] for x in w.config.openers_for("text/markdown", ".md")] == ["true", "false"]
         w.config.move_opener(0, 1)
         assert [x["command"] for x in w.config.openers_for("text/markdown", ".md")] == ["false", "true"]
+        indices = [i for i, x in enumerate(w.config.data["openers"]) if x["mime"] == "md"]
+        assert w._reorder_opener_drop(w.config, "md", indices[1], indices[0], False)
+        assert [x["command"] for x in w.config.openers_for("text/markdown", ".md")] == ["true", "false"]
+        w.config.add_opener_group("empty-test")
+        assert "empty-test" in w.config.opener_keys()
         w.config.remove_opener("md")
+        assert "md" in w.config.opener_keys()
         try:
             cfg.normalize_opener_key("bad key")
             raise AssertionError("非法 opener 键应被拒绝")
@@ -4986,12 +5116,13 @@ class App(Gtk.Application):
         assert len(w.tabs) <= 15, "标签页超过上限"
         assert not w.semantic_star.get_sensitive()
         assert "不可用" in (w.semantic_star.get_tooltip_text() or "")
+        if len(w.tabs) >= 15:
+            w._close_tab(len(w.tabs) - 1)
         w._settings()
-        tops = list(Gtk.Window.get_toplevels())
-        assert any(win is not w and win.get_visible() for win in tops), "设置窗口没有出现"
-        for win in tops:
-            if win is not w:
-                win.close()
+        assert any(tab["key"] == "settings" for tab in w.tabs), "设置标签页没有打开"
+        assert w.tabs[w.current_tab]["key"] == "settings", "设置标签页没有切换"
+        w._settings()
+        assert sum(tab["key"] == "settings" for tab in w.tabs) == 1, "设置标签页重复"
         print("selftest ok")
         self.quit()
         return False

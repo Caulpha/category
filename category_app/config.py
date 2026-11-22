@@ -48,6 +48,7 @@ def _defaults() -> dict[str, Any]:
             "indexed": False,
         },
         "openers": [],
+        "opener_groups": [],
         "real_roots": [],
         "virtual_roots": [],
         "search_trees": [],
@@ -202,7 +203,25 @@ class Config:
             if isinstance(item.get("app_id"), str) and item["app_id"].strip():
                 entry["app_id"] = item["app_id"].strip()
             clean.append(entry)
-        self.data["openers"] = clean
+        groups_raw = self.data.setdefault("opener_groups", [])
+        clean_groups: list[str] = []
+        for raw in groups_raw if isinstance(groups_raw, list) else []:
+            if not isinstance(raw, str):
+                continue
+            try:
+                key = normalize_opener_key(raw)
+            except ValueError:
+                continue
+            if key not in clean_groups:
+                clean_groups.append(key)
+        for item in clean:
+            if item["mime"] not in clean_groups:
+                clean_groups.append(item["mime"])
+        grouped: dict[str, list[dict[str, str]]] = {key: [] for key in clean_groups}
+        for item in clean:
+            grouped[item["mime"]].append(item)
+        self.data["opener_groups"] = clean_groups
+        self.data["openers"] = [entry for key in clean_groups for entry in grouped[key]]
 
         real = self.data.setdefault("real_roots", [])
         clean_real: list[str] = []
@@ -252,6 +271,63 @@ class Config:
         return self.data["semantic"]
 
     # -- opener -------------------------------------------------------
+    def opener_keys(self) -> list[str]:
+        """返回按界面顺序排列的 MIME 组；允许没有 opener 的空组。"""
+        keys: list[str] = []
+        for raw in self.data.get("opener_groups", []):
+            if not isinstance(raw, str):
+                continue
+            try:
+                key = normalize_opener_key(raw)
+            except ValueError:
+                continue
+            if key not in keys:
+                keys.append(key)
+        for item in self.data["openers"]:
+            if item["mime"] not in keys:
+                keys.append(item["mime"])
+        return keys
+
+    def _flatten_openers(self) -> None:
+        keys = self.opener_keys()
+        grouped: dict[str, list[dict[str, str]]] = {key: [] for key in keys}
+        for item in self.data["openers"]:
+            grouped.setdefault(item["mime"], []).append(item)
+        self.data["opener_groups"] = keys
+        self.data["openers"] = [entry for key in keys for entry in grouped.get(key, [])]
+
+    def add_opener_group(self, mime: str) -> str:
+        key = normalize_opener_key(mime)
+        groups = self.data.setdefault("opener_groups", [])
+        if key not in groups:
+            groups.append(key)
+        self._flatten_openers()
+        return key
+
+    def openers_in_group(self, mime: str) -> list[tuple[int, dict[str, str]]]:
+        key = normalize_opener_key(mime)
+        return [
+            (index, item)
+            for index, item in enumerate(self.data["openers"])
+            if item["mime"] == key
+        ]
+
+    def reorder_opener_group(self, mime: str, ordered_indices: list[int]) -> bool:
+        key = normalize_opener_key(mime)
+        items = self.data["openers"]
+        positions = [
+            index for index, item in enumerate(items) if item["mime"] == key
+        ]
+        if len(positions) != len(ordered_indices):
+            return False
+        if sorted(ordered_indices) != sorted(positions):
+            return False
+        chosen = [items[index] for index in ordered_indices]
+        for position, entry in zip(positions, chosen):
+            items[position] = entry
+        self._flatten_openers()
+        return True
+
     def openers_for(
         self, mime: str | None, suffix: str | None = None
     ) -> list[dict[str, str]]:
@@ -287,6 +363,7 @@ class Config:
         front: bool = False,
     ) -> int:
         key = normalize_opener_key(mime)
+        self.add_opener_group(key)
         entry: dict[str, str] = {"mime": key, "command": command}
         if label:
             entry["label"] = label
@@ -298,10 +375,20 @@ class Config:
                 if not (x["mime"] == key and x.get("app_id") == app_id)
             ]
         if front:
-            self.data["openers"].insert(0, entry)
-            return 0
-        self.data["openers"].append(entry)
-        return len(self.data["openers"]) - 1
+            index = next(
+                (
+                    i
+                    for i, item in enumerate(self.data["openers"])
+                    if item["mime"] == key
+                ),
+                len(self.data["openers"]),
+            )
+            self.data["openers"].insert(index, entry)
+        else:
+            self.data["openers"].append(entry)
+        self._flatten_openers()
+        index = self.data["openers"].index(entry)
+        return index
 
     def update_opener(
         self,
@@ -320,11 +407,13 @@ class Config:
         if app_id:
             entry["app_id"] = app_id
         self.data["openers"][index] = entry
+        self._flatten_openers()
 
     def remove_opener_at(self, index: int) -> bool:
         if not 0 <= index < len(self.data["openers"]):
             return False
         del self.data["openers"][index]
+        self._flatten_openers()
         return True
 
     def move_opener(self, index: int, delta: int) -> bool:
@@ -335,6 +424,7 @@ class Config:
             return False
         items = self.data["openers"]
         items[index], items[target] = items[target], items[index]
+        self._flatten_openers()
         return True
 
     def set_opener(
