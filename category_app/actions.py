@@ -154,6 +154,18 @@ def rename_file_record(
     )
 
 
+def rename_tag(conn: psycopg.Connection[Any], tag_id: int, new_name: str) -> None:
+    name = new_name.strip()
+    if not name:
+        raise ActionError("标签名不能为空")
+    db.rows(conn, "update category.tag set tag_name = %s where tag_id = %s", (name, tag_id))
+
+
+def update_tag_info(conn: psycopg.Connection[Any], tag_id: int, info: str | None) -> None:
+    cleaned = (info or "").strip() or None
+    db.rows(conn, "update category.tag set tag_info = %s where tag_id = %s", (cleaned, tag_id))
+
+
 def update_file_path(
     conn: psycopg.Connection[Any],
     file_id: int,

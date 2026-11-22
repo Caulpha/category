@@ -165,6 +165,21 @@ def upsert_files(config: Config, files: list[dict[str, Any]]) -> None:
     table.merge_insert("key").when_matched_update_all().when_not_matched_insert_all().execute(rows)
 
 
+def update_tag(config: Config, tag: dict[str, Any]) -> None:
+    """重建单个标签的名称/备注向量；备注被清空时删除旧的备注行。"""
+    _require(config)
+    upsert_tags(config, [tag])
+    if not (tag.get("tag_info") or "").strip():
+        table = _open_table(config)
+        if table is not None:
+            table.delete(f"key = 'tag:{int(tag['tag_id'])}:info'")
+
+
+def update_file(config: Config, file_row: dict[str, Any]) -> None:
+    _require(config)
+    upsert_files(config, [file_row])
+
+
 def count(config: Any) -> int:
     """当前索引进度：表不存在或读取失败按 0 处理。"""
     try:

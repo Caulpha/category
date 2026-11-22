@@ -471,3 +471,23 @@ def relation_search(
             add("tag", row["a_id"], row["a_name"], "tag_tag_tag", detail)
             add("tag", row["b_id"], row["b_name"], "tag_tag_tag", detail)
     return out
+
+
+def rename_impact(conn: psycopg.Connection[Any], kind: str, entity_id: int) -> dict[str, int]:
+    """改名会影响多少行引用；只统计显示该名字的关系行。"""
+    def count(sql: str) -> int:
+        return int(db.scalar(conn, sql, (entity_id,)) or 0)
+
+    if kind == "file":
+        return {
+            "file_tag": count("select count(*) from category.file_tag where file_id = %s"),
+            "file_rel_out": count("select count(*) from category.file_rel where src = %s"),
+            "file_rel_in": count("select count(*) from category.file_rel where dst = %s"),
+        }
+    return {
+        "file_tag": count("select count(*) from category.file_tag where tag_id = %s"),
+        "tag_rel_out": count("select count(*) from category.tag_rel where src = %s"),
+        "tag_rel_in": count("select count(*) from category.tag_rel where dst = %s"),
+        "tag_rel_rel": count("select count(*) from category.tag_rel where rel = %s"),
+        "file_rel_rel": count("select count(*) from category.file_rel where rel = %s"),
+    }

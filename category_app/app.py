@@ -554,8 +554,12 @@ class Window(Gtk.ApplicationWindow):
         self.semantic_star = Gtk.ToggleButton(icon_name="starred-symbolic")
         self.semantic_star.add_css_class("flat")
         self.semantic_star.set_can_focus(False)
-        self.semantic_star.connect("toggled", lambda b: b.get_active() and self._do_search())
+        self.semantic_star.connect("toggled", self._on_semantic_toggled)
         row.append(self.semantic_star)
+        self.semantic_spinner = Gtk.Spinner()
+        self.semantic_spinner.set_visible(False)
+        self.semantic_spinner.set_tooltip_text("语义搜索进行中")
+        row.append(self.semantic_spinner)
         page.append(row)
         self._refresh_semantic_state()
 
@@ -778,11 +782,7 @@ class Window(Gtk.ApplicationWindow):
 
     def _do_search(self) -> None:
         q = self.search_entry.get_text().strip()
-        child = self.search_results.get_first_child()
-        while child is not None:
-            nxt = child.get_next_sibling()
-            self.search_results.remove(child)
-            child = nxt
+        self._clear_search_results()
         if not q:
             self.status.set_text("搜索内容为空")
             return
@@ -804,15 +804,87 @@ class Window(Gtk.ApplicationWindow):
         basic = data["basic"]
         related = data["related"]
         self._render_search_tree()
-        semantic_hits: list[dict[str, Any]] = []
+        self._last_search = {"q": q, "positions": positions, "basic": basic, "related": related}
         if self.semantic_star.get_active():
-            try:
-                semantic_hits = semantic.search(self.config, q, self.config.top_k)
-            except semantic.SemanticUnavailable as exc:
-                self.status.set_text(f"语义搜索不可用：{exc}")
-            except Exception as exc:
-                self.status.set_text(f"语义搜索失败：{exc}")
+            self._render_search_results(basic, related, positions, [], pending=True)
+            self._start_semantic_search(q)
+        else:
+            self._render_search_results(basic, related, positions, [])
 
+    def _clear_search_results(self) -> None:
+        child = self.search_results.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.search_results.remove(child)
+            child = nxt
+
+    def _start_semantic_search(self, query: str) -> None:
+        self._semantic_seq = getattr(self, "_semantic_seq", 0) + 1
+        seq = self._semantic_seq
+        self.semantic_spinner.set_visible(True)
+        self.semantic_spinner.start()
+        self.status.set_text(f"「{query}」：语义搜索中…（首次加载模型可能较慢，界面仍可操作）")
+        config = self.config
+
+        def work() -> None:
+            hits: list[dict[str, Any]] = []
+            error: str | None = None
+            try:
+                hits = semantic.search(config, query, config.top_k)
+            except semantic.SemanticUnavailable as exc:
+                error = f"语义搜索不可用：{exc}"
+            except Exception as exc:
+                error = f"语义搜索失败：{exc}"
+            GLib.idle_add(self._semantic_search_done, seq, query, hits, error)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _semantic_search_done(
+        self,
+        seq: int,
+        query: str,
+        hits: list[dict[str, Any]],
+        error: str | None,
+    ) -> bool:
+        if seq != getattr(self, "_semantic_seq", 0):
+            return False
+        self.semantic_spinner.stop()
+        self.semantic_spinner.set_visible(False)
+        last = getattr(self, "_last_search", None)
+        if not last or last.get("q") != query or not self.semantic_star.get_active():
+            return False
+        if error:
+            self.status.set_text(error)
+            self._render_search_results(last["basic"], last["related"], last["positions"], [])
+            return False
+        self._render_search_results(last["basic"], last["related"], last["positions"], hits)
+        return False
+
+    def _on_semantic_toggled(self, button: Gtk.ToggleButton) -> None:
+        if button.get_active():
+            if self.search_entry.get_text().strip():
+                self._do_search()
+            else:
+                self.status.set_text("输入内容后开始搜索（已开启语义搜索）")
+            return
+        self._semantic_seq = getattr(self, "_semantic_seq", 0) + 1
+        self.semantic_spinner.stop()
+        self.semantic_spinner.set_visible(False)
+        last = getattr(self, "_last_search", None)
+        if last:
+            self._render_search_results(last["basic"], last["related"], last["positions"], [])
+
+    def _render_search_results(
+        self,
+        basic: dict[str, Any],
+        related: list[dict[str, Any]],
+        positions: list[str],
+        semantic_hits: list[dict[str, Any]],
+        *,
+        pending: bool = False,
+    ) -> None:
+        self._clear_search_results()
+        q = self.search_entry.get_text().strip()
         sem_files = [h for h in semantic_hits if h.get("kind") == "file"]
         sem_names = [h for h in semantic_hits if h.get("kind") == "tag_name"]
         sem_infos = [h for h in semantic_hits if h.get("kind") == "tag_info"]
@@ -885,10 +957,16 @@ class Window(Gtk.ApplicationWindow):
                 for item in related
             ])
 
-        self.status.set_text(
-            f"「{q}」：{len(basic['files'])} 个文件 · {len(basic['tags'])} 个标签 · "
-            f"{len(related)} 条关系结果 · {len(semantic_hits)} 条语义结果"
-        )
+        if pending:
+            self.status.set_text(
+                f"「{q}」：{len(basic['files'])} 个文件 · {len(basic['tags'])} 个标签 · "
+                f"{len(related)} 条关系结果 · 语义搜索中…"
+            )
+        else:
+            self.status.set_text(
+                f"「{q}」：{len(basic['files'])} 个文件 · {len(basic['tags'])} 个标签 · "
+                f"{len(related)} 条关系结果 · {len(semantic_hits)} 条语义结果"
+            )
 
     def _schedule_semantic_refresh(self) -> None:
         if getattr(self, "_sem_pending", False):
@@ -1694,6 +1772,225 @@ class Window(Gtk.ApplicationWindow):
             box.append(label)
         return box
 
+    def _title_entry(self, text: str, submit) -> Gtk.Entry:
+        entry = Gtk.Entry(text=text or "")
+        entry.set_width_chars(max(16, min(48, len(text or "") + 2)))
+        entry.set_max_width_chars(60)
+        entry.add_css_class("title-2")
+        entry.set_tooltip_text("按回车或 Ctrl+S 提交")
+        entry.connect("activate", lambda *_: submit())
+        ctrl = Gtk.EventControllerKey()
+
+        def on_key(_c, keyval, _code, state):
+            if (state & Gdk.ModifierType.CONTROL_MASK) and keyval in (Gdk.KEY_s, Gdk.KEY_S):
+                submit()
+                return True
+            return False
+
+        ctrl.connect("key-pressed", on_key)
+        entry.add_controller(ctrl)
+        return entry
+
+    def _info_entry(self, text: str, submit) -> Gtk.Entry:
+        entry = Gtk.Entry(text=text or "")
+        entry.set_placeholder_text("备注（可留空）")
+        entry.set_hexpand(True)
+        entry.set_tooltip_text("按回车或 Ctrl+S 保存备注")
+        entry.connect("activate", lambda *_: submit())
+        ctrl = Gtk.EventControllerKey()
+
+        def on_key(_c, keyval, _code, state):
+            if (state & Gdk.ModifierType.CONTROL_MASK) and keyval in (Gdk.KEY_s, Gdk.KEY_S):
+                submit()
+                return True
+            return False
+
+        ctrl.connect("key-pressed", on_key)
+        entry.add_controller(ctrl)
+        return entry
+
+    def _tabs_referencing(self, kind: str, entity_id: int) -> int:
+        count = 0
+        for tab in self.tabs:
+            if not (0 <= tab["hindex"] < len(tab["history"])):
+                continue
+            spec = tab["history"][tab["hindex"]]
+            if spec.get("kind") == kind and int(spec.get("id", 0)) == entity_id:
+                count += 1
+        return count
+
+    def _refresh_tab_titles(self) -> None:
+        files: dict[int, str] = {}
+        tags: dict[int, str] = {}
+        with db.connect() as conn:
+            for tab in self.tabs:
+                if not (0 <= tab["hindex"] < len(tab["history"])):
+                    continue
+                spec = tab["history"][tab["hindex"]]
+                kind = spec.get("kind")
+                if kind == "file":
+                    fid = int(spec["id"])
+                    if fid not in files:
+                        data = service.file_page(conn, fid)
+                        files[fid] = (data["file"]["original_name"] if data else None) or f"文件 {fid}"
+                    tab["title"] = files[fid]
+                elif kind == "tag":
+                    tid = int(spec["id"])
+                    if tid not in tags:
+                        tag = service.get_tag(conn, tid)
+                        tags[tid] = tag["tag_name"] if tag else f"标签 {tid}"
+                    tab["title"] = tags[tid]
+        self._refresh_tabbar()
+
+    def _reload_current(self) -> None:
+        if not (0 <= self.current_tab < len(self.tabs)):
+            return
+        tab = self.tabs[self.current_tab]
+        if not (0 <= tab["hindex"] < len(tab["history"])):
+            return
+        spec = tab["history"][tab["hindex"]]
+        title, page = self._spec_page(spec)
+        key = f"{spec.get('kind')}:{spec.get('id', spec.get('path', ''))}"
+        self._replace_current(title, key, page, record=False)
+
+    def _refresh_tag_vector(self, tag_id: int) -> None:
+        if not semantic.status(self.config)["available"]:
+            return
+
+        def work():
+            try:
+                with db.connect() as conn:
+                    tag = service.get_tag(conn, tag_id)
+                if tag is not None:
+                    semantic.update_tag(self.config, tag)
+            except Exception:
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _refresh_file_vector(self, file_id: int) -> None:
+        if not semantic.status(self.config)["available"]:
+            return
+
+        def work():
+            try:
+                with db.connect() as conn:
+                    data = service.file_page(conn, file_id)
+                if data is not None:
+                    semantic.update_file(self.config, data["file"])
+            except Exception:
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _submit_file_rename(self, file_id: int, entry: Gtk.Entry) -> None:
+        name = entry.get_text().strip()
+        if not name:
+            self._error("文件名不能为空")
+            return
+        with db.connect() as conn:
+            data = service.file_page(conn, file_id)
+            if data is None:
+                self._error("文件不存在")
+                return
+            old = data["file"]["original_name"] or data["file"]["rel_path"]
+            if name == old:
+                self.status.set_text("名称未改动")
+                return
+            impact = service.rename_impact(conn, "file", file_id)
+        tabs = self._tabs_referencing("file", file_id)
+        total = sum(impact.values()) + tabs
+        detail = (
+            f"文件挂接 {impact['file_tag']} · "
+            f"文件关系 {impact['file_rel_out'] + impact['file_rel_in']}"
+            f"（出 {impact['file_rel_out']} / 入 {impact['file_rel_in']}） · "
+            f"打开的标签页 {tabs}"
+        )
+
+        def apply():
+            try:
+                with db.connect() as conn, conn.transaction():
+                    actions.rename_file_record(conn, file_id, name)
+            except Exception as exc:
+                self._error(f"重命名失败：{exc}")
+                return
+            self.status.set_text(f"文件已重命名为「{name}」")
+            self._refresh_tab_titles()
+            self._reload_current()
+            self._refresh_file_vector(file_id)
+
+        if total == 0:
+            apply()
+            return
+        self._confirm(
+            "确认重命名文件",
+            f"把「{old}」改为「{name}」，涉及 {total} 处改动：\n\n{detail}\n\n继续？",
+            apply,
+            yes="重命名",
+        )
+
+    def _submit_tag_rename(self, tag_id: int, entry: Gtk.Entry) -> None:
+        name = entry.get_text().strip()
+        if not name:
+            self._error("标签名不能为空")
+            return
+        with db.connect() as conn:
+            data = service.tag_page(conn, tag_id)
+            if data is None:
+                self._error("标签不存在")
+                return
+            old = data["tag"]["tag_name"]
+            if name == old:
+                self.status.set_text("名称未改动")
+                return
+            impact = service.rename_impact(conn, "tag", tag_id)
+        tabs = self._tabs_referencing("tag", tag_id)
+        total = sum(impact.values()) + tabs
+        detail = (
+            f"文件挂接 {impact['file_tag']} · "
+            f"标签关系 {impact['tag_rel_out'] + impact['tag_rel_in'] + impact['tag_rel_rel']}"
+            f"（出 {impact['tag_rel_out']} / 入 {impact['tag_rel_in']} / 作关系 {impact['tag_rel_rel']}） · "
+            f"文件关系作关系 {impact['file_rel_rel']} · 打开的标签页 {tabs}"
+        )
+
+        def apply():
+            try:
+                with db.connect() as conn, conn.transaction():
+                    actions.rename_tag(conn, tag_id, name)
+            except Exception as exc:
+                self._error(f"重命名失败：{exc}")
+                return
+            self.status.set_text(f"标签已重命名为「{name}」")
+            self._refresh_tab_titles()
+            self._reload_current()
+            self._refresh_tag_vector(tag_id)
+
+        if total == 0:
+            apply()
+            return
+        self._confirm(
+            "确认重命名标签",
+            f"把「{old}」改为「{name}」，涉及 {total} 处改动：\n\n{detail}\n\n继续？",
+            apply,
+            yes="重命名",
+        )
+
+    def _submit_tag_info(self, tag_id: int, entry: Gtk.Entry) -> None:
+        info = entry.get_text().strip()
+        try:
+            with db.connect() as conn, conn.transaction():
+                actions.update_tag_info(conn, tag_id, info or None)
+        except Exception as exc:
+            self._error(f"保存备注失败：{exc}")
+            return
+        self.status.set_text(
+            "备注已保存，正在更新语义向量"
+            if semantic.status(self.config)["available"]
+            else "备注已保存"
+        )
+        self._refresh_tag_vector(tag_id)
+        self._refresh_tab_titles()
+
     def _file_page(self, file_id: int) -> Gtk.Widget:
         with db.connect() as conn:
             data = service.file_page(conn, file_id)
@@ -1704,9 +2001,19 @@ class Window(Gtk.ApplicationWindow):
         box.set_margin_start(16)
         box.set_margin_end(16)
         box.set_margin_top(14)
-        heading = Gtk.Label(label=f["original_name"], xalign=0, wrap=True)
-        heading.add_css_class("title-2")
-        box.append(heading)
+        name_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        name_entry = None
+
+        def submit_name():
+            if name_entry is not None:
+                self._submit_file_rename(file_id, name_entry)
+
+        name_entry = self._title_entry(f["original_name"] or "", submit_name)
+        name_row.append(name_entry)
+        hint = Gtk.Label(label="回车 / Ctrl+S 保存", xalign=0)
+        hint.add_css_class("dim-label")
+        name_row.append(hint)
+        box.append(name_row)
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         path = Path(f["root_key"]) / f["rel_path"]
         open_btn = Gtk.Button(label="用外部程序打开")
@@ -1750,13 +2057,27 @@ class Window(Gtk.ApplicationWindow):
         box.set_margin_start(16)
         box.set_margin_end(16)
         box.set_margin_top(14)
-        heading = Gtk.Label(label=t["tag_name"], xalign=0, wrap=True)
-        heading.add_css_class("title-2")
-        box.append(heading)
-        if t["tag_info"]:
-            info = Gtk.Label(label=t["tag_info"], xalign=0, wrap=True)
-            info.add_css_class("dim-label")
-            box.append(info)
+        name_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        name_entry = None
+
+        def submit_name():
+            if name_entry is not None:
+                self._submit_tag_rename(tag_id, name_entry)
+
+        name_entry = self._title_entry(t["tag_name"], submit_name)
+        name_row.append(name_entry)
+        hint = Gtk.Label(label="回车 / Ctrl+S 保存", xalign=0)
+        hint.add_css_class("dim-label")
+        name_row.append(hint)
+        box.append(name_row)
+        info_entry = None
+
+        def submit_info():
+            if info_entry is not None:
+                self._submit_tag_info(tag_id, info_entry)
+
+        info_entry = self._info_entry(t["tag_info"] or "", submit_info)
+        box.append(info_entry)
 
         box.append(self._section_label(f"文件（{len(data['files'])}）"))
         if data["files"]:
@@ -3012,6 +3333,10 @@ class App(Gtk.Application):
             GLib.timeout_add(300, lambda: (self.window._add_dialog(), False)[1])
         if "--settings" in sys.argv:
             GLib.timeout_add(300, self._open_settings)
+        if "--open-tag" in sys.argv:
+            index = sys.argv.index("--open-tag")
+            if index + 1 < len(sys.argv):
+                GLib.timeout_add(300, lambda tid=int(sys.argv[index + 1]): (self.window._open_tag(tid), False)[1])
         if "--open-file" in sys.argv:
             index = sys.argv.index("--open-file")
             if index + 1 < len(sys.argv):
@@ -3091,6 +3416,11 @@ class App(Gtk.Application):
         assert not w.tb_left.get_visible(), "标题栏左段应随左栏收起"
         w._show_left(True)
         assert w.tb_left.get_visible(), "标题栏左段应随左栏展开"
+        with db.connect() as conn:
+            assert set(service.rename_impact(conn, "file", 1)) == {"file_tag", "file_rel_out", "file_rel_in"}
+            assert set(service.rename_impact(conn, "tag", 1)) == {
+                "file_tag", "tag_rel_out", "tag_rel_in", "tag_rel_rel", "file_rel_rel"
+            }
         assert w.crumb.get_text()
         file_row = next(
             (r for r in w.rows if getattr(r, "entry", None) and not r.entry["is_dir"]),
