@@ -3433,6 +3433,17 @@ class Window(Gtk.ApplicationWindow):
         entry.set_hexpand(True)
         entry_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         entry_row.append(entry)
+        semantic_star = Gtk.ToggleButton(icon_name="starred-symbolic")
+        semantic_star.add_css_class("flat")
+        semantic_star.set_can_focus(False)
+        sem_state = semantic.status(self.config)
+        semantic_star.set_sensitive(bool(sem_state.get("available")))
+        semantic_star.set_tooltip_text(
+            "同时进行语义搜索" if sem_state.get("available")
+            else f"语义搜索不可用：{sem_state.get('reason') or '未启用'}"
+        )
+        field._semantic_star = semantic_star
+        entry_row.append(semantic_star)
         expand_btn = Gtk.Button(icon_name="view-grid-symbolic")
         expand_btn.add_css_class("flat")
         expand_btn.set_tooltip_text("展开候选列表")
@@ -3551,7 +3562,7 @@ class Window(Gtk.ApplicationWindow):
         expand_btn.connect("clicked", lambda _b: open_expanded())
 
         def apply_semantic(seq: int, hits: list[dict[str, Any]]) -> bool:
-            if state["seq"] != seq:
+            if state["seq"] != seq or not semantic_star.get_active():
                 return False
             tag_ids = {int(h["id"]) for h in hits if h["kind"] in ("tag_name", "tag_info") and kind == "tag"}
             file_ids = {int(h["id"]) for h in hits if h["kind"] == "file" and kind == "file"}
@@ -3644,7 +3655,8 @@ class Window(Gtk.ApplicationWindow):
                     )
             render()
             expand_btn.set_sensitive(bool(state["items"]))
-            semantic_fill(text, seq)
+            if semantic_star.get_active():
+                semantic_fill(text, seq)
 
         def changed(_entry) -> None:
             if entry._suppress:
@@ -3668,6 +3680,7 @@ class Window(Gtk.ApplicationWindow):
             GLib.timeout_add(180, later)
 
         entry.connect("changed", changed)
+        semantic_star.connect("toggled", lambda _b: changed(entry))
         return field
 
     def _pick_file(self, field) -> int:
