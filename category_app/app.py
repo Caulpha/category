@@ -341,6 +341,23 @@ class Window(Gtk.ApplicationWindow):
                 return root
         return None
 
+    def _registration_targets(self, path: Path) -> list[tuple[Path, str]]:
+        target = path.resolve()
+        targets: list[tuple[Path, str]] = []
+        for root in self._root_paths():
+            try:
+                targets.append((root, self._rel_for(target, root)))
+            except ValueError:
+                continue
+        if not targets:
+            root = self._root_for(target)
+            targets.append((root, self._rel_for(target, root)))
+        return targets
+
+    def _rel_for(self, path: Path, root: Path) -> str:
+        rel = path.resolve().relative_to(root.resolve()).as_posix()
+        return "" if rel == "." else rel.strip("/")
+
     def _root_for(self, path: Path | str) -> Path:
         target = Path(path).expanduser().resolve()
         for root in self._root_paths():
@@ -2689,6 +2706,7 @@ class Window(Gtk.ApplicationWindow):
                 ("新建目录…", lambda: self._new_dir(Path(entry["path"]))),
                 ("重命名…", lambda: self._rename_dir(entry)),
                 ("移动到目录…", lambda: self._move_dir(entry)),
+                ("注销目录…", lambda: self._unregister_dir(entry)),
                 ("删除目录…", lambda: self._delete_dir(entry)),
                 ("复制路径", lambda: self._copy(entry["path"])),
             ]
@@ -4022,6 +4040,43 @@ class Window(Gtk.ApplicationWindow):
             actions.move_tree_records(conn, root, old_rel, new_rel)
         self._run(work, success=f"已重命名目录：{new_name}")
 
+    def _unregister_dir(self, entry: dict[str, Any]) -> None:
+        path = Path(entry["path"]).resolve()
+        if path == service.MANAGED_ROOT.resolve():
+            self._error("受管根目录不能注销")
+            return
+        targets: list[tuple[Path, str, int]] = []
+        try:
+            with db.connect() as conn:
+                for root, rel in self._registration_targets(path):
+                    n = actions.count_tree_records(conn, root, rel)
+                    if n:
+                        targets.append((root, rel, n))
+        except Exception as exc:
+            self._error(f"统计登记文件失败：{exc}")
+            return
+        count = sum(item[2] for item in targets)
+        if count == 0:
+            self.status.set_text("该目录下没有已登记文件")
+            return
+        removed: list[int] = []
+
+        def work(conn):
+            for root, rel, _n in targets:
+                removed.extend(actions.unregister_tree_records(conn, root, rel))
+
+        def apply():
+            if self._run(work):
+                self._forget_vectors(file_ids=removed)
+                self.status.set_text(f"已注销 {len(removed)} 个文件：{entry['name']}")
+
+        self._confirm(
+            "注销目录",
+            f"将注销「{entry['name']}」及其子目录中的 {count} 个已登记文件。\n"
+            "磁盘文件与目录都会保留，可随时重新登记。",
+            apply,
+        )
+
     def _delete_dir(self, entry: dict[str, Any]) -> None:
         path = Path(entry["path"])
         if path == service.MANAGED_ROOT.resolve():
@@ -4029,12 +4084,12 @@ class Window(Gtk.ApplicationWindow):
             return
         def really():
             import shutil
-            root = self._root_for(path)
-            rel = path.relative_to(root)
+            targets = self._registration_targets(path)
             removed: list[int] = []
 
             def work(conn):
-                removed.extend(actions.delete_tree_records(conn, root, rel))
+                for root, rel in targets:
+                    removed.extend(actions.delete_tree_records(conn, root, rel))
 
             if not self._run(work):
                 return

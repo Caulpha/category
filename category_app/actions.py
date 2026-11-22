@@ -233,22 +233,48 @@ def register_tree(
     return {"created": created, "skipped": skipped}
 
 
+def _tree_rel(rel_path: str | Path) -> str:
+    rel = Path(rel_path).as_posix().strip("/")
+    return "" if rel == "." else rel
+
+
+def _tree_where(root_key: str | Path, rel: str) -> tuple[str, tuple[Any, ...]]:
+    if not rel:
+        return "root_key = %s", (str(root_key),)
+    return "root_key = %s and (rel_path = %s or rel_path like %s)", (str(root_key), rel, f"{rel}/%")
+
+
+def count_tree_records(
+    conn: psycopg.Connection[Any],
+    root_key: str | Path,
+    rel_path: str | Path,
+) -> int:
+    where, params = _tree_where(root_key, _tree_rel(rel_path))
+    row = db.one(conn, f"select count(*) as n from category.file where {where}", params)
+    return int(row["n"]) if row else 0
+
+
+def unregister_tree_records(
+    conn: psycopg.Connection[Any],
+    root_key: str | Path,
+    rel_path: str | Path,
+) -> list[int]:
+    """注销目录（含子目录）下所有已登记文件，保留磁盘文件，返回 file_id。"""
+    where, params = _tree_where(root_key, _tree_rel(rel_path))
+    rows = db.rows(
+        conn,
+        f"delete from category.file where {where} returning file_id",
+        params,
+    )
+    return [int(row["file_id"]) for row in rows]
+
+
 def delete_tree_records(
     conn: psycopg.Connection[Any],
     root_key: str | Path,
     rel_path: str | Path,
 ) -> list[int]:
-    rel = Path(rel_path).as_posix().strip("/")
-    rows = db.rows(
-        conn,
-        """
-        delete from category.file
-        where root_key = %s and (rel_path = %s or rel_path like %s)
-        returning file_id
-        """,
-        (str(root_key), rel, f"{rel}/%"),
-    )
-    return [int(row["file_id"]) for row in rows]
+    return unregister_tree_records(conn, root_key, rel_path)
 
 
 def move_tree_records(
