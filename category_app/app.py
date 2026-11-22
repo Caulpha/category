@@ -2969,6 +2969,13 @@ class Window(Gtk.ApplicationWindow):
                 self._close_tab(index)
                 return
 
+    def _force_close_editor(self, path: Path | str) -> None:
+        target = str(Path(path).expanduser().resolve(strict=False))
+        for index, tab in enumerate(self.tabs):
+            if tab.get("editor_path") == target:
+                self._close_tab_now(index)
+                return
+
     def _open_file(self, file_id: int) -> None:
         self._navigate_to({"kind": "file", "id": file_id}, new_tab=False)
 
@@ -5312,6 +5319,23 @@ class App(Gtk.Application):
         assert view.get_buffer().get_text(
             view.get_buffer().get_start_iter(), view.get_buffer().get_end_iter(), False
         ) == "two\n", "Vim dd 失败"
+        view.get_buffer().set_text("one two three")
+        view.get_buffer().place_cursor(view.get_buffer().get_start_iter())
+        for key in ("d", "2", "w"):
+            engine.handle_key(key)
+        assert view.get_buffer().get_text(
+            view.get_buffer().get_start_iter(), view.get_buffer().get_end_iter(), False
+        ) == "three", "Vim d2w 失败"
+        view.get_buffer().set_text("one two")
+        view.get_buffer().place_cursor(view.get_buffer().get_start_iter())
+        for key in ("c", "i", "w"):
+            engine.handle_key(key)
+        view.get_buffer().insert(view.get_buffer().get_iter_at_mark(view.get_buffer().get_insert()), "X")
+        for key in ("Escape", "w", "."):
+            engine.handle_key(key)
+        assert view.get_buffer().get_text(
+            view.get_buffer().get_start_iter(), view.get_buffer().get_end_iter(), False
+        ) == "X X", "Vim ciw/重复失败"
         print("selftest ok")
         self.quit()
         return False

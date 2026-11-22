@@ -234,6 +234,8 @@ class MarkdownEditor(Gtk.Box):
                 on_status=self._update_status,
                 on_save=self.save,
                 on_quit=self.request_close,
+                on_force_quit=self.force_close,
+                on_reload=self.reload,
             )
             self.mode_label.set_text("-- NORMAL --")
         else:
@@ -420,6 +422,36 @@ class MarkdownEditor(Gtk.Box):
     def request_close(self) -> None:
         if hasattr(self.app, "_request_close_editor"):
             self.app._request_close_editor(self.path)
+
+    def force_close(self) -> None:
+        if hasattr(self.app, "_force_close_editor"):
+            self.app._force_close_editor(self.path)
+        else:
+            self.request_close()
+
+    def reload(self, force: bool = False) -> None:
+        if self.dirty and not force:
+            self.app.status.set_text("有未保存修改；用 :e! 放弃并重新加载")
+            return
+        try:
+            text = self.path.read_text(encoding="utf-8")
+        except OSError as exc:
+            self.app._error(f"重新加载失败：{exc}")
+            return
+        self.buffer.set_text(text)
+        self._saved_text = text
+        self.dirty = False
+        self.buffer.set_modified(False)
+        self._draft_text = ""
+        self.banner.set_visible(False)
+        try:
+            self.app.history.clear_draft(self.path)
+        except Exception:
+            pass
+        self._update_preview()
+        self._update_title()
+        self._update_status()
+        self.app.status.set_text(f"已重新加载：{self.path.name}")
 
     def _on_copy_code(self, _manager, value) -> None:
         try:
