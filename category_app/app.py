@@ -647,9 +647,12 @@ class Window(Gtk.ApplicationWindow):
         self.search_config.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         box.set_margin_top(4)
-        hint = Gtk.Label(label="关系搜索位置（可多选，结果取或）", xalign=0)
-        hint.add_css_class("dim-label")
+        hint = Gtk.Label(label="关系类型", xalign=0)
         box.append(hint)
+        sub = Gtk.Label(label="（可多选，结果取或）", xalign=0)
+        sub.add_css_class("caption")
+        sub.add_css_class("dim-label")
+        box.append(sub)
         self.search_positions: dict[str, Gtk.CheckButton] = {}
         for key, label in (
             ("file_tag", "文件 · 标签"),
