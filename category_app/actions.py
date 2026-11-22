@@ -51,17 +51,16 @@ def create_relation_tag(
     transitive: bool = False,
     reflexive: bool = False,
     is_symmetric: bool = False,
-    is_belong: bool = False,
     info: str | None = None,
 ) -> int:
     tag_id = create_tag(conn, name, info)
     db.rows(
         conn,
         """
-        insert into category.relation (tag_id, transitive, reflexive, is_symmetric, is_belong)
-        values (%s, %s, %s, %s, %s) returning tag_id
+        insert into category.relation (tag_id, transitive, reflexive, is_symmetric)
+        values (%s, %s, %s, %s) returning tag_id
         """,
-        (tag_id, transitive, reflexive, is_symmetric, is_belong),
+        (tag_id, transitive, reflexive, is_symmetric),
     )
     return tag_id
 
@@ -268,17 +267,16 @@ def ensure_relation(
     transitive: bool = False,
     reflexive: bool = False,
     is_symmetric: bool = False,
-    is_belong: bool = False,
 ) -> None:
     """虚根必须能在 tag_rel.rel 里被引用：确保 relation 有一行。"""
     db.rows(
         conn,
         """
-        insert into category.relation (tag_id, transitive, reflexive, is_symmetric, is_belong)
-        values (%s, %s, %s, %s, %s)
+        insert into category.relation (tag_id, transitive, reflexive, is_symmetric)
+        values (%s, %s, %s, %s)
         on conflict (tag_id) do nothing
         """,
-        (tag_id, transitive, reflexive, is_symmetric, is_belong),
+        (tag_id, transitive, reflexive, is_symmetric),
     )
 
 
@@ -305,7 +303,7 @@ def relation_flags(conn: psycopg.Connection[Any], tag_id: int) -> dict[str, Any]
     return db.one(
         conn,
         """
-        select transitive, reflexive, is_symmetric, is_belong
+        select transitive, reflexive, is_symmetric
         from category.relation where tag_id = %s
         """,
         (tag_id,),

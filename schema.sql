@@ -31,15 +31,13 @@ CREATE TABLE tag (
 );
 CREATE INDEX tag_name_lower_idx ON tag (lower(tag_name));
 
--- 关系本身也是 tag；四个标志描述关系语义。
+-- 关系本身也是 tag；三个标志描述关系语义。
 CREATE TABLE relation (
     tag_id       BIGINT PRIMARY KEY REFERENCES tag (tag_id) ON DELETE CASCADE,
     transitive   BOOLEAN NOT NULL DEFAULT FALSE,
     reflexive    BOOLEAN NOT NULL DEFAULT FALSE,
-    is_symmetric BOOLEAN NOT NULL DEFAULT FALSE,
-    is_belong    BOOLEAN NOT NULL DEFAULT FALSE
+    is_symmetric BOOLEAN NOT NULL DEFAULT FALSE
 );
-CREATE UNIQUE INDEX relation_one_belong_idx ON relation (is_belong) WHERE is_belong;
 
 -- 文件与标签之间只有挂接，没有关系类型。
 CREATE TABLE file_tag (

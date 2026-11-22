@@ -133,8 +133,7 @@ def get_tag(conn: psycopg.Connection[Any], tag_id: int) -> dict[str, Any] | None
         select t.tag_id, t.tag_name, t.tag_info,
                coalesce(r.transitive, false) as transitive,
                coalesce(r.reflexive, false) as reflexive,
-               coalesce(r.is_symmetric, false) as is_symmetric,
-               coalesce(r.is_belong, false) as is_belong
+               coalesce(r.is_symmetric, false) as is_symmetric
         from category.tag t
         left join category.relation r on r.tag_id = t.tag_id
         where t.tag_id = %s

@@ -2412,7 +2412,6 @@ class Window(Gtk.ApplicationWindow):
             ("transitive", "可传递"),
             ("reflexive", "自反"),
             ("is_symmetric", "对称"),
-            ("is_belong", "属于"),
         ):
             check = Gtk.CheckButton(label=label)
             checks[key] = check
@@ -2478,7 +2477,7 @@ class Window(Gtk.ApplicationWindow):
         tag_checks = {}
         for key, label in (
             ("transitive", "可传递"), ("reflexive", "自反"),
-            ("is_symmetric", "对称"), ("is_belong", "属于"),
+            ("is_symmetric", "对称"),
         ):
             check = Gtk.CheckButton(label=label)
             tag_checks[key] = check

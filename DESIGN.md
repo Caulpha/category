@@ -11,7 +11,7 @@
 |---|---|---|
 | `file` | `file_id`, `sha256`, `mime`, `root_key`, `rel_path`, `original_name` | `(root_key, rel_path)` 唯一；`sha256` 可空 |
 | `tag` | `tag_id`, `tag_name`, `tag_info` | 名字不唯一；按 `tag_id` 引用 |
-| `relation` | `tag_id` → `tag`, `transitive`, `reflexive`, `is_symmetric`, `is_belong` | 关系本身也是 tag |
+| `relation` | `tag_id` → `tag`, `transitive`, `reflexive`, `is_symmetric` | 关系本身也是 tag |
 | `file_tag` | `(file_id, tag_id)` | 只有挂接，没有关系类型 |
 | `tag_rel` | `(src, dst, rel)` | `rel`、`src`、`dst` 都必须是真实 tag |
 | `file_rel` | `(src, dst, rel)` | 同上，文件之间 |
@@ -20,6 +20,7 @@
 不建目录表：目录是磁盘扫描结果，空目录不保证显示。
 不物化对称边：只存一条，查询时展开。
 不创建 `opener` 表；opener 只在应用层配置中。
+不在 `relation` 上建「属于」这类全局唯一标志：这类默认关系若需要，由用户在应用层配置里指定，数据库不强制。
 虚根不建表：虚根就是一条 `relation` 行，应用层只记「打开过哪些虚根」。
 
 不变量：
