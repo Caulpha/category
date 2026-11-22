@@ -2815,8 +2815,14 @@ class Window(Gtk.ApplicationWindow):
             box, "入边", data["edges_in"], kind="tag",
             self_id=int(t["tag_id"]), self_name=t["tag_name"], outgoing=False,
         )
-        self._relation_type_section(box, "作为关系：标签 → 标签", data.get("rel_tag_edges", []), "tag")
-        self._relation_type_section(box, "作为关系：文件 → 文件", data.get("rel_file_edges", []), "file")
+        self._relation_type_section(
+            box, "作为关系：标签 → 标签", data.get("rel_tag_edges", []), "tag",
+            rel_name=t["tag_name"],
+        )
+        self._relation_type_section(
+            box, "作为关系：文件 → 文件", data.get("rel_file_edges", []), "file",
+            rel_name=t["tag_name"],
+        )
         return box
 
     def _relation_type_section(
@@ -2825,30 +2831,32 @@ class Window(Gtk.ApplicationWindow):
         title: str,
         edges: list[dict[str, Any]],
         kind: str,
+        *,
+        rel_name: str,
     ) -> None:
         box.append(self._section_label(f"{title}（{len(edges)}）"))
         if not edges:
             box.append(self._dim("没有"))
             return
-        groups: dict[tuple[int, str], list[dict[str, Any]]] = {}
         for edge in edges:
-            groups.setdefault((edge["src_id"], edge["src_name"]), []).append(edge)
-        for (src_id, src_name), rows in groups.items():
-            expander = Gtk.Expander(label=f"{src_name}（{len(rows)}）")
-            inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            inner.set_margin_start(12)
-            for edge in rows:
-                btn = Gtk.Button(label=f"→ {edge['dst_name']}")
-                btn.add_css_class("flat")
-                btn.set_halign(Gtk.Align.START)
-                dst = edge["dst_id"]
-                if kind == "file":
-                    btn.connect("clicked", lambda _b, o=dst: self._open_file(o))
-                else:
-                    btn.connect("clicked", lambda _b, o=dst: self._open_tag(o))
-                inner.append(btn)
-            expander.set_child(inner)
-            box.append(expander)
+            btn = Gtk.Button()
+            btn.add_css_class("flat")
+            btn.set_halign(Gtk.Align.START)
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            rel = Gtk.Label(label=f"{rel_name}: ")
+            rel.add_css_class("self-ref")
+            row.append(rel)
+            row.append(Gtk.Label(label=edge["src_name"]))
+            row.append(Gtk.Label(label="→"))
+            row.append(Gtk.Label(label=edge["dst_name"]))
+            btn.set_child(row)
+            btn.set_tooltip_text(f"{rel_name}: {edge['src_name']} → {edge['dst_name']}")
+            dst = edge["dst_id"]
+            if kind == "file":
+                btn.connect("clicked", lambda _b, o=dst: self._open_file(o))
+            else:
+                btn.connect("clicked", lambda _b, o=dst: self._open_tag(o))
+            box.append(btn)
 
     def _open_tag(self, tag_id: int) -> None:
         self._navigate_to({"kind": "tag", "id": tag_id}, new_tab=False)
@@ -4735,6 +4743,13 @@ class App(Gtk.Application):
             "tag", self_id=9, self_name="self", outgoing=True,
         )
         assert find_self_ref(probe), "详情边应高亮本条实体"
+        probe2 = Gtk.Box()
+        w._relation_type_section(
+            probe2, "作为关系",
+            [{"src_id": 1, "src_name": "a", "dst_id": 2, "dst_name": "b"}],
+            "tag", rel_name="self",
+        )
+        assert find_self_ref(probe2), "作为关系的三元组应高亮本条实体"
         w._set_right_mode("graph")
         doomed = w._new_node("selftest-doom")
         w.search_nodes.append(doomed)
