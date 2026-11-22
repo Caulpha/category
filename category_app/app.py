@@ -53,7 +53,7 @@ class Window(Gtk.ApplicationWindow):
             ".position-btn { min-height: 22px; padding: 1px 8px; }\n"
             "button.position-btn:checked { background-image: none; background-color: #3584e4; color: #ffffff; }\n"
             "paned.tb-bar > separator { min-width: 1px; min-height: 1px; padding: 0; border: 0; margin: 0; background-color: alpha(currentColor, 0.18); }\n"
-            ".semantic-heart { font-size: 1.25em; min-width: 26px; padding: 0 4px; }\n"
+            ".semantic-star { font-size: 1.25em; min-width: 26px; padding: 0 4px; }\n"
             ".match-badge { font-size: 0.82em; padding: 0 5px; border-radius: 4px; background-color: alpha(currentColor, 0.10); }"
         )
         display = Gdk.Display.get_default()
@@ -751,7 +751,7 @@ class Window(Gtk.ApplicationWindow):
         self.search_gear.connect("toggled", lambda b: self.search_config.set_reveal_child(b.get_active()))
         row.append(self.search_gear)
         self._sem_pending = False
-        self.semantic_star = self._semantic_heart_toggle()
+        self.semantic_star = self._semantic_star_toggle()
         self.semantic_star.connect("toggled", self._on_semantic_toggled)
         row.append(self.semantic_star)
         self.semantic_spinner = Gtk.Spinner()
@@ -1156,15 +1156,15 @@ class Window(Gtk.ApplicationWindow):
         self._render_search_results(last["basic"], last["related"], last["positions"], hits)
         return False
 
-    def _semantic_heart_toggle(self) -> Gtk.ToggleButton:
-        button = Gtk.ToggleButton(label="♡")
+    def _semantic_star_toggle(self) -> Gtk.ToggleButton:
+        button = Gtk.ToggleButton(label="☆")
         button.add_css_class("flat")
-        button.add_css_class("semantic-heart")
+        button.add_css_class("semantic-star")
         button.set_can_focus(False)
         button.set_tooltip_text("语义搜索：关")
 
         def update(active: bool) -> None:
-            button.set_label("♥" if active else "♡")
+            button.set_label("★" if active else "☆")
             button.set_tooltip_text("语义搜索：开" if active else "语义搜索：关")
 
         button.connect("toggled", lambda b: update(b.get_active()))
@@ -3446,7 +3446,7 @@ class Window(Gtk.ApplicationWindow):
         entry.set_hexpand(True)
         entry_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         entry_row.append(entry)
-        semantic_star = self._semantic_heart_toggle()
+        semantic_star = self._semantic_star_toggle()
         sem_state = semantic.status(self.config)
         semantic_star.set_sensitive(bool(sem_state.get("available")))
         semantic_star.set_tooltip_text(
