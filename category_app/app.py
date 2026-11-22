@@ -1055,15 +1055,23 @@ class Window(Gtk.ApplicationWindow):
         sem_names = [h for h in semantic_hits if h.get("kind") == "tag_name"]
         sem_infos = [h for h in semantic_hits if h.get("kind") == "tag_info"]
         tag_ids = {int(h["id"]) for h in [*sem_names, *sem_infos]}
+        for t in [*basic.get("tags_name", []), *basic.get("tags_info", [])]:
+            tag_ids.add(int(t["tag_id"]))
+        for item in related:
+            if item.get("kind") == "tag":
+                tag_ids.add(int(item["id"]))
         names: dict[int, str] = {}
+        infos: dict[int, str] = {}
         if tag_ids:
             with db.connect() as conn:
                 rows = db.rows(
                     conn,
-                    "select tag_id, tag_name from category.tag where tag_id = any(%s)",
+                    "select tag_id, tag_name, coalesce(tag_info, '') as tag_info "
+                    "from category.tag where tag_id = any(%s)",
                     (list(tag_ids),),
                 )
             names = {int(row["tag_id"]): row["tag_name"] for row in rows}
+            infos = {int(row["tag_id"]): row["tag_info"] for row in rows}
 
         file_entries = self._merge_file_entries(basic["files"], sem_files)
         tag_entries = self._merge_tag_entries(
@@ -1074,7 +1082,14 @@ class Window(Gtk.ApplicationWindow):
             names,
         )
 
-        def chips(entries: list[tuple[str, Callable[[], None]]], container=None) -> None:
+        for tid, entry in tag_entries.items():
+            entry["info"] = infos.get(tid, "")
+
+        def tag_tip(tid: int, name: str) -> str:
+            info = infos.get(int(tid), "")
+            return f"名称：{name}\n备注：{info or '（无备注）'}"
+
+        def chips(entries: list[tuple], container=None) -> None:
             container = target if container is None else container
             if not entries:
                 return
@@ -1085,18 +1100,20 @@ class Window(Gtk.ApplicationWindow):
             flow.set_row_spacing(4)
             flow.set_margin_start(4)
             flow.set_margin_end(4)
-            for label, handler in entries:
+            for entry in entries:
+                label, handler = entry[0], entry[1]
+                tip = entry[2] if len(entry) > 2 else None
                 btn = Gtk.Button(label=label)
                 btn.add_css_class("chip")
                 btn.add_css_class("flat")
                 btn.set_halign(Gtk.Align.START)
+                if tip:
+                    btn.set_tooltip_text(tip)
                 btn.connect("clicked", lambda _b, h=handler: h())
                 flow.append(btn)
             container.append(flow)
 
-        def entity_chips(
-            entries: list[tuple[str, list[str], Callable[[], None]]], container=None
-        ) -> None:
+        def entity_chips(entries: list[tuple], container=None) -> None:
             container = target if container is None else container
             if not entries:
                 return
@@ -1107,7 +1124,9 @@ class Window(Gtk.ApplicationWindow):
             flow.set_row_spacing(4)
             flow.set_margin_start(4)
             flow.set_margin_end(4)
-            for name, badges, handler in entries:
+            for entry in entries:
+                name, badges, handler = entry[0], entry[1], entry[2]
+                tip = entry[3] if len(entry) > 3 else None
                 btn = Gtk.Button()
                 btn.add_css_class("chip")
                 btn.add_css_class("flat")
@@ -1119,6 +1138,8 @@ class Window(Gtk.ApplicationWindow):
                     label.add_css_class("match-badge")
                     box.append(label)
                 btn.set_child(box)
+                if tip:
+                    btn.set_tooltip_text(tip)
                 btn.connect("clicked", lambda _b, h=handler: h())
                 flow.append(btn)
             container.append(flow)
@@ -1144,7 +1165,7 @@ class Window(Gtk.ApplicationWindow):
             f"文件（{len(file_entries)}）",
             len(file_entries),
             lambda body: entity_chips([
-                (entry["name"], entry["badges"], lambda fid=int(fid): self._open_file_new_tab(fid))
+                (entry["name"], entry["badges"], lambda fid=int(fid): self._open_file_new_tab(fid), None)
                 for fid, entry in file_entries.items()
             ], body),
         )
@@ -1153,7 +1174,11 @@ class Window(Gtk.ApplicationWindow):
             f"标签（{len(tag_entries)}）",
             len(tag_entries),
             lambda body: entity_chips([
-                (entry["name"], entry["badges"], lambda tid=int(tid): self._open_tag_new_tab(tid))
+                (
+                    entry["name"], entry["badges"],
+                    lambda tid=int(tid): self._open_tag_new_tab(tid),
+                    tag_tip(int(tid), entry["name"]),
+                )
                 for tid, entry in tag_entries.items()
             ], body),
         )
@@ -1164,6 +1189,10 @@ class Window(Gtk.ApplicationWindow):
             if item["kind"] == "file":
                 return lambda i=int(item["id"]): self._open_file_new_tab(i)
             return lambda i=int(item["id"]): self._open_tag_new_tab(i)
+
+        def rel_entry(item):
+            tip = tag_tip(int(item["id"]), item["name"]) if item["kind"] == "tag" else None
+            return (f"{item['name']} · {item['detail']}", rel_handler(item), tip)
 
         if positions:
             groups = [
@@ -1178,8 +1207,7 @@ class Window(Gtk.ApplicationWindow):
                         f"关系 {label}（{len(group)}）",
                         len(group),
                         lambda body, group=group: chips([
-                            (f"{item['name']} · {item['detail']}", rel_handler(item))
-                            for item in group
+                            rel_entry(item) for item in group
                         ], body),
                     )
             else:
@@ -1190,8 +1218,7 @@ class Window(Gtk.ApplicationWindow):
                 f"关系结果（{len(related)}）",
                 len(related),
                 lambda body: chips([
-                    (f"{item['name']} · {item['detail']}", rel_handler(item))
-                    for item in related
+                    rel_entry(item) for item in related
                 ], body),
             )
 
@@ -1491,39 +1518,62 @@ class Window(Gtk.ApplicationWindow):
         return result["ok"]
 
     def _add_virtual_root(self) -> None:
-        self._form(
-            "添加虚根目录",
-            [("tag 名", ""), ("备注", "")],
-            lambda values: self._do_add_virtual_root(values["tag 名"], values["备注"]),
-        )
+        win = Gtk.Window(transient_for=self, modal=True, title="添加虚根目录")
+        win.set_default_size(460, 170)
+        header = Gtk.HeaderBar()
+        win.set_titlebar(header)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12)
+        box.set_margin_bottom(12)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
+        box.append(Gtk.Label(label="tag（输入后在候选中选择）", xalign=0))
+        entry = self._candidate_entry("tag", "输入 tag 名…")
+        box.append(entry)
+        status = Gtk.Label(label="", xalign=0)
+        status.add_css_class("dim-label")
+        box.append(status)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        buttons.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label="取消")
+        add = Gtk.Button(label="添加")
+        add.add_css_class("suggested-action")
+        buttons.append(cancel)
+        buttons.append(add)
+        box.append(buttons)
+        win.set_child(box)
 
-    def _do_add_virtual_root(self, raw: str, info: str = "") -> None:
-        name = raw.strip()
-        if not name:
-            return
-        candidates = self._similar_tags(name)
-        if candidates and not self._confirm_similar(name, candidates):
-            return
-        try:
-            with db.connect() as conn, conn.transaction():
-                tag = actions.find_tag_by_name(conn, name)
-                if tag is None:
-                    tag_id = actions.create_tag(conn, name, info=info or None)
-                else:
-                    tag_id = tag["tag_id"]
-                actions.ensure_relation(conn, tag_id)
-        except Exception as exc:
-            self._error(f"创建虚根失败：{exc}")
-            return
-        self.config.add_virtual_root(tag_id)
-        try:
-            self.config.save()
-        except Exception as exc:
-            self._error(f"配置保存失败：{exc}")
-        self.expanded.add(f"v{tag_id}")
-        self.refresh()
-        self._schedule_semantic_refresh()
+        def commit() -> None:
+            try:
+                tag_id = self._pick_tag(entry)
+            except actions.ActionError as exc:
+                status.set_text(str(exc))
+                return
+            if tag_id in self.config.data.get("virtual_roots", []):
+                status.set_text("该标签已经是虚根目录")
+                return
+            try:
+                with db.connect() as conn, conn.transaction():
+                    actions.ensure_relation(conn, tag_id)
+            except Exception as exc:
+                status.set_text(f"添加失败：{exc}")
+                return
+            self.config.add_virtual_root(tag_id)
+            try:
+                self.config.save()
+            except Exception as exc:
+                status.set_text(f"配置保存失败：{exc}")
+                return
+            self.expanded.add(f"v{tag_id}")
+            win.close()
+            self.refresh()
+            self._schedule_semantic_refresh()
 
+        cancel.connect("clicked", lambda _b: win.close())
+        add.connect("clicked", lambda _b: commit())
+        entry.connect("activate", lambda _e: commit())
+        win.present()
+        entry.grab_focus()
 
     def _add_virtual_file(self, root_id: int, tag_id: int) -> None:
         self._form(
@@ -3703,7 +3753,7 @@ class App(Gtk.Application):
 
     def _tag_demo(self) -> bool:
         assert self.window is not None
-        self.window._do_add_virtual_root("数学", "")
+        self.window._add_virtual_root()
         return False
 
     def _run_demo_search(self) -> bool:
@@ -3787,6 +3837,25 @@ class App(Gtk.Application):
         w._render_search_results(sample_basic, [], [], [])
         expanders = find_expanders(w.stack.get_visible_child())
         assert not expanders[0].get_expanded(), "收起状态应在重绘后保留"
+        def find_buttons(widget):
+            found = []
+            child = widget.get_first_child()
+            while child is not None:
+                if isinstance(child, Gtk.Button):
+                    found.append(child)
+                found.extend(find_buttons(child))
+                child = child.get_next_sibling()
+            return found
+
+        tip_basic = dict(sample_basic)
+        tip_basic["tags_name"] = [{"tag_id": 1, "tag_name": "t", "tag_info": "备注"}]
+        w._render_search_results(tip_basic, [], [], [])
+        tips = [
+            b.get_tooltip_text()
+            for b in find_buttons(w.stack.get_visible_child())
+            if b.get_tooltip_text()
+        ]
+        assert any("备注：" in tip for tip in tips), "标签搜索结果应有名称与备注提示"
         live_trees = w.config.data.get("search_trees", [])
         dirty = [{"id": "n1", "query": "x", "children": [{"id": "n2", "query": "y", "children": []}]}]
         dirty[0]["children"][0]["parent_node"] = dirty[0]
