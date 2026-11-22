@@ -46,3 +46,12 @@ v,e=make("aa aa\nbb"); e._set_cursor(0,0); keys(e,":","1","s","/","a","a","/","A
 # undo
 keys(e,"u"); print("after undo", repr(text(v)))
 print("vim ok")
+# pattern ranges and %/.,$ commands
+v,e=make("a1\nb2\nc3\nd4"); e._set_cursor(0,0); keys(e,":","%","d","Return"); assert text(v)=="", repr(text(v))
+v,e=make("a1\nb2\nc3\nd4"); e._set_cursor(1,0); keys(e,":",".",",","$","d","Return"); assert text(v)=="a1\n", repr(text(v))
+v,e=make("aa\nbb\naa"); e._set_cursor(0,0); keys(e,":","/","b","b","/","d","Return"); assert text(v)=="aa\naa", repr(text(v))
+# range yank
+v,e=make("1\n2\n3\n4"); e._set_cursor(0,0); keys(e,":","1",",","2","y","Return"); keys(e,"G","p"); assert text(v).endswith("4\n1\n2\n"), repr(text(v))
+# backward search and star
+v,e=make("foo bar foo"); e._set_cursor(0,8); keys(e,"?","f","o","o","Return"); assert e.cursor()==(0,0), e.cursor()
+v,e=make("foo bar foo"); e._set_cursor(0,0); keys(e,"*"); assert e.cursor()==(0,8), e.cursor()

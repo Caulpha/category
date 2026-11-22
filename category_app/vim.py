@@ -340,9 +340,12 @@ class VimEngine:
             else:
                 target_line = line + 1
             it = self._iter(min(target_line, self._line_count()), 0)
+            prefix = ""
+            if target_line >= self._line_count() and not self._text().endswith("\n"):
+                prefix = "\n"
             self._begin()
             try:
-                self.buffer.insert(it, self.register)
+                self.buffer.insert(it, prefix + self.register)
             finally:
                 self._end()
             self._set_cursor(min(target_line, self._line_count() - 1), 0)
@@ -439,21 +442,25 @@ class VimEngine:
             if self.on_quit:
                 self.on_quit()
             return
-        m = re.match(r"^(?P<range>[^a-zA-Z]*)(?P<cmd>[a-zA-Z].*)$", command)
-        if not m:
-            self._status("无法识别命令")
-            return
-        range_text = m.group("range").strip()
-        rest = m.group("cmd")
+        if command[-1] in ("d", "y"):
+            range_text = command[:-1].strip()
+            rest = command[-1]
+        else:
+            index = command.rfind("s/")
+            if index < 0:
+                self._status("无法识别命令")
+                return
+            range_text = command[:index].strip()
+            rest = command[index:]
         lines = self._parse_range(range_text)
         if lines is None:
             self._status("范围无效")
             return
         first, last = lines
-        if rest.startswith("d"):
+        if rest == "d":
             count = last - first + 1
             self._delete_line(first, count)
-        elif rest.startswith("y"):
+        elif rest == "y":
             count = last - first + 1
             self._yank_line(first, count)
         elif rest.startswith("s/"):
