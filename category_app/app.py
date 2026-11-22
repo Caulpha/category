@@ -814,6 +814,7 @@ class Window(Gtk.ApplicationWindow):
         box.append(delete)
         pop.set_child(box)
         pop.set_parent(anchor)
+        pop.connect("closed", lambda p: p.unparent())
         pop.popup()
 
     def _delete_search_node(self, node: dict[str, Any]) -> None:
@@ -871,6 +872,7 @@ class Window(Gtk.ApplicationWindow):
         pop.set_child(box)
         if anchor is not None:
             pop.set_parent(anchor)
+            pop.connect("closed", lambda p: p.unparent())
             pop.popup()
 
     def _compute_node(self, node: dict[str, Any]) -> dict[str, Any]:
