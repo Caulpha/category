@@ -56,6 +56,7 @@ class Window(Gtk.ApplicationWindow):
             ".semantic-star { font-size: 1.25em; min-width: 26px; padding: 0 4px; }\n"
             ".status-label { font-size: 0.98em; font-weight: 700; }\n"
             ".self-ref { font-weight: 700; color: #3584e4; }\n"
+            ".jump-target { font-weight: 700; }\n"
             "row.kb-tag-hit { background-color: #dbe9fb; color: #000000; }\n"
             "row.kb-tag-hit:selected { background-color: #cfe1fa; color: #000000; }\n"
             ".repeat-folder-mask { background-color: @theme_bg_color; }\n"
@@ -2848,7 +2849,9 @@ class Window(Gtk.ApplicationWindow):
             row.append(rel)
             row.append(Gtk.Label(label=edge["src_name"]))
             row.append(Gtk.Label(label="→"))
-            row.append(Gtk.Label(label=edge["dst_name"]))
+            dst_label = Gtk.Label(label=edge["dst_name"])
+            dst_label.add_css_class("jump-target")
+            row.append(dst_label)
             btn.set_child(row)
             btn.set_tooltip_text(f"{rel_name}: {edge['src_name']} → {edge['dst_name']}")
             dst = edge["dst_id"]
@@ -2929,6 +2932,10 @@ class Window(Gtk.ApplicationWindow):
                 src.add_css_class("self-ref")
             if dst_self:
                 dst.add_css_class("self-ref")
+            if outgoing:
+                dst.add_css_class("jump-target")
+            else:
+                src.add_css_class("jump-target")
             row.append(src)
             row.append(Gtk.Label(label="→"))
             row.append(dst)
@@ -4743,6 +4750,16 @@ class App(Gtk.Application):
             "tag", self_id=9, self_name="self", outgoing=True,
         )
         assert find_self_ref(probe), "详情边应高亮本条实体"
+        def find_jump_target(widget):
+            if isinstance(widget, Gtk.Label) and widget.has_css_class("jump-target"):
+                return True
+            child = widget.get_first_child()
+            while child is not None:
+                if find_jump_target(child):
+                    return True
+                child = child.get_next_sibling()
+            return False
+        assert find_jump_target(probe), "详情边应加粗跳转目标"
         probe2 = Gtk.Box()
         w._relation_type_section(
             probe2, "作为关系",
