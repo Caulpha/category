@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Callable
 
@@ -19,6 +20,8 @@ from gi.repository import Gtk, GLib, Gio, Gdk  # noqa: E402
 
 from . import config as cfg  # noqa: E402
 from . import actions, db, openers, semantic, service  # noqa: E402
+
+GLib.set_prgname("category")
 
 APP_ID = os.environ.get("CATEGORY_GUI_APP_ID", "local.category.dev")
 
@@ -892,6 +895,13 @@ class Window(Gtk.ApplicationWindow):
         if not st["available"]:
             self.status.set_text(f"语义搜索不可用：{st['reason']}")
             return
+        if getattr(self, "_backfill_running", False):
+            return
+        self._backfill_running = True
+        self.status.set_text("正在回填语义索引…")
+        threading.Thread(target=self._semantic_backfill_worker, daemon=True).start()
+
+    def _semantic_backfill_worker(self) -> None:
         try:
             with db.connect() as conn:
                 tags = service.list_tags(conn)
@@ -899,16 +909,30 @@ class Window(Gtk.ApplicationWindow):
             semantic.upsert_tags(self.config, tags)
             semantic.upsert_files(self.config, files)
         except semantic.SemanticUnavailable as exc:
-            self.status.set_text(f"语义搜索不可用：{exc}")
+            GLib.idle_add(self._semantic_backfill_done, 0, 0, f"语义搜索不可用：{exc}")
         except Exception as exc:
-            self.status.set_text(f"语义索引回填失败：{exc}")
+            GLib.idle_add(self._semantic_backfill_done, 0, 0, f"语义索引回填失败：{exc}")
         else:
-            self.config.data.setdefault("semantic", {})["indexed"] = True
-            try:
-                self.config.save()
-            except Exception:
-                pass
-            self.status.set_text(f"语义索引已回填：{len(tags)} 个标签 · {len(files)} 个文件")
+            GLib.idle_add(self._semantic_backfill_done, len(tags), len(files), None)
+
+    def _semantic_backfill_done(self, tag_count: int, file_count: int, error: str | None) -> bool:
+        self._backfill_running = False
+        if error:
+            self.status.set_text(error)
+            return False
+        self.config.data.setdefault("semantic", {})["indexed"] = True
+        try:
+            self.config.save()
+        except Exception:
+            pass
+        self.status.set_text(f"语义索引已回填：{tag_count} 个标签 · {file_count} 个文件")
+        app = self.get_application()
+        pending = getattr(app, "_pending_search", "")
+        if pending:
+            app._pending_search = ""
+            app.demo_search = pending
+            app._run_demo_search()
+        return False
 
     def _refresh_semantic_state(self) -> None:
         st = semantic.status(self.config)
@@ -2629,10 +2653,6 @@ class App(Gtk.Application):
         indexed = bool(cfg.data.get("semantic", {}).get("indexed"))
         if state["available"] and enabled and (not indexed or semantic.count(cfg) == 0):
             self.window._semantic_backfill()
-            if self._pending_search:
-                self.demo_search = self._pending_search
-                self._pending_search = ""
-                self._run_demo_search()
         return False
 
     def _open_settings(self) -> bool:

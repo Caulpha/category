@@ -12,4 +12,4 @@ Terminal=false
 Categories=Utility;
 Keywords=category;knowledge;notes;tags;知识库;
 StartupNotify=true
-StartupWMClass=app.py
+StartupWMClass=category
