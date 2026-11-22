@@ -317,6 +317,21 @@ class Window(Gtk.ApplicationWindow):
                 roots.append(path)
         return roots
 
+    def _visible_root_paths(self) -> list[Path]:
+        roots: list[Path] = []
+        try:
+            for entry in sorted(service.MANAGED_ROOT.iterdir(), key=lambda item: item.name.casefold()):
+                if entry.name == "default" or entry.is_symlink() or not entry.is_dir():
+                    continue
+                roots.append(entry.resolve())
+        except OSError:
+            pass
+        for item in self.config.data.get("real_roots", []):
+            path = Path(item).expanduser().resolve()
+            if path not in roots:
+                roots.append(path)
+        return roots
+
     def _root_for_opt(self, path: Path | str) -> Path | None:
         target = Path(path).expanduser().resolve()
         for root in self._root_paths():
@@ -342,9 +357,10 @@ class Window(Gtk.ApplicationWindow):
             self.list.remove(child)
             child = nxt
         self.rows: list[Gtk.ListBoxRow] = []
-        self._section_row("实目录", 0, "real", self._add_dir)
+        self._section_row("实目录", 0, "real", self._add_dir, on_new=self._new_managed_dir)
+        visible_roots = self._visible_root_paths()
         if self.section_open["real"]:
-            for root in self._root_paths():
+            for root in visible_roots:
                 self._render_dir(root, 0)
         vroots = [int(x) for x in self.config.data.get("virtual_roots", [])]
         self._section_row("虚目录", 0, "virtual", self._add_virtual_root)
@@ -354,7 +370,7 @@ class Window(Gtk.ApplicationWindow):
         self._suppress_select = False
         self.crumb.set_text("目录")
         expanded = len(self.expanded)
-        self.status.set_text(f"{len(self._root_paths())} 个根 · 展开 {expanded} 个目录 · {len(self.rows)} 行")
+        self.status.set_text(f"{len(visible_roots)} 个根 · 展开 {expanded} 个目录 · {len(self.rows)} 行")
 
     def _render_dir(self, path: Path, depth: int) -> None:
         key = str(path.resolve())
@@ -1315,7 +1331,7 @@ class Window(Gtk.ApplicationWindow):
         walk(self.search_nodes, None)
 
     # -- 虚目录 -------------------------------------------------------
-    def _section_row(self, text: str, depth: int, key: str | None = None, on_add=None) -> None:
+    def _section_row(self, text: str, depth: int, key: str | None = None, on_add=None, on_new=None) -> None:
         row = Gtk.ListBoxRow()
         row.set_activatable(False)
         row.set_selectable(False)
@@ -1333,6 +1349,13 @@ class Window(Gtk.ApplicationWindow):
         label.add_css_class("heading")
         label.set_hexpand(True)
         box.append(label)
+        if on_new is not None:
+            new = Gtk.Button(icon_name="folder-new-symbolic")
+            new.add_css_class("flat")
+            new.set_tooltip_text(f"在 {service.MANAGED_ROOT.name} 目录下新建目录")
+            new.set_can_focus(False)
+            new.connect("clicked", lambda _b, fn=on_new: fn())
+            box.append(new)
         if on_add is not None:
             add = Gtk.Button(icon_name="list-add-symbolic")
             add.add_css_class("flat")
@@ -2669,24 +2692,38 @@ class Window(Gtk.ApplicationWindow):
     def _add_dir(self) -> None:
         self._form("添加目录", [("路径", "")], lambda values: self._do_add_dir(values["路径"]))
 
-    def _do_add_dir(self, raw: str) -> None:
-        path = Path(raw).expanduser()
-        if not raw.strip():
+    def _new_managed_dir(self) -> None:
+        self._form("新建目录", [("目录名", "")], lambda values: self._create_managed_dir(values["目录名"]))
+
+    def _create_managed_dir(self, raw_name: str) -> None:
+        name = raw_name.strip()
+        if not name:
             return
-        if path.is_file():
-            self._confirm(
-                "添加文件",
-                f"这是文件路径，要复制到受管目录并登记吗？\n{path}",
-                lambda: self._adopt_file(path),
-            )
+        if name in {".", "..", "default", "file"} or "/" in name or "\\" in name:
+            self._error("目录名不合法")
             return
-        if not path.exists():
-            self._confirm(
-                "创建目录",
-                f"目录不存在，要递归创建后添加吗？\n{path}",
-                lambda: self._create_and_add_dir(path),
-            )
+        target = service.MANAGED_ROOT / name
+        if target.exists():
+            self._error(f"目录已存在：{target}")
             return
+        try:
+            target.mkdir()
+        except OSError as exc:
+            self._error(f"创建失败：{exc}")
+            return
+        self.section_open["real"] = True
+        self.expanded.add(str(target.resolve()))
+        self.refresh()
+        self.status.set_text(f"已新建目录：{target}")
+
+    def _existing_root_parent(self, path: Path) -> Path | None:
+        roots = [Path(item).expanduser().resolve() for item in self.config.data.get("real_roots", [])]
+        for root in roots:
+            if path != root and root in path.parents:
+                return root
+        return None
+
+    def _register_real_root(self, path: Path) -> None:
         if not self._run(lambda conn: actions.register_tree(conn, path), success=f"已扫描登记：{path}"):
             return
         self.config.add_real_root(path)
@@ -2697,21 +2734,60 @@ class Window(Gtk.ApplicationWindow):
         self.expanded.add(str(path.resolve()))
         self.refresh()
 
+    def _do_add_dir(self, raw: str) -> None:
+        raw = raw.strip()
+        if not raw:
+            return
+        path = Path(raw).expanduser()
+        resolved = path.resolve()
+        managed = service.MANAGED_ROOT.resolve()
+        default = service.DEFAULT_DIR.resolve()
+        if resolved == managed or resolved == default or managed in resolved.parents:
+            self._error("不能添加受管目录 file 或 default 及其子目录")
+            return
+        roots = [Path(item).expanduser().resolve() for item in self.config.data.get("real_roots", [])]
+        if resolved in roots:
+            self._error("该目录已在实目录列表中")
+            return
+        if path.is_file():
+            if managed in resolved.parents:
+                self._error("该文件已在受管目录内，无需再添加")
+                return
+            self._confirm(
+                "添加文件",
+                f"这是文件路径，要复制到受管目录并登记吗？\n{path}",
+                lambda: self._adopt_file(path),
+            )
+            return
+
+        def after_nested() -> None:
+            if not path.exists():
+                self._confirm(
+                    "创建目录",
+                    f"目录不存在，要递归创建后添加吗？\n{path}",
+                    lambda: self._create_and_add_dir(path),
+                )
+                return
+            self._register_real_root(path)
+
+        parent = self._existing_root_parent(resolved)
+        if parent is not None:
+            self._confirm(
+                "添加子目录",
+                f"该目录是已添加目录「{parent}」的子目录，仍要单独添加吗？\n{resolved}",
+                after_nested,
+                yes="仍然添加",
+            )
+            return
+        after_nested()
+
     def _create_and_add_dir(self, path: Path) -> None:
         try:
             path.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             self._error(f"创建失败：{exc}")
             return
-        if not self._run(lambda conn: actions.register_tree(conn, path), success=f"已创建并扫描：{path}"):
-            return
-        self.config.add_real_root(path)
-        try:
-            self.config.save()
-        except Exception as exc:
-            self._error(f"配置保存失败：{exc}")
-        self.expanded.add(str(path.resolve()))
-        self.refresh()
+        self._register_real_root(path)
 
     def _adopt_file(self, source: Path) -> None:
         service.ensure_managed_dirs()
@@ -3989,6 +4065,7 @@ class App(Gtk.Application):
         w._render_search_results(sample_basic, [], [], [])
         expanders = find_expanders(w.stack.get_visible_child())
         assert not expanders[0].get_expanded(), "收起状态应在重绘后保留"
+        assert service.MANAGED_ROOT.resolve() not in w._visible_root_paths(), "受管根不应出现在实目录栏"
         field = w._candidate_entry("tag")
         assert field._scroller is not None and field._entry is not None
         try:
