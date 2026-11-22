@@ -988,7 +988,7 @@ class Window(Gtk.ApplicationWindow):
             entry = entries.setdefault(
                 fid, {"name": f["original_name"] or f["rel_path"], "badges": []}
             )
-            entry["badges"].append("模糊")
+            entry["badges"].append("匹配")
         for h in sem_files:
             fid = int(h["id"])
             entry = entries.setdefault(fid, {"name": h.get("text", ""), "badges": []})
@@ -1014,9 +1014,9 @@ class Window(Gtk.ApplicationWindow):
                 entry["badges"].append(badge)
 
         for t in tags_name:
-            add_tag(t["tag_id"], t["tag_name"], "名称模糊")
+            add_tag(t["tag_id"], t["tag_name"], "名称匹配")
         for t in tags_info:
-            add_tag(t["tag_id"], t["tag_name"], "备注模糊")
+            add_tag(t["tag_id"], t["tag_name"], "备注匹配")
         for h in sem_names:
             tid = int(h["id"])
             score = h.get("score")
@@ -3713,14 +3713,14 @@ class App(Gtk.Application):
         )
         assert len(merged_tags) == 1, "同一标签应合并为一条结果"
         assert merged_tags[1]["badges"] == [
-            "名称模糊", "备注模糊", "名称语义 0.400", "备注语义 0.600"
+            "名称匹配", "备注匹配", "名称语义 0.400", "备注语义 0.600"
         ], merged_tags[1]["badges"]
         merged_files = w._merge_file_entries(
             [{"file_id": 2, "original_name": "a.md", "rel_path": "a.md"}],
             [{"id": 2, "text": "a.md", "score": 0.5}],
         )
         assert len(merged_files) == 1, "同一文件应合并为一条结果"
-        assert merged_files[2]["badges"] == ["模糊", "语义 0.500"], merged_files[2]["badges"]
+        assert merged_files[2]["badges"] == ["匹配", "语义 0.500"], merged_files[2]["badges"]
         with db.connect() as conn:
             assert set(service.rename_impact(conn, "file", 1)) == {"file_tag", "file_rel_out", "file_rel_in"}
             assert set(service.rename_impact(conn, "tag", 1)) == {
