@@ -159,6 +159,7 @@ code {{ font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; font-size:
         background: #f2f2f2; padding: .12em .3em; border-radius: 3px; }}
 pre {{ margin: 0; padding: 12px 14px; overflow-x: auto; background: #f7f7f7; }}
 pre code {{ background: transparent; padding: 0; }}
+.code-block pre {{ padding-top: 30px; padding-right: 44px; }}
 .code-block {{ position: relative; margin: 0.8em 0; border: 1px solid #e2e2e2;
                border-radius: 7px; overflow: hidden; background: #f7f7f7; }}
 .copy-code {{ position: absolute; top: 7px; right: 8px; z-index: 2; border: 1px solid #c9c9c9;

@@ -2330,12 +2330,17 @@ class Window(Gtk.ApplicationWindow):
     def _close_tab(self, index: int) -> None:
         if not (0 <= index < len(self.tabs)):
             return
-        page = self.tabs[index].get("editor")
+        tab = self.tabs[index]
+        page = tab.get("editor") or tab.get("multae")
         if page is not None and getattr(page, "dirty", False):
             name = getattr(page, "path", "文件")
+            if tab.get("multae") is not None:
+                message = f"{name} 还有未保存的 packet 修改。关闭会丢弃这些修改。"
+            else:
+                message = f"{name} 还有未保存的修改。关闭会丢弃这些修改（草稿仍可恢复）。"
             self._confirm(
                 "未保存的修改",
-                f"{name} 还有未保存的修改。关闭会丢弃这些修改（草稿仍可恢复）。",
+                message,
                 lambda: self._close_tab_now(index),
                 yes="放弃并关闭",
             )
@@ -2683,6 +2688,12 @@ class Window(Gtk.ApplicationWindow):
         open_btn.set_halign(Gtk.Align.START)
         open_btn.connect("clicked", lambda _b, p=path, m=f["mime"]: self._open_external(p, m))
         top.append(open_btn)
+        if path.suffix.lower() == ".multae" or (f["mime"] or "") == "application/x-multae":
+            multae_btn = Gtk.Button(label="打开 .multae")
+            multae_btn.add_css_class("suggested-action")
+            multae_btn.set_tooltip_text("在内置多模态查看/编辑标签页中打开")
+            multae_btn.connect("clicked", lambda _b, p=path: self._open_multae(p))
+            top.append(multae_btn)
         if (f["mime"] or "").startswith("text/") or path.suffix.lower() in (".md", ".markdown"):
             edit_btn = Gtk.Button(label="编辑")
             edit_btn.set_tooltip_text("在内置 Markdown 编辑器中打开")
@@ -2960,6 +2971,49 @@ class Window(Gtk.ApplicationWindow):
             if tab.get("editor_path") == path:
                 tab["title"] = title
                 self._refresh_tabbar()
+                return
+
+    def _open_multae(self, path: Path | str) -> None:
+        target = str(Path(path).expanduser().resolve(strict=False))
+        for index, tab in enumerate(self.tabs):
+            if tab.get("multae_path") == target:
+                self._switch_tab(index)
+                return
+        try:
+            from .multae_view import MultaeView
+
+            page = MultaeView(self, Path(target))
+        except Exception as exc:
+            self._error(f"打开 .multae 失败：{exc}")
+            return
+        self._new_tab(page.tab_title(), f"multae:{target}", page)
+        if not self.tabs:
+            return
+        tab = self.tabs[-1]
+        tab["multae_path"] = target
+        tab["multae"] = page
+        page.on_title_changed = lambda title, p=target: self._set_multae_tab_title(p, title)
+        self._set_multae_tab_title(target, page.tab_title())
+
+    def _set_multae_tab_title(self, path: str, title: str) -> None:
+        for tab in self.tabs:
+            if tab.get("multae_path") == path:
+                tab["title"] = title
+                self._refresh_tabbar()
+                return
+
+    def _request_close_multae(self, path: Path | str) -> None:
+        target = str(Path(path).expanduser().resolve(strict=False))
+        for index, tab in enumerate(self.tabs):
+            if tab.get("multae_path") == target:
+                self._close_tab(index)
+                return
+
+    def _force_close_multae(self, path: Path | str) -> None:
+        target = str(Path(path).expanduser().resolve(strict=False))
+        for index, tab in enumerate(self.tabs):
+            if tab.get("multae_path") == target:
+                self._close_tab_now(index)
                 return
 
     def _request_close_editor(self, path: Path | str) -> None:
@@ -4997,6 +5051,11 @@ class App(Gtk.Application):
             if index + 1 < len(sys.argv):
                 path = sys.argv[index + 1]
                 GLib.timeout_add(300, lambda p=path: (self.window._open_editor(p), False)[1])
+        if "--multae" in sys.argv:
+            index = sys.argv.index("--multae")
+            if index + 1 < len(sys.argv):
+                path = sys.argv[index + 1]
+                GLib.timeout_add(300, lambda p=path: (self.window._open_multae(p), False)[1])
         if "--positions" in sys.argv:
             index = sys.argv.index("--positions")
             if index + 1 < len(sys.argv):

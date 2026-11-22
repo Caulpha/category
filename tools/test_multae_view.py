@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""GUI smoke test for the built-in .multae tab.
+
+Run under a display (or ``xvfb-run -a``):
+
+    xvfb-run -a .venv/bin/python tools/test_multae_view.py
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+import sys
+import tempfile
+import traceback
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+os.environ.setdefault(
+    "GI_TYPELIB_PATH", str(ROOT / "category_app" / "vendor" / "girepository-1.0")
+)
+
+from gi.repository import GLib  # noqa: E402
+
+from category_app.app import App  # noqa: E402
+from category_app.multae import MultaeReader, NewPacket, write_multae  # noqa: E402
+
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+
+
+def main() -> int:
+    tmp = tempfile.TemporaryDirectory(prefix="multae-view-test-")
+    root = Path(tmp.name)
+    path = root / "book.multae"
+    write_multae(
+        path,
+        [
+            NewPacket(data=b"# Title\n\nbody\n", format="text/markdown", role="body", packet_id=1),
+            NewPacket(data=b"plain\n", format="text/plain", role="caption", packet_id=2),
+            NewPacket(data=PNG, format="image/png", role="cover", packet_id=3),
+        ],
+    )
+    os.environ["CATEGORY_CONFIG"] = str(root / "config.json")
+    os.environ["CATEGORY_HISTORY_DIR"] = str(root / "history")
+    os.environ["CATEGORY_GUI_APP_ID"] = f"local.category.multaeview.t{os.getpid():x}"
+
+    app = App()
+    failures: list[str] = []
+
+    def check(condition: bool, message: str) -> None:
+        if not condition:
+            failures.append(message)
+            print("FAIL", message)
+
+    def run() -> bool:
+        try:
+            window = app.window
+            assert window is not None
+            window.config.data.setdefault("editor", {})["vim_mode"] = True
+            window._open_multae(path)
+            tab = next(
+                (t for t in window.tabs if t.get("multae_path") == str(path.resolve())),
+                None,
+            )
+            check(tab is not None, "tab opened")
+            if tab is None:
+                return False
+            view = tab["multae"]
+            check(len(view.reader.packets) == 3, "packet count")
+            view._select_packet(1)
+            check(view._source_buffer is not None, "text buffer")
+            buffer = view._source_buffer
+            buffer.set_text("# Changed\n")
+            check(view.dirty, "dirty after edit")
+            check(view.tab_title().endswith("●"), "dirty title marker")
+            view._save_text()
+            check(not view.dirty, "clean after save")
+            with MultaeReader(path) as reader:
+                check(reader.read_packet(1) == b"# Changed\n", "text saved to file")
+
+            opened: list[tuple[str, str]] = []
+            window._open_external = lambda p, m: opened.append((str(p), m))
+            view._select_packet(1)
+            view._source_buffer.set_text("# draft\n")
+            view._open_external_selected()
+            check(bool(opened), "external export")
+            if opened:
+                external = Path(opened[0][0])
+                external.write_text("# external\n", encoding="utf-8")
+                view._apply_external()
+                with MultaeReader(path) as reader:
+                    check(reader.read_packet(1) == b"# external\n", "external apply")
+
+            view._select_packet(3)
+            check(view._current_page is not None, "image page")
+            view._select_packet(1)
+            check(view._vim is not None, "vim engine")
+            view._source_buffer.set_text("# dirty\n")
+            for char in ":q!":
+                view._vim.handle_key(char)
+            view._vim.handle_key("Return")
+            check(not any(t.get("multae_path") == str(path.resolve()) for t in window.tabs), "vim q! closes")
+            if window.tabs:
+                window._close_tab_now(window.tabs.index(tab))
+            check(not window.tabs, "tab closed")
+        except Exception:
+            traceback.print_exc()
+            failures.append("exception")
+        finally:
+            app.quit()
+        return False
+
+    GLib.timeout_add(700, run)
+    app.run([sys.argv[0]])
+    tmp.cleanup()
+    if failures:
+        print(f"multae view FAILED ({len(failures)})")
+        return 1
+    print("multae view ok")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

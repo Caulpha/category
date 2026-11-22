@@ -61,7 +61,10 @@ python3 -m category_app.app --editor path/to/file.md
 ```bash
 python3 tools/multae_cli.py list book.multae
 python3 tools/multae_cli.py verify book.multae
+python3 -m category_app.app --multae book.multae
 ```
+
+文件页对 `.multae` 显示「打开 .multae」，打开内置查看/编辑标签页：文本 packet 可在标签页编辑并保存，Markdown 有 KaTeX/代码预览，图片直接显示，外部媒体用「用外部程序打开」后再「应用外部修改」写回。
 
 ## 验收
 
@@ -71,6 +74,7 @@ CATEGORY_DSN=... PYTHONPATH=. python3 tools/acceptance.py            # 外键不
 xvfb-run -a python3 tools/test_vim.py                                # Vim 引擎断言
 python3 tools/test_history.py                                        # 快照/保留/草稿断言
 python3 tools/test_multae.py                                         # .multae 容器读写/损坏检测/CLI 断言
+xvfb-run -a .venv/bin/python tools/test_multae_view.py               # .multae 标签页冒烟测试
 ```
 
 ## 基线

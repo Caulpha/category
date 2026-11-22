@@ -132,6 +132,21 @@ python3 tools/multae_cli.py replace book.multae 1 new.md --mime text/markdown
 python3 tools/multae_cli.py append book.multae photo.jpg --role cover
 ```
 
+## 在 category 中查看/编辑
+
+```bash
+python3 -m category_app.app --multae book.multae
+```
+
+文件页对 `.multae` 显示「打开 .multae」，打开内置标签页。左侧是 packet 列表，右侧按 MIME 显示：
+
+- 文本 packet：GtkSourceView 编辑，Ctrl+S/「保存」写回；Markdown 同时显示 WebKit 预览（KaTeX、Pygments 代码高亮、代码复制）；
+- 图片：直接显示；
+- 音频/视频：v0 不在标签页内播放，显示信息并用「用外部程序打开」交给外部播放器；
+- 未知格式：显示信息，外部打开。
+
+外部编辑流程：导出当前 packet 到私有临时文件 → 外部程序修改 → 返回标签页点「应用外部修改」→ 重新读取并原子替换。工具栏「校验」检查全部 CRC；「重新载入」从磁盘重读。关闭有未保存文本修改的标签页会确认。
+
 ## v0 限制
 
 - 不压缩、不加密；
