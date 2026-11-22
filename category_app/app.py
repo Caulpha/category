@@ -57,6 +57,8 @@ class Window(Gtk.ApplicationWindow):
             ".status-label { font-size: 0.98em; font-weight: 700; }\n"
             ".self-ref { font-weight: 700; color: #3584e4; }\n"
             ".jump-target { font-weight: 700; }\n"
+            ".triple-frame { border: 1px solid alpha(currentColor, 0.22); border-radius: 10px; padding: 2px 3px; }\n"
+            ".triple-frame entry { border: none; box-shadow: none; background: transparent; }\n"
             "row.kb-tag-hit { background-color: #dbe9fb; color: #000000; }\n"
             "row.kb-tag-hit:selected { background-color: #cfe1fa; color: #000000; }\n"
             ".repeat-folder-mask { background-color: @theme_bg_color; }\n"
@@ -3568,6 +3570,7 @@ class Window(Gtk.ApplicationWindow):
         expand_btn.set_can_focus(False)
         entry_row.append(expand_btn)
         field._expand_btn = expand_btn
+        field._entry_row = entry_row
         field.append(entry_row)
         field.append(scroller)
 
@@ -3897,7 +3900,7 @@ class Window(Gtk.ApplicationWindow):
 
     def _add_dialog(self, tab: str = "tag", mode: int = 0) -> None:
         win = Gtk.Window(transient_for=self, modal=True, title="添加")
-        win.set_default_size(600, 430)
+        win.set_default_size(880, 520)
         header = Gtk.HeaderBar()
         win.set_titlebar(header)
         stack = Gtk.Stack()
@@ -3976,40 +3979,42 @@ class Window(Gtk.ApplicationWindow):
         file_tag_page.append(ft_tag)
         forms.add_titled(file_tag_page, "file_tag", "文件 · 标签")
 
-        ff_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        ff_page = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         ff_page.set_valign(Gtk.Align.START)
-        ff_grid = Gtk.Grid(column_spacing=16, row_spacing=6)
+        ff_tag = self._candidate_entry("tag", "关系标签")
         ff_src = self._candidate_entry("file", "文件 A")
         ff_dst = self._candidate_entry("file", "文件 B")
+        for fld in (ff_tag, ff_src, ff_dst):
+            fld.set_hexpand(True)
+        for fld in (ff_src, ff_dst):
+            fld._entry_row.add_css_class("triple-frame")
         ff_arrow = Gtk.Label(label="→")
         ff_arrow.add_css_class("title-2")
-        ff_arrow.set_valign(Gtk.Align.START)
-        ff_arrow.set_margin_top(8)
-        ff_tag = self._candidate_entry("tag", "关系标签")
-        ff_grid.attach(ff_src, 0, 0, 1, 1)
-        ff_grid.attach(ff_arrow, 1, 0, 1, 1)
-        ff_grid.attach(ff_dst, 2, 0, 1, 1)
-        ff_grid.attach(Gtk.Label(label="标签", xalign=0), 1, 1, 1, 1)
-        ff_grid.attach(ff_tag, 1, 2, 1, 1)
-        ff_page.append(ff_grid)
+        ff_arrow.set_valign(Gtk.Align.CENTER)
+        ff_page.append(ff_tag)
+        ff_page.append(Gtk.Label(label=":"))
+        ff_page.append(ff_src)
+        ff_page.append(ff_arrow)
+        ff_page.append(ff_dst)
         forms.add_titled(ff_page, "file_file_tag", "文件 → 文件 · 标签")
 
-        tt_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        tt_page = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         tt_page.set_valign(Gtk.Align.START)
-        tt_grid = Gtk.Grid(column_spacing=16, row_spacing=6)
+        tt_tag = self._candidate_entry("tag", "关系标签")
         tt_src = self._candidate_entry("tag", "标签 A")
         tt_dst = self._candidate_entry("tag", "标签 B")
+        for fld in (tt_tag, tt_src, tt_dst):
+            fld.set_hexpand(True)
+        for fld in (tt_src, tt_dst):
+            fld._entry_row.add_css_class("triple-frame")
         tt_arrow = Gtk.Label(label="→")
         tt_arrow.add_css_class("title-2")
-        tt_arrow.set_valign(Gtk.Align.START)
-        tt_arrow.set_margin_top(8)
-        tt_tag = self._candidate_entry("tag", "关系标签")
-        tt_grid.attach(tt_src, 0, 0, 1, 1)
-        tt_grid.attach(tt_arrow, 1, 0, 1, 1)
-        tt_grid.attach(tt_dst, 2, 0, 1, 1)
-        tt_grid.attach(Gtk.Label(label="标签", xalign=0), 1, 1, 1, 1)
-        tt_grid.attach(tt_tag, 1, 2, 1, 1)
-        tt_page.append(tt_grid)
+        tt_arrow.set_valign(Gtk.Align.CENTER)
+        tt_page.append(tt_tag)
+        tt_page.append(Gtk.Label(label=":"))
+        tt_page.append(tt_src)
+        tt_page.append(tt_arrow)
+        tt_page.append(tt_dst)
         forms.add_titled(tt_page, "tag_tag_tag", "标签 → 标签 · 标签")
 
         # 简化：直接监听 changed 更新箭头
