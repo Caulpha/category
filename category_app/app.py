@@ -662,15 +662,12 @@ class Window(Gtk.ApplicationWindow):
         tree_head = Gtk.Label(label="搜索树", xalign=0)
         tree_head.add_css_class("dim-label")
         page.append(tree_head)
-        page.append(self.tree_box)
+        tree_scroll = Gtk.ScrolledWindow()
+        tree_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        tree_scroll.set_vexpand(True)
+        tree_scroll.set_child(self.tree_box)
+        page.append(tree_scroll)
         self._render_search_tree()
-
-        self.search_results = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        sw = Gtk.ScrolledWindow()
-        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        sw.set_vexpand(True)
-        sw.set_child(self.search_results)
-        page.append(sw)
         self._search_root = page
         return page
 
@@ -834,7 +831,6 @@ class Window(Gtk.ApplicationWindow):
                 self.search_expanded.discard(item.get("id", ""))
             if affects_current:
                 self.current_search_node = None
-                self._clear_search_results()
                 self.status.set_text("搜索节点已删除")
             self._save_search_tree()
             self._render_search_tree()
@@ -896,7 +892,6 @@ class Window(Gtk.ApplicationWindow):
 
     def _do_search(self) -> None:
         q = self.search_entry.get_text().strip()
-        self._clear_search_results()
         if not q:
             self.status.set_text("搜索内容为空")
             return
@@ -924,13 +919,6 @@ class Window(Gtk.ApplicationWindow):
             self._start_semantic_search(q)
         else:
             self._render_search_results(basic, related, positions, [])
-
-    def _clear_search_results(self) -> None:
-        child = self.search_results.get_first_child()
-        while child is not None:
-            nxt = child.get_next_sibling()
-            self.search_results.remove(child)
-            child = nxt
 
     def _start_semantic_search(self, query: str) -> None:
         self._semantic_seq = getattr(self, "_semantic_seq", 0) + 1
@@ -967,6 +955,8 @@ class Window(Gtk.ApplicationWindow):
         last = getattr(self, "_last_search", None)
         if not last or last.get("q") != query or not self.semantic_star.get_active():
             return False
+        if not self._search_tab_current():
+            return False
         if error:
             self.status.set_text(error)
             self._render_search_results(last["basic"], last["related"], last["positions"], [])
@@ -985,7 +975,7 @@ class Window(Gtk.ApplicationWindow):
         self.semantic_spinner.stop()
         self.semantic_spinner.set_visible(False)
         last = getattr(self, "_last_search", None)
-        if last:
+        if last and self._search_tab_current():
             self._render_search_results(last["basic"], last["related"], last["positions"], [])
 
     def _render_search_results(
@@ -997,7 +987,11 @@ class Window(Gtk.ApplicationWindow):
         *,
         pending: bool = False,
     ) -> None:
-        self._clear_search_results()
+        target = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        target.set_margin_start(12)
+        target.set_margin_end(12)
+        target.set_margin_top(8)
+        target.set_margin_bottom(10)
         q = self.search_entry.get_text().strip()
         sem_files = [h for h in semantic_hits if h.get("kind") == "file"]
         sem_names = [h for h in semantic_hits if h.get("kind") == "tag_name"]
@@ -1036,41 +1030,48 @@ class Window(Gtk.ApplicationWindow):
                 btn.set_halign(Gtk.Align.START)
                 btn.connect("clicked", lambda _b, h=handler: h())
                 flow.append(btn)
-            self.search_results.append(flow)
+            target.append(flow)
 
         self._search_add_header(
+            target,
             f"文件：模糊（{len(basic['files'])}）· 语义（{len(sem_files)}）"
         )
-        chips([((f["original_name"] or f["rel_path"]), lambda fid=int(f["file_id"]): self._open_file(fid)) for f in basic["files"]])
-        chips([(score_text(h), lambda fid=int(h["id"]): self._open_file(fid)) for h in sem_files])
+        chips([((f["original_name"] or f["rel_path"]), lambda fid=int(f["file_id"]): self._open_file_new_tab(fid)) for f in basic["files"]])
+        chips([(score_text(h), lambda fid=int(h["id"]): self._open_file_new_tab(fid)) for h in sem_files])
 
         self._search_add_header(
+            target,
             f"标签：名称模糊（{len(basic.get('tags_name', []))}）· 名称语义（{len(sem_names)}）"
             f"· 备注模糊（{len(basic.get('tags_info', []))}）· 备注语义（{len(sem_infos)}）"
         )
-        chips([(t["tag_name"], lambda tid=int(t["tag_id"]): self._open_tag(tid)) for t in basic.get("tags_name", [])])
-        chips([(f"{names.get(int(h['id']), h.get('text', ''))} · {h['score']:.3f}", lambda tid=int(h["id"]): self._open_tag(tid)) for h in sem_names])
-        chips([(t["tag_name"], lambda tid=int(t["tag_id"]): self._open_tag(tid)) for t in basic.get("tags_info", [])])
-        chips([(f"{names.get(int(h['id']), h.get('text', ''))} · {h['score']:.3f}", lambda tid=int(h["id"]): self._open_tag(tid)) for h in sem_infos])
+        chips([(t["tag_name"], lambda tid=int(t["tag_id"]): self._open_tag_new_tab(tid)) for t in basic.get("tags_name", [])])
+        chips([(f"{names.get(int(h['id']), h.get('text', ''))} · {h['score']:.3f}", lambda tid=int(h["id"]): self._open_tag_new_tab(tid)) for h in sem_names])
+        chips([(t["tag_name"], lambda tid=int(t["tag_id"]): self._open_tag_new_tab(tid)) for t in basic.get("tags_info", [])])
+        chips([(f"{names.get(int(h['id']), h.get('text', ''))} · {h['score']:.3f}", lambda tid=int(h["id"]): self._open_tag_new_tab(tid)) for h in sem_infos])
 
         order = [("file_tag", "（文件, 标签）"), ("file_file_tag", "（文件, 文件, 标签）"), ("tag_tag_tag", "（标签, 标签, 标签）")]
         if positions:
             for key, label in order:
                 group = [item for item in related if item.get("position") == key]
-                self._search_add_header(f"关系 {label}（{len(group)}）")
+                self._search_add_header(target, f"关系 {label}（{len(group)}）")
                 chips([
                     (f"{item['name']} · {item['detail']}",
-                     (lambda i=int(item["id"]): self._open_file(i)) if item["kind"] == "file" else (lambda i=int(item["id"]): self._open_tag(i)))
+                     (lambda i=int(item["id"]): self._open_file_new_tab(i)) if item["kind"] == "file" else (lambda i=int(item["id"]): self._open_tag_new_tab(i)))
                     for item in group
                 ])
         elif related:
-            self._search_add_header(f"关系结果（{len(related)}）")
+            self._search_add_header(target, f"关系结果（{len(related)}）")
             chips([
                 (f"{item['name']} · {item['detail']}",
-                 (lambda i=int(item["id"]): self._open_file(i)) if item["kind"] == "file" else (lambda i=int(item["id"]): self._open_tag(i)))
+                 (lambda i=int(item["id"]): self._open_file_new_tab(i)) if item["kind"] == "file" else (lambda i=int(item["id"]): self._open_tag_new_tab(i)))
                 for item in related
             ])
 
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_vexpand(True)
+        scroller.set_child(target)
+        self._show_search_tab(scroller, f"搜索：{q}" if q else "搜索")
         if pending:
             self.status.set_text(
                 f"「{q}」：{len(basic['files'])} 个文件 · {len(basic['tags'])} 个标签 · "
@@ -1156,11 +1157,11 @@ class Window(Gtk.ApplicationWindow):
 
         walk(self.search_nodes, None)
 
-    def _search_add_header(self, text: str) -> None:
+    def _search_add_header(self, box: Gtk.Box, text: str) -> None:
         label = Gtk.Label(label=text, xalign=0)
         label.add_css_class("heading")
         label.set_margin_top(6)
-        self.search_results.append(label)
+        box.append(label)
 
     # -- 虚目录 -------------------------------------------------------
     def _section_row(self, text: str, depth: int, key: str | None = None, on_add=None) -> None:
@@ -2273,6 +2274,36 @@ class Window(Gtk.ApplicationWindow):
 
     def _open_file(self, file_id: int) -> None:
         self._navigate_to({"kind": "file", "id": file_id}, new_tab=False)
+
+    def _open_file_new_tab(self, file_id: int) -> None:
+        self._navigate_to({"kind": "file", "id": file_id}, new_tab=True)
+
+    def _open_tag_new_tab(self, tag_id: int) -> None:
+        self._navigate_to({"kind": "tag", "id": tag_id}, new_tab=True)
+
+    def _show_search_tab(self, page: Gtk.Widget, title: str) -> None:
+        for index, tab in enumerate(self.tabs):
+            if tab.get("search"):
+                old = tab["page"]
+                name = self._unique_name()
+                self.stack.add_named(page, name)
+                if old.get_parent() is self.stack:
+                    self.stack.remove(old)
+                tab.update({"title": title, "page": page, "name": name, "key": "search", "side": None})
+                self.current_tab = index
+                self.stack.set_visible_child_name(name)
+                self._refresh_tabbar()
+                return
+        before = len(self.tabs)
+        self._new_tab(title, "search", page)
+        if len(self.tabs) == before:
+            self._replace_current(title, "search", page, side=None)
+        for tab in self.tabs:
+            tab["search"] = False
+        self.tabs[self.current_tab]["search"] = True
+
+    def _search_tab_current(self) -> bool:
+        return 0 <= self.current_tab < len(self.tabs) and bool(self.tabs[self.current_tab].get("search"))
 
     def _append_edges(
         self,
@@ -3614,6 +3645,12 @@ class App(Gtk.Application):
         w._do_search()
         assert w.left_stack.get_visible_child_name() == "search"
         assert w.search_nodes, "搜索树没有节点"
+        search_tabs = [t for t in w.tabs if t.get("search")]
+        assert len(search_tabs) == 1, "搜索结果应占用一个标签页"
+        w.search_entry.set_text("y")
+        w._do_search()
+        assert len([t for t in w.tabs if t.get("search")]) == 1, "重复搜索应复用结果标签页"
+        assert w.tabs[w.current_tab]["title"].endswith("y")
         node = w.search_nodes[0]
         w._add_child_node(node)
         assert node["children"]
