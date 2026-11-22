@@ -180,6 +180,50 @@ def update_file(config: Config, file_row: dict[str, Any]) -> None:
     upsert_files(config, [file_row])
 
 
+def _delete_keys(table, keys: list[str]) -> int:
+    if not keys:
+        return 0
+    quoted = ", ".join("'" + key.replace("'", "''") + "'" for key in keys)
+    table.delete(f"key IN ({quoted})")
+    return len(keys)
+
+
+def remove_entities(
+    config: Config,
+    file_ids: list[int] | tuple[int, ...] = (),
+    tag_ids: list[int] | tuple[int, ...] = (),
+) -> int:
+    """记录被注销/删除后，同步删除对应向量，避免语义搜索找回已不存在的实体。"""
+    _require(config)
+    table = _open_table(config)
+    if table is None:
+        return 0
+    keys = [f"file:{int(fid)}" for fid in file_ids]
+    for tid in tag_ids:
+        keys.append(f"tag:{int(tid)}:name")
+        keys.append(f"tag:{int(tid)}:info")
+    return _delete_keys(table, keys)
+
+
+def prune(config: Config, tags: list[dict[str, Any]], files: list[dict[str, Any]]) -> int:
+    """删除索引中已不在数据库里的实体（例如旧版本遗留的失效向量）。"""
+    _require(config)
+    table = _open_table(config)
+    if table is None:
+        return 0
+    try:
+        existing = list(table.to_arrow().column("key").to_pylist())
+    except Exception:
+        return 0
+    valid: set[str] = {f"file:{int(f['file_id'])}" for f in files}
+    for tag in tags:
+        valid.add(f"tag:{int(tag['tag_id'])}:name")
+        if (tag.get("tag_info") or "").strip():
+            valid.add(f"tag:{int(tag['tag_id'])}:info")
+    stale = [key for key in dict.fromkeys(existing) if key not in valid]
+    return _delete_keys(table, stale)
+
+
 def count(config: Any) -> int:
     """当前索引进度：表不存在或读取失败按 0 处理。"""
     try:

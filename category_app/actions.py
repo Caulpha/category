@@ -237,7 +237,7 @@ def delete_tree_records(
     conn: psycopg.Connection[Any],
     root_key: str | Path,
     rel_path: str | Path,
-) -> int:
+) -> list[int]:
     rel = Path(rel_path).as_posix().strip("/")
     rows = db.rows(
         conn,
@@ -248,7 +248,7 @@ def delete_tree_records(
         """,
         (str(root_key), rel, f"{rel}/%"),
     )
-    return len(rows)
+    return [int(row["file_id"]) for row in rows]
 
 
 def move_tree_records(

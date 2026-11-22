@@ -1320,6 +1320,29 @@ class Window(Gtk.ApplicationWindow):
         self._sem_pending = True
         GLib.timeout_add(800, self._semantic_tick)
 
+    def _forget_vectors(self, file_ids=(), tag_ids=()) -> None:
+        if not file_ids and not tag_ids:
+            return
+        if not semantic.status(self.config)["available"]:
+            return
+        try:
+            semantic.remove_entities(self.config, file_ids=list(file_ids), tag_ids=list(tag_ids))
+        except Exception as exc:
+            self.status.set_text(f"语义索引清理失败：{exc}")
+
+    def _semantic_prune(self) -> None:
+        if not semantic.status(self.config)["available"]:
+            return
+        try:
+            with db.connect() as conn:
+                tags = service.list_tags(conn)
+                files = service.list_files(conn)
+            removed = semantic.prune(self.config, tags, files)
+        except Exception:
+            return
+        if removed:
+            self.status.set_text(f"语义索引已清理 {removed} 条失效向量")
+
     def _semantic_tick(self) -> bool:
         self._sem_pending = False
         self._semantic_backfill()
@@ -1343,6 +1366,7 @@ class Window(Gtk.ApplicationWindow):
                 files = service.list_files(conn)
             semantic.upsert_tags(self.config, tags)
             semantic.upsert_files(self.config, files)
+            semantic.prune(self.config, tags, files)
         except semantic.SemanticUnavailable as exc:
             GLib.idle_add(self._semantic_backfill_done, 0, 0, f"语义搜索不可用：{exc}")
         except Exception as exc:
@@ -1856,6 +1880,7 @@ class Window(Gtk.ApplicationWindow):
         except Exception as exc:
             self._error(f"删除失败：{exc}")
             return
+        self._forget_vectors(tag_ids=[tag_id])
         if entry.get("root_id") == tag_id:
             roots = [int(x) for x in self.config.data.get("virtual_roots", []) if int(x) != tag_id]
             self.config.data["virtual_roots"] = roots
@@ -2907,22 +2932,34 @@ class Window(Gtk.ApplicationWindow):
         self._run(work, success=f"已登记：{name}")
 
     def _unregister(self, entry: dict[str, Any]) -> None:
+        file_id = int(entry["file_id"])
+
+        def apply():
+            if self._run(
+                lambda conn: actions.unregister_file(conn, file_id),
+                success=f"已注销：{entry['name']}",
+            ):
+                self._forget_vectors(file_ids=[file_id])
+
         self._confirm(
             "注销文件",
             f"{entry['name']} 将从数据库中移除，磁盘文件保留。",
-            lambda: self._run(
-                lambda conn: actions.unregister_file(conn, entry["file_id"]),
-                success=f"已注销：{entry['name']}",
-            ),
+            apply,
         )
 
     def _delete(self, entry: dict[str, Any]) -> None:
         def really():
+            file_id = int(entry.get("file_id") or 0)
+            registered = bool(entry.get("registered"))
+
             def work(conn):
-                if entry.get("registered"):
-                    actions.unregister_file(conn, entry["file_id"])
+                if registered:
+                    actions.unregister_file(conn, file_id)
+
             if not self._run(work):
                 return
+            if registered and file_id:
+                self._forget_vectors(file_ids=[file_id])
             try:
                 Path(entry["path"]).unlink()
             except OSError as exc:
@@ -3994,10 +4031,14 @@ class Window(Gtk.ApplicationWindow):
             import shutil
             root = self._root_for(path)
             rel = path.relative_to(root)
+            removed: list[int] = []
+
             def work(conn):
-                actions.delete_tree_records(conn, root, rel)
+                removed.extend(actions.delete_tree_records(conn, root, rel))
+
             if not self._run(work):
                 return
+            self._forget_vectors(file_ids=removed)
             try:
                 shutil.rmtree(path)
             except OSError as exc:
@@ -4120,8 +4161,11 @@ class App(Gtk.Application):
         state = semantic.status(cfg)
         enabled = bool(cfg.data.get("semantic", {}).get("enabled"))
         indexed = bool(cfg.data.get("semantic", {}).get("indexed"))
-        if state["available"] and enabled and (not indexed or semantic.count(cfg) == 0):
-            self.window._semantic_backfill()
+        if state["available"] and enabled:
+            if not indexed or semantic.count(cfg) == 0:
+                self.window._semantic_backfill()
+            else:
+                self.window._semantic_prune()
         return False
 
     def _open_settings(self) -> bool:
