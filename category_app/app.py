@@ -107,6 +107,7 @@ class Window(Gtk.ApplicationWindow):
         menu.set_margin_top(6); menu.set_margin_bottom(6)
         menu.set_margin_start(6); menu.set_margin_end(6)
         for label, handler in (
+            ("新建标签 / 关系…", lambda: self._add_dialog()),
             ("新建文件", lambda: self._new_file()),
             ("新建目录", lambda: self._new_dir()),
             ("添加目录…", lambda: self._add_dir()),
@@ -2297,6 +2298,401 @@ class Window(Gtk.ApplicationWindow):
         if entries:
             next(iter(entries.values())).grab_focus()
 
+    # -- 新建标签与关系 -----------------------------------------------
+    def _candidate_entry(self, kind: str, placeholder: str = "", on_pick=None) -> Gtk.Entry:
+        entry = Gtk.Entry()
+        entry.set_placeholder_text(placeholder)
+        entry.set_valign(Gtk.Align.CENTER)
+        entry.set_vexpand(False)
+        store = Gtk.ListStore(str, int, str)
+        comp = Gtk.EntryCompletion(model=store)
+        comp.set_text_column(0)
+        comp.set_minimum_key_length(1)
+        comp.set_popup_completion(True)
+        entry.set_completion(comp)
+        entry._sel = None  # type: ignore[attr-defined]
+        state = {"seq": 0}
+
+        def picked(_comp, model, tree_iter) -> bool:
+            entry._sel = (int(model[tree_iter][1]), model[tree_iter][0])  # type: ignore[attr-defined]
+            if on_pick is not None:
+                on_pick(entry._sel[0], entry._sel[1])  # type: ignore[attr-defined]
+            return False
+
+        comp.connect("match-selected", picked)
+
+        def fill(text: str) -> None:
+            store.clear()
+            try:
+                with db.connect() as conn:
+                    result = service.basic_search(conn, text)
+            except Exception:
+                return
+            items = result["files"] if kind == "file" else result["tags"]
+            for item in items[:12]:
+                if kind == "file":
+                    name = item["original_name"] or item["rel_path"]
+                    detail = item["rel_path"]
+                    ident = int(item["file_id"])
+                else:
+                    name = item["tag_name"]
+                    detail = item.get("tag_info") or ""
+                    ident = int(item["tag_id"])
+                store.append([name, ident, detail])
+
+        def changed(_entry) -> None:
+            text = entry.get_text().strip()
+            if entry._sel is not None and text != entry._sel[1]:  # type: ignore[attr-defined]
+                entry._sel = None  # type: ignore[attr-defined]
+            if not text:
+                store.clear()
+                return
+            state["seq"] += 1
+            seq = state["seq"]
+
+            def later() -> bool:
+                if state["seq"] == seq:
+                    fill(text)
+                return False
+
+            GLib.timeout_add(180, later)
+
+        entry.connect("changed", changed)
+        return entry
+
+    def _pick_file(self, entry: Gtk.Entry) -> int:
+        sel = getattr(entry, "_sel", None)
+        if sel is None or entry.get_text().strip() != sel[1]:
+            raise actions.ActionError("请先从候选中选择文件")
+        return int(sel[0])
+
+    def _pick_tag(self, entry: Gtk.Entry) -> int:
+        sel = getattr(entry, "_sel", None)
+        if sel is None or entry.get_text().strip() != sel[1]:
+            raise actions.ActionError("请先从候选中选择标签")
+        return int(sel[0])
+
+    def _tag_or_prompt(self, entry: Gtk.Entry) -> int | None:
+        try:
+            return self._pick_tag(entry)
+        except actions.ActionError:
+            name = entry.get_text().strip()
+            if not name:
+                self._error("请选择标签，或输入新标签名后新建")
+                return None
+            self._confirm(
+                "新建标签",
+                f"没有选中的标签「{name}」，要新建它吗？",
+                yes="新建",
+                on_yes=lambda: self._tag_create_dialog(
+                    initial_name=name,
+                    on_created=lambda tid, tname: (
+                        entry.set_text(tname),
+                        setattr(entry, "_sel", (tid, tname)),
+                    ),
+                ),
+            )
+            return None
+
+    def _tag_create_dialog(self, *, initial_name: str = "", on_created=None) -> None:
+        win = Gtk.Window(transient_for=self, modal=True, title="新建标签")
+        win.set_default_size(420, 320)
+        header = Gtk.HeaderBar()
+        win.set_titlebar(header)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12); box.set_margin_bottom(12)
+        box.set_margin_start(12); box.set_margin_end(12)
+        name_entry = Gtk.Entry(placeholder_text="标签名", text=initial_name)
+        info_entry = Gtk.Entry(placeholder_text="备注（可选）")
+        box.append(Gtk.Label(label="标签名", xalign=0)); box.append(name_entry)
+        box.append(Gtk.Label(label="备注", xalign=0)); box.append(info_entry)
+        flags_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        checks = {}
+        for key, label in (
+            ("transitive", "可传递"),
+            ("reflexive", "自反"),
+            ("is_symmetric", "对称"),
+            ("is_belong", "属于"),
+        ):
+            check = Gtk.CheckButton(label=label)
+            checks[key] = check
+            flags_box.append(check)
+        box.append(Gtk.Label(label="作为关系时", xalign=0)); box.append(flags_box)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        buttons.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label="取消")
+        create = Gtk.Button(label="新建")
+        create.add_css_class("suggested-action")
+        buttons.append(cancel); buttons.append(create)
+        box.append(buttons)
+        win.set_child(box)
+
+        def commit() -> None:
+            name = name_entry.get_text().strip()
+            if not name:
+                self._error("标签名不能为空")
+                return
+            flags = {key: check.get_active() for key, check in checks.items()}
+            info = info_entry.get_text().strip() or None
+            try:
+                with db.connect() as conn, conn.transaction():
+                    existing = actions.find_tag_by_name(conn, name)
+                    if existing is not None:
+                        tag_id = int(existing["tag_id"])
+                    elif any(flags.values()):
+                        tag_id = actions.create_relation_tag(conn, name, **flags, info=info)
+                    else:
+                        tag_id = actions.create_tag(conn, name, info)
+            except Exception as exc:
+                self._error(str(exc))
+                return
+            self._invalidate_search_cache()
+            win.close()
+            if on_created is not None:
+                on_created(tag_id, name)
+
+        cancel.connect("clicked", lambda _b: win.close())
+        create.connect("clicked", lambda _b: commit())
+        win.present()
+
+    def _add_dialog(self, tab: str = "tag", mode: int = 0) -> None:
+        win = Gtk.Window(transient_for=self, modal=True, title="添加")
+        win.set_default_size(600, 430)
+        header = Gtk.HeaderBar()
+        win.set_titlebar(header)
+        stack = Gtk.Stack()
+        stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        switcher = Gtk.StackSwitcher(stack=stack)
+        header.set_title_widget(switcher)
+        close_btn = Gtk.Button(label="关闭")
+        header.pack_end(close_btn)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        outer.set_margin_top(12); outer.set_margin_bottom(12)
+        outer.set_margin_start(14); outer.set_margin_end(14)
+
+        # 标签页
+        tag_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        tag_name = Gtk.Entry(placeholder_text="标签名")
+        tag_info = Gtk.Entry(placeholder_text="备注（可选）")
+        tag_flags = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        tag_checks = {}
+        for key, label in (
+            ("transitive", "可传递"), ("reflexive", "自反"),
+            ("is_symmetric", "对称"), ("is_belong", "属于"),
+        ):
+            check = Gtk.CheckButton(label=label)
+            tag_checks[key] = check
+            tag_flags.append(check)
+        tag_btn = Gtk.Button(label="新建标签")
+        tag_btn.add_css_class("suggested-action")
+        tag_btn.set_halign(Gtk.Align.END)
+        tag_page.append(Gtk.Label(label="标签名", xalign=0)); tag_page.append(tag_name)
+        tag_page.append(Gtk.Label(label="备注", xalign=0)); tag_page.append(tag_info)
+        tag_page.append(Gtk.Label(label="作为关系时", xalign=0)); tag_page.append(tag_flags)
+        tag_page.append(tag_btn)
+        stack.add_titled(tag_page, "tag", "标签")
+
+        def create_tag_inline() -> None:
+            name = tag_name.get_text().strip()
+            if not name:
+                self._error("标签名不能为空")
+                return
+            flags = {key: check.get_active() for key, check in tag_checks.items()}
+            info = tag_info.get_text().strip() or None
+            try:
+                with db.connect() as conn, conn.transaction():
+                    existing = actions.find_tag_by_name(conn, name)
+                    if existing is not None:
+                        tag_id = int(existing["tag_id"])
+                    elif any(flags.values()):
+                        tag_id = actions.create_relation_tag(conn, name, **flags, info=info)
+                    else:
+                        tag_id = actions.create_tag(conn, name, info)
+            except Exception as exc:
+                self._error(str(exc))
+                return
+            self._invalidate_search_cache()
+            self.status.set_text(f"已新建标签「{name}」")
+            win.close()
+
+        tag_btn.connect("clicked", lambda _b: create_tag_inline())
+
+        # 关系页
+        rel_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        modes = Gtk.DropDown.new_from_strings([
+            "文件 · 标签",
+            "文件 → 文件 · 标签",
+            "标签 → 标签 · 标签",
+        ])
+        forms = Gtk.Stack()
+        forms.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+
+        file_tag_page = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        file_tag_page.set_valign(Gtk.Align.START)
+        ft_file = self._candidate_entry("file", "文件")
+        ft_tag = self._candidate_entry("tag", "标签")
+        file_tag_page.append(ft_file)
+        file_tag_page.append(Gtk.Label(label="·"))
+        file_tag_page.append(ft_tag)
+        forms.add_titled(file_tag_page, "file_tag", "文件 · 标签")
+
+        ff_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        ff_page.set_valign(Gtk.Align.START)
+        ff_grid = Gtk.Grid(column_spacing=16, row_spacing=6)
+        ff_src = self._candidate_entry("file", "文件 A")
+        ff_dst = self._candidate_entry("file", "文件 B")
+        ff_arrow = Gtk.Label(label="→")
+        ff_arrow.add_css_class("title-2")
+        ff_tag = self._candidate_entry("tag", "关系标签")
+        ff_grid.attach(ff_src, 0, 0, 1, 1)
+        ff_grid.attach(ff_arrow, 1, 0, 1, 1)
+        ff_grid.attach(ff_dst, 2, 0, 1, 1)
+        ff_grid.attach(Gtk.Label(label="标签", xalign=0), 1, 1, 1, 1)
+        ff_grid.attach(ff_tag, 1, 2, 1, 1)
+        ff_page.append(ff_grid)
+        forms.add_titled(ff_page, "file_file_tag", "文件 → 文件 · 标签")
+
+        tt_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        tt_page.set_valign(Gtk.Align.START)
+        tt_grid = Gtk.Grid(column_spacing=16, row_spacing=6)
+        tt_src = self._candidate_entry("tag", "标签 A")
+        tt_dst = self._candidate_entry("tag", "标签 B")
+        tt_arrow = Gtk.Label(label="→")
+        tt_arrow.add_css_class("title-2")
+        tt_tag = self._candidate_entry("tag", "关系标签")
+        tt_grid.attach(tt_src, 0, 0, 1, 1)
+        tt_grid.attach(tt_arrow, 1, 0, 1, 1)
+        tt_grid.attach(tt_dst, 2, 0, 1, 1)
+        tt_grid.attach(Gtk.Label(label="标签", xalign=0), 1, 1, 1, 1)
+        tt_grid.attach(tt_tag, 1, 2, 1, 1)
+        tt_page.append(tt_grid)
+        forms.add_titled(tt_page, "tag_tag_tag", "标签 → 标签 · 标签")
+
+        # 简化：直接监听 changed 更新箭头
+        def arrow_updater(tag_entry: Gtk.Entry, arrow: Gtk.Label):
+            def update(*_args) -> None:
+                sel = getattr(tag_entry, "_sel", None)
+                if not sel:
+                    arrow.set_text("→")
+                    return
+                try:
+                    with db.connect() as conn:
+                        flags = actions.relation_flags(conn, int(sel[0]))
+                except Exception:
+                    flags = None
+                arrow.set_text("↔" if (flags and flags.get("is_symmetric")) else "→")
+            tag_entry.connect("changed", update)
+            return update
+
+        arrow_updater(ff_tag, ff_arrow)
+        arrow_updater(tt_tag, tt_arrow)
+
+        rel_page.append(modes)
+        rel_page.append(forms)
+        rel_btn = Gtk.Button(label="添加关系")
+        rel_btn.add_css_class("suggested-action")
+        rel_btn.set_halign(Gtk.Align.END)
+        rel_page.append(rel_btn)
+        stack.add_titled(rel_page, "relation", "关系")
+        outer.append(stack)
+        win.set_child(outer)
+
+        def switch_mode(*_args) -> None:
+            forms.set_visible_child_name([
+                "file_tag", "file_file_tag", "tag_tag_tag",
+            ][modes.get_selected()])
+        modes.connect("notify::selected", switch_mode)
+
+        def add_relation() -> None:
+            mode = modes.get_selected()
+            try:
+                if mode == 0:
+                    file_id = self._pick_file(ft_file)
+                    tag_id = self._tag_or_prompt(ft_tag)
+                    if tag_id is None:
+                        return
+                elif mode == 1:
+                    src = self._pick_file(ff_src)
+                    dst = self._pick_file(ff_dst)
+                    rel = self._tag_or_prompt(ff_tag)
+                    if rel is None:
+                        return
+                else:
+                    src = self._tag_or_prompt(tt_src)
+                    if src is None:
+                        return
+                    dst = self._tag_or_prompt(tt_dst)
+                    if dst is None:
+                        return
+                    rel = self._tag_or_prompt(tt_tag)
+                    if rel is None:
+                        return
+            except actions.ActionError as exc:
+                self._error(str(exc))
+                return
+            try:
+                with db.connect() as conn, conn.transaction():
+                    if mode == 0:
+                        actions.add_tag_to_file(conn, file_id, tag_id)
+                        text = "已添加文件-标签挂接"
+                    elif mode == 1:
+                        actions.ensure_relation(conn, rel)
+                        actions.add_file_edge(conn, src, dst, rel)
+                        text = "已添加文件-文件关系"
+                    else:
+                        actions.ensure_relation(conn, rel)
+                        actions.add_tag_edge(conn, src, dst, rel)
+                        text = "已添加标签-标签关系"
+            except actions.ActionError as exc:
+                self._error(str(exc))
+                return
+            except Exception as exc:
+                self._error(str(exc))
+                return
+            self._invalidate_search_cache()
+            self.status.set_text(text)
+            win.close()
+
+        rel_btn.connect("clicked", lambda _b: add_relation())
+        close_btn.connect("clicked", lambda _b: win.close())
+        def bind_arrow(tag_entry: Gtk.Entry, arrow: Gtk.Label) -> None:
+            def update(*_args) -> None:
+                sel = getattr(tag_entry, "_sel", None)
+                if not sel:
+                    arrow.set_text("→")
+                    return
+                try:
+                    with db.connect() as conn:
+                        flags = actions.relation_flags(conn, int(sel[0]))
+                except Exception:
+                    flags = None
+                symmetric = bool(flags and flags.get("is_symmetric"))
+                arrow.set_text("↔" if symmetric else "→")
+
+            tag_entry.connect("changed", update)
+            completion = tag_entry.get_completion()
+            if completion is not None:
+                completion.connect("match-selected", lambda *_a: (update(), False)[1])
+
+        bind_arrow(ff_tag, ff_arrow)
+        bind_arrow(tt_tag, tt_arrow)
+
+        switch_mode()
+        if mode:
+            modes.set_selected(mode)
+            switch_mode()
+        stack.set_visible_child_name(tab)
+        win.present()
+        self._add_widgets = {
+            "win": win, "mode": modes, "stack": stack, "forms": forms,
+            "ft_file": ft_file, "ft_tag": ft_tag,
+            "ff_src": ff_src, "ff_dst": ff_dst, "ff_tag": ff_tag,
+            "tt_src": tt_src, "tt_dst": tt_dst, "tt_tag": tt_tag,
+            "ff_arrow": ff_arrow, "tt_arrow": tt_arrow,
+            "add": rel_btn,
+        }
+        return win
+
     def _confirm(self, title: str, message: str, on_yes, yes: str = "删除") -> None:
         win = Gtk.Window(transient_for=self, modal=True, title=title)
         win.set_default_size(400, -1)
@@ -2608,6 +3004,13 @@ class App(Gtk.Application):
             self.window.btn_plugin.set_active(True)
         if "--rename-demo" in sys.argv:
             GLib.timeout_add(300, lambda: (self.window._do_rename_virtual(1, "微积分"), False)[1])
+        if "--add-rel" in sys.argv:
+            mode = 0
+            if "--add-mode" in sys.argv:
+                mode = int(sys.argv[sys.argv.index("--add-mode") + 1])
+            GLib.timeout_add(300, lambda: (self.window._add_dialog("relation", mode), False)[1])
+        elif "--add" in sys.argv:
+            GLib.timeout_add(300, lambda: (self.window._add_dialog(), False)[1])
         if "--settings" in sys.argv:
             GLib.timeout_add(300, self._open_settings)
         if "--open-file" in sys.argv:
@@ -2676,6 +3079,14 @@ class App(Gtk.Application):
         assert self.window is not None
         w = self.window
         w.refresh()
+        try:
+            w._pick_file(Gtk.Entry())
+            raise AssertionError("空输入应拒绝")
+        except actions.ActionError:
+            pass
+        dlg = w._add_dialog("relation", 1)
+        assert dlg is not None
+        dlg.close()
         assert w.tb_left.get_visible(), "标题栏左段应显示"
         w._show_left(False)
         assert not w.tb_left.get_visible(), "标题栏左段应随左栏收起"

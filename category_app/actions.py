@@ -282,6 +282,36 @@ def ensure_relation(
     )
 
 
+def add_file_edge(
+    conn: psycopg.Connection[Any],
+    src: int,
+    dst: int,
+    rel: int,
+) -> None:
+    if src == dst:
+        raise ActionError("文件和它自己不能建立关系")
+    db.rows(
+        conn,
+        """
+        insert into category.file_rel (src, dst, rel)
+        values (%s, %s, %s)
+        on conflict do nothing
+        """,
+        (src, dst, rel),
+    )
+
+
+def relation_flags(conn: psycopg.Connection[Any], tag_id: int) -> dict[str, Any] | None:
+    return db.one(
+        conn,
+        """
+        select transitive, reflexive, is_symmetric, is_belong
+        from category.relation where tag_id = %s
+        """,
+        (tag_id,),
+    )
+
+
 def add_tag_edge(
     conn: psycopg.Connection[Any],
     src: int,
