@@ -54,6 +54,15 @@ python3 -m category_app.app --editor path/to/file.md
 
 文件页对文本文件也有「编辑」按钮。编辑器左侧源码、右侧 Markdown/KaTeX 预览，代码块由 Pygments 高亮并可复制；设置页可开启 Vim 模式（第一版按键见 `GUI.md`）。KaTeX 与 GtkSourceView typelib 已随仓库放在 `category_app/vendor/`，无需联网；保存前会把旧内容写入应用私有历史，未保存草稿会自动保存并在重开时提示。
 
+## `.multae` 容器
+
+`.multae` 是单文件多 packet 容器：文本、图片、音频、视频作为不透明 packet 保存，viewer/editor 按 MIME 调度。v0 格式、Python API 与 CLI 见 [MULTAE.md](MULTAE.md)。
+
+```bash
+python3 tools/multae_cli.py list book.multae
+python3 tools/multae_cli.py verify book.multae
+```
+
 ## 验收
 
 ```bash
@@ -61,6 +70,7 @@ CATEGORY_CONFIG=/tmp/c.json python3 -m category_app.app --selftest   # 构建/�
 CATEGORY_DSN=... PYTHONPATH=. python3 tools/acceptance.py            # 外键不变量、各页面读取、搜索冒烟
 xvfb-run -a python3 tools/test_vim.py                                # Vim 引擎断言
 python3 tools/test_history.py                                        # 快照/保留/草稿断言
+python3 tools/test_multae.py                                         # .multae 容器读写/损坏检测/CLI 断言
 ```
 
 ## 基线

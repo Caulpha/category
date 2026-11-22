@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""Tests for the standalone .multae v0 reader/writer."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from category_app.multae import (  # noqa: E402
+    HEADER_CRC_OFFSET,
+    HEADER_SIZE,
+    HEADER_STRUCT,
+    MAGIC,
+    MultaeChecksumError,
+    MultaeFormatError,
+    MultaeNotFoundError,
+    MultaeReader,
+    NewPacket,
+    PACKET_STRUCT,
+    _header_crc,
+    append_packet,
+    replace_packet,
+    write_multae,
+)
+
+
+def _header(raw: bytes) -> tuple:
+    return HEADER_STRUCT.unpack(raw[:HEADER_SIZE])
+
+
+def _repair_header_crc(raw: bytes) -> bytes:
+    header = raw[:HEADER_SIZE]
+    payload_offset = _header(raw)[10]
+    tables = raw[HEADER_SIZE:payload_offset]
+    crc = _header_crc(header, tables)
+    data = bytearray(raw)
+    struct.pack_into("<I", data, HEADER_CRC_OFFSET, crc)
+    return bytes(data)
+
+
+def _packet_entry_offset(raw: bytes, index: int) -> int:
+    packet_offset = _header(raw)[9]
+    return packet_offset + index * PACKET_STRUCT.size
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+    path = tmp / "book.multae"
+    text = b"# hello\n\nworld\n"
+    image = b"\x89PNG\r\n\x1a\nfake-image"
+    empty = b""
+    future = b"future-payload"
+    packets = [
+        NewPacket(data=text, format="text/markdown", role="body", packet_id=10),
+        NewPacket(data=image, format="image/png", role="cover"),
+        NewPacket(data=empty, format="text/plain", role="attachment", packet_id=7),
+        NewPacket(
+            data=future,
+            format="application/x-future",
+            role="custom-role",
+        ),
+    ]
+    write_multae(path, packets)
+
+    raw = path.read_bytes()
+    header = _header(raw)
+    assert raw[:8] == MAGIC, raw[:8]
+    assert header[1] == 1, header
+    assert header[3] == HEADER_SIZE
+    assert header[4] == 4
+    assert header[5] == 4  # body, cover, attachment, custom-role
+    assert header[6] == 4
+    assert header[7] == HEADER_SIZE
+    assert header[10] <= len(raw)
+
+    with MultaeReader(path) as reader:
+        assert len(reader) == 4
+        assert [p.packet_id for p in reader.packets] == [10, 1, 7, 2]
+        assert reader.read_packet(10) == text
+        assert reader.read_packet(1) == image
+        assert reader.read_packet(7) == empty
+        assert reader.read_packet(2) == future
+        assert reader.format_of(10) == "text/markdown"
+        assert reader.role_of(10) == "body"
+        assert reader.role_of(2) == "custom-role"
+        assert "application/x-future" in reader.formats.values()
+        assert reader.verify() == 4
+        assert reader.summary()[2]["role"] == "attachment"
+
+    # streaming reads and empty containers
+    with MultaeReader(path) as reader:
+        chunks = list(reader.iter_packet(10, chunk_size=3))
+        assert b"".join(chunks) == text, chunks
+        sink = io.BytesIO()
+        assert reader.copy_packet(1, sink) == len(image)
+        assert sink.getvalue() == image
+
+    empty_path = tmp / "empty.multae"
+    write_multae(empty_path, [])
+    with MultaeReader(empty_path) as reader:
+        assert len(reader) == 0
+        assert reader.verify() == 0
+        assert reader.summary() == []
+
+    # source paths are streamed and do not have to be loaded by the caller
+    source = tmp / "large.bin"
+    large = b"0123456789abcdef" * 1000
+    source.write_bytes(large)
+    source_path = tmp / "source.multae"
+    write_multae(
+        source_path,
+        [NewPacket(source=source, format="application/octet-stream", role="attachment")],
+    )
+    with MultaeReader(source_path) as reader:
+        assert reader.read_packet(1) == large
+        assert reader.formats[reader.packets[0].format_id] == "application/octet-stream"
+
+    # extraction, replacement and append preserve order and ids
+    out = tmp / "out.bin"
+    with MultaeReader(path) as reader:
+        reader.extract(1, out)
+    assert out.read_bytes() == image
+
+    replacement = b"GIF89a-new"
+    replace_packet(path, 1, data=replacement, format="image/gif", role="diagram")
+    with MultaeReader(path) as reader:
+        assert [p.packet_id for p in reader.packets] == [10, 1, 7, 2]
+        assert reader.read_packet(1) == replacement
+        assert reader.format_of(1) == "image/gif"
+        assert reader.role_of(1) == "diagram"
+        assert reader.read_packet(10) == text
+
+    append_packet(path, data=b"audio", format="audio/mpeg", role="transcript")
+    with MultaeReader(path) as reader:
+        assert [p.packet_id for p in reader.packets] == [10, 1, 7, 2, 3]
+        assert reader.read_packet(3) == b"audio"
+        assert reader.role_of(3) == "transcript"
+
+    # unknown packet is a clean error
+    with MultaeReader(path) as reader:
+        try:
+            reader.read_packet(999)
+        except MultaeNotFoundError:
+            pass
+        else:
+            raise AssertionError("missing packet should fail")
+
+    # payload corruption is detected by verify()
+    corrupt = tmp / "corrupt.multae"
+    data = bytearray(path.read_bytes())
+    first_payload = _header(data)[10]
+    data[first_payload] ^= 1
+    corrupt.write_bytes(data)
+    with MultaeReader(corrupt) as reader:
+        try:
+            reader.verify()
+        except MultaeChecksumError:
+            pass
+        else:
+            raise AssertionError("corrupt payload should fail")
+
+    # header checksum corruption is detected at open time
+    bad_header = tmp / "bad-header.multae"
+    data = bytearray(path.read_bytes())
+    data[HEADER_CRC_OFFSET] ^= 1
+    bad_header.write_bytes(data)
+    try:
+        MultaeReader(bad_header)
+    except MultaeChecksumError:
+        pass
+    else:
+        raise AssertionError("bad header crc should fail")
+
+    # truncated payload / out of bounds
+    truncated = tmp / "truncated.multae"
+    truncated.write_bytes(path.read_bytes()[:-1])
+    try:
+        MultaeReader(truncated)
+    except MultaeFormatError:
+        pass
+    else:
+        raise AssertionError("truncated file should fail")
+
+    # an offset pointing into metadata is invalid even with a repaired header crc
+    bad_offset = tmp / "bad-offset.multae"
+    data = bytearray(path.read_bytes())
+    entry = _packet_entry_offset(data, 0)
+    struct.pack_into("<Q", data, entry + 4, 0)
+    bad_offset.write_bytes(_repair_header_crc(data))
+    try:
+        MultaeReader(bad_offset)
+    except MultaeFormatError:
+        pass
+    else:
+        raise AssertionError("offset into metadata should fail")
+
+    # duplicate packet ids are invalid
+    duplicate = tmp / "duplicate.multae"
+    data = bytearray(path.read_bytes())
+    first = _packet_entry_offset(data, 0)
+    second = _packet_entry_offset(data, 1)
+    first_id = struct.unpack_from("<I", data, first)[0]
+    struct.pack_into("<I", data, second, first_id)
+    duplicate.write_bytes(_repair_header_crc(data))
+    try:
+        MultaeReader(duplicate)
+    except MultaeFormatError:
+        pass
+    else:
+        raise AssertionError("duplicate id should fail")
+
+    # overlapping non-empty packets are invalid
+    overlap = tmp / "overlap.multae"
+    data = bytearray(path.read_bytes())
+    first = _packet_entry_offset(data, 0)
+    second = _packet_entry_offset(data, 1)
+    first_offset, first_length = struct.unpack_from("<QQ", data, first + 4)
+    struct.pack_into("<Q", data, second + 4, first_offset + max(1, first_length - 1))
+    overlap.write_bytes(_repair_header_crc(data))
+    try:
+        MultaeReader(overlap)
+    except MultaeFormatError:
+        pass
+    else:
+        raise AssertionError("overlap should fail")
+
+    # invalid format reference
+    bad_format = tmp / "bad-format.multae"
+    data = bytearray(path.read_bytes())
+    entry = _packet_entry_offset(data, 0)
+    struct.pack_into("<H", data, entry + 20, 0xFFFF)
+    bad_format.write_bytes(_repair_header_crc(data))
+    try:
+        MultaeReader(bad_format)
+    except MultaeFormatError:
+        pass
+    else:
+        raise AssertionError("unknown format should fail")
+
+    # duplicate explicit ids are rejected before writing
+    try:
+        write_multae(
+            tmp / "dup-write.multae",
+            [
+                NewPacket(data=b"a", packet_id=4),
+                NewPacket(data=b"b", packet_id=4),
+            ],
+        )
+    except Exception as exc:
+        assert "duplicate" in str(exc).lower()
+    else:
+        raise AssertionError("duplicate input ids should fail")
+
+    # exactly one data/source is required
+    for kwargs in ({}, {"data": b"x", "source": tmp / "x"}):
+        try:
+            NewPacket(**kwargs)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("bad packet input should fail")
+
+    # CLI smoke tests
+    cli = tmp / "book-cli.multae"
+    write_multae(
+        cli,
+        [
+            NewPacket(data=b"hello", format="text/markdown", role="body"),
+            NewPacket(data=b"image", format="image/png", role="cover"),
+        ],
+    )
+    env = dict(os.environ)
+    listing = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "multae_cli.py"), "list", str(cli), "--json"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    rows = json.loads(listing.stdout)
+    assert [row["id"] for row in rows] == [1, 2], rows
+    extracted = tmp / "cli-extract.bin"
+    subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "tools" / "multae_cli.py"),
+            "extract",
+            str(cli),
+            "2",
+            str(extracted),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert extracted.read_bytes() == b"image"
+    subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "multae_cli.py"), "verify", str(cli)],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    new_text = tmp / "new.md"
+    new_text.write_bytes(b"# new")
+    subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "tools" / "multae_cli.py"),
+            "replace",
+            str(cli),
+            "1",
+            str(new_text),
+            "--mime",
+            "text/markdown",
+            "--role",
+            "caption",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    extra = tmp / "extra.bin"
+    extra.write_bytes(b"extra")
+    subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "tools" / "multae_cli.py"),
+            "append",
+            str(cli),
+            str(extra),
+            "--mime",
+            "application/x-test",
+            "--role",
+            "attachment",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    listing = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "multae_cli.py"), "list", str(cli), "--json"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    rows = json.loads(listing.stdout)
+    assert [row["id"] for row in rows] == [1, 2, 3], rows
+    assert rows[0]["format"] == "text/markdown"
+    assert rows[0]["role"] == "caption"
+    assert rows[2]["role"] == "attachment"
+
+print("multae ok")
