@@ -286,6 +286,7 @@ class Window(Gtk.ApplicationWindow):
         self.right_stack.add_named(detail_scroll, "detail")
         right.append(self.right_stack)
         self.right_mode = "graph"
+        self._search_section_state = {}
         self.right_stack.set_visible_child_name("graph")
         self.right_graph_btn.set_active(True)
         self.right_graph_btn.connect("toggled", lambda b: b.get_active() and self._set_right_mode("graph"))
@@ -1073,7 +1074,8 @@ class Window(Gtk.ApplicationWindow):
             names,
         )
 
-        def chips(entries: list[tuple[str, Callable[[], None]]]) -> None:
+        def chips(entries: list[tuple[str, Callable[[], None]]], container=None) -> None:
+            container = target if container is None else container
             if not entries:
                 return
             flow = Gtk.FlowBox()
@@ -1090,9 +1092,12 @@ class Window(Gtk.ApplicationWindow):
                 btn.set_halign(Gtk.Align.START)
                 btn.connect("clicked", lambda _b, h=handler: h())
                 flow.append(btn)
-            target.append(flow)
+            container.append(flow)
 
-        def entity_chips(entries: list[tuple[str, list[str], Callable[[], None]]]) -> None:
+        def entity_chips(
+            entries: list[tuple[str, list[str], Callable[[], None]]], container=None
+        ) -> None:
+            container = target if container is None else container
             if not entries:
                 return
             flow = Gtk.FlowBox()
@@ -1116,37 +1121,79 @@ class Window(Gtk.ApplicationWindow):
                 btn.set_child(box)
                 btn.connect("clicked", lambda _b, h=handler: h())
                 flow.append(btn)
-            target.append(flow)
+            container.append(flow)
 
-        self._search_add_header(target, f"文件（{len(file_entries)}）")
-        entity_chips([
-            (entry["name"], entry["badges"], lambda fid=int(fid): self._open_file_new_tab(fid))
-            for fid, entry in file_entries.items()
-        ])
+        def section(key: str, title: str, count: int, builder) -> None:
+            expander = Gtk.Expander()
+            label = Gtk.Label(label=title, xalign=0)
+            label.add_css_class("heading")
+            expander.set_label_widget(label)
+            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            builder(body)
+            expander.set_child(body)
+            state = getattr(self, "_search_section_state", {})
+            expander.set_expanded(state.get(key, count > 0))
+            expander.connect(
+                "notify::expanded",
+                lambda e, _p, k=key, st=state: st.__setitem__(k, e.get_expanded()),
+            )
+            target.append(expander)
 
-        self._search_add_header(target, f"标签（{len(tag_entries)}）")
-        entity_chips([
-            (entry["name"], entry["badges"], lambda tid=int(tid): self._open_tag_new_tab(tid))
-            for tid, entry in tag_entries.items()
-        ])
+        section(
+            "files",
+            f"文件（{len(file_entries)}）",
+            len(file_entries),
+            lambda body: entity_chips([
+                (entry["name"], entry["badges"], lambda fid=int(fid): self._open_file_new_tab(fid))
+                for fid, entry in file_entries.items()
+            ], body),
+        )
+        section(
+            "tags",
+            f"标签（{len(tag_entries)}）",
+            len(tag_entries),
+            lambda body: entity_chips([
+                (entry["name"], entry["badges"], lambda tid=int(tid): self._open_tag_new_tab(tid))
+                for tid, entry in tag_entries.items()
+            ], body),
+        )
 
         order = [("file_tag", "（文件, 标签）"), ("file_file_tag", "（文件, 文件, 标签）"), ("tag_tag_tag", "（标签, 标签, 标签）")]
+
+        def rel_handler(item):
+            if item["kind"] == "file":
+                return lambda i=int(item["id"]): self._open_file_new_tab(i)
+            return lambda i=int(item["id"]): self._open_tag_new_tab(i)
+
         if positions:
-            for key, label in order:
-                group = [item for item in related if item.get("position") == key]
-                self._search_add_header(target, f"关系 {label}（{len(group)}）")
-                chips([
-                    (f"{item['name']} · {item['detail']}",
-                     (lambda i=int(item["id"]): self._open_file_new_tab(i)) if item["kind"] == "file" else (lambda i=int(item["id"]): self._open_tag_new_tab(i)))
-                    for item in group
-                ])
+            groups = [
+                (key, label, [item for item in related if item.get("position") == key])
+                for key, label in order
+            ]
+            nonempty = [group for group in groups if group[2]]
+            if nonempty:
+                for key, label, group in nonempty:
+                    section(
+                        f"rel:{key}",
+                        f"关系 {label}（{len(group)}）",
+                        len(group),
+                        lambda body, group=group: chips([
+                            (f"{item['name']} · {item['detail']}", rel_handler(item))
+                            for item in group
+                        ], body),
+                    )
+            else:
+                section("rel:none", "关系结果（0）", 0, lambda body: None)
         elif related:
-            self._search_add_header(target, f"关系结果（{len(related)}）")
-            chips([
-                (f"{item['name']} · {item['detail']}",
-                 (lambda i=int(item["id"]): self._open_file_new_tab(i)) if item["kind"] == "file" else (lambda i=int(item["id"]): self._open_tag_new_tab(i)))
-                for item in related
-            ])
+            section(
+                "rel:all",
+                f"关系结果（{len(related)}）",
+                len(related),
+                lambda body: chips([
+                    (f"{item['name']} · {item['detail']}", rel_handler(item))
+                    for item in related
+                ], body),
+            )
 
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -1237,12 +1284,6 @@ class Window(Gtk.ApplicationWindow):
                 walk(node.get("children", []), node)
 
         walk(self.search_nodes, None)
-
-    def _search_add_header(self, box: Gtk.Box, text: str) -> None:
-        label = Gtk.Label(label=text, xalign=0)
-        label.add_css_class("heading")
-        label.set_margin_top(6)
-        box.append(label)
 
     # -- 虚目录 -------------------------------------------------------
     def _section_row(self, text: str, depth: int, key: str | None = None, on_add=None) -> None:
@@ -3721,6 +3762,31 @@ class App(Gtk.Application):
         )
         assert len(merged_files) == 1, "同一文件应合并为一条结果"
         assert merged_files[2]["badges"] == ["匹配", "语义匹配 50.0%"], merged_files[2]["badges"]
+        sample_basic = {
+            "files": [{"file_id": 1, "original_name": "a.md", "rel_path": "a.md"}],
+            "tags_name": [],
+            "tags_info": [],
+        }
+        def find_expanders(widget):
+            found = []
+            child = widget.get_first_child()
+            while child is not None:
+                if isinstance(child, Gtk.Expander):
+                    found.append(child)
+                found.extend(find_expanders(child))
+                child = child.get_next_sibling()
+            return found
+
+        w._render_search_results(sample_basic, [], [], [])
+        expanders = find_expanders(w.stack.get_visible_child())
+        assert len(expanders) >= 2, "搜索结果应有可展分区"
+        files_exp, tags_exp = expanders[0], expanders[1]
+        assert files_exp.get_expanded(), "有结果的分区应默认展开"
+        assert not tags_exp.get_expanded(), "空分区应默认收起"
+        files_exp.set_expanded(False)
+        w._render_search_results(sample_basic, [], [], [])
+        expanders = find_expanders(w.stack.get_visible_child())
+        assert not expanders[0].get_expanded(), "收起状态应在重绘后保留"
         with db.connect() as conn:
             assert set(service.rename_impact(conn, "file", 1)) == {"file_tag", "file_rel_out", "file_rel_in"}
             assert set(service.rename_impact(conn, "tag", 1)) == {
