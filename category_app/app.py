@@ -820,50 +820,9 @@ class Window(Gtk.ApplicationWindow):
         self.position_buttons: dict[str, Gtk.ToggleButton] = {}
         self._position_active: set[str] = set()
 
-        def comp_button(
-            kind: str, comp: str, label: str, compact: bool = False
-        ) -> Gtk.ToggleButton:
-            btn = Gtk.ToggleButton(label=label)
-            btn.add_css_class("position-btn")
-            if compact:
-                btn.add_css_class("position-compact")
-            btn.set_tooltip_text(f"点击选择位置「{label}」，再次点击取消")
-            key = f"{kind}:{comp}"
-            btn.connect("toggled", lambda b, k=key: self._toggle_position(k, b.get_active()))
-            self.position_buttons[key] = btn
-            return btn
-
-        binary = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        binary.set_margin_bottom(2)
-        binary.append(comp_button("file_tag", "file", "file"))
-        comma = Gtk.Label(label=",")
-        binary.append(comma)
-        binary.append(comp_button("file_tag", "tag", "tag"))
-        box.append(binary)
-        for kind, source_label, destination_label in (
-            ("file_file_tag", "source file", "destination file"),
-            ("tag_tag_tag", "source tag", "destination tag"),
-        ):
-            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-            line.set_margin_top(2)
-            line.set_halign(Gtk.Align.START)
-            line.append(comp_button(kind, "rel", "rel:", compact=True))
-            line.append(comp_button(kind, "src", source_label, compact=True))
-            arrow = Gtk.Label(label="→")
-            arrow.add_css_class("position-sep")
-            line.append(arrow)
-            line.append(comp_button(kind, "dst", destination_label, compact=True))
-            box.append(line)
-        quick = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        for label, kinds in (
-            ("文件", ("file_tag", "file_file_tag")),
-            ("标签", ("file_tag", "tag_tag_tag")),
-        ):
-            btn = Gtk.Button(label=label)
-            btn.add_css_class("flat")
-            btn.connect("clicked", lambda _b, ks=kinds: self._activate_kinds(ks))
-            quick.append(btn)
-        box.append(quick)
+        box.append(
+            self._build_position_selector(self.position_buttons, self._position_active)
+        )
         self.search_config.set_child(box)
         page.append(self.search_config)
 
@@ -1060,25 +1019,95 @@ class Window(Gtk.ApplicationWindow):
             yes="删除",
         )
 
+    def _build_position_selector(
+        self,
+        buttons: dict[str, Gtk.ToggleButton],
+        active: set[str],
+        on_change=None,
+    ) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+
+        def comp_button(
+            kind: str, comp: str, label: str, compact: bool = False
+        ) -> Gtk.ToggleButton:
+            btn = Gtk.ToggleButton(label=label)
+            btn.add_css_class("position-btn")
+            if compact:
+                btn.add_css_class("position-compact")
+            btn.set_tooltip_text(f"点击选择位置「{label}」，再次点击取消")
+            key = f"{kind}:{comp}"
+            def toggled(b, k=key):
+                if b.get_active():
+                    active.add(k)
+                else:
+                    active.discard(k)
+                if on_change is not None:
+                    on_change()
+            btn.connect("toggled", toggled)
+            buttons[key] = btn
+            return btn
+
+        binary = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        binary.set_margin_bottom(2)
+        binary.append(comp_button("file_tag", "file", "file"))
+        comma = Gtk.Label(label=",")
+        binary.append(comma)
+        binary.append(comp_button("file_tag", "tag", "tag"))
+        box.append(binary)
+        for kind, source_label, destination_label in (
+            ("file_file_tag", "source file", "destination file"),
+            ("tag_tag_tag", "source tag", "destination tag"),
+        ):
+            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+            line.set_margin_top(2)
+            line.set_halign(Gtk.Align.START)
+            line.append(comp_button(kind, "rel", "rel:", compact=True))
+            line.append(comp_button(kind, "src", source_label, compact=True))
+            arrow = Gtk.Label(label="→")
+            arrow.add_css_class("position-sep")
+            line.append(arrow)
+            line.append(comp_button(kind, "dst", destination_label, compact=True))
+            box.append(line)
+        quick = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        for label, kinds in (
+            ("文件", ("file_tag", "file_file_tag")),
+            ("标签", ("file_tag", "tag_tag_tag")),
+        ):
+            btn = Gtk.Button(label=label)
+            btn.add_css_class("flat")
+            def activate(_b, ks=kinds):
+                for key, button in buttons.items():
+                    if key.split(":", 1)[0] in ks:
+                        button.set_active(True)
+            btn.connect("clicked", activate)
+            quick.append(btn)
+        box.append(quick)
+        return box
+
     def _node_settings(self, node: dict[str, Any], anchor: Gtk.Widget | None = None) -> None:
         pop = Gtk.Popover()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         box.set_margin_top(6); box.set_margin_bottom(6)
         box.set_margin_start(8); box.set_margin_end(8)
-        for key, label in (
-            ("file_tag", "file , tag"),
-            ("file_file_tag", "rel: source file → destination file"),
-            ("tag_tag_tag", "rel: source tag → destination tag"),
-        ):
-            check = Gtk.CheckButton(label=label)
-            check.set_active(key in node.get("positions", []))
-            def toggled(b, k=key, n=node):
-                pos = set(n.get("positions", []))
-                (pos.add if b.get_active() else pos.discard)(k)
-                n["positions"] = sorted(pos)
-                self._save_search_tree()
-            check.connect("toggled", toggled)
-            box.append(check)
+        buttons: dict[str, Gtk.ToggleButton] = {}
+        active: set[str] = set()
+        updating = [True]
+
+        def changed():
+            if updating[0]:
+                return
+            node["positions"] = sorted({key.split(":", 1)[0] for key in active})
+            self._save_search_tree()
+
+        box.append(self._build_position_selector(buttons, active, changed))
+        for raw in node.get("positions", []):
+            value = str(raw)
+            for key, button in buttons.items():
+                if key == value or key.startswith(value + ":"):
+                    if key not in active:
+                        active.add(key)
+                        button.set_active(True)
+        updating[0] = False
         pop.set_child(box)
         if anchor is not None:
             pop.set_parent(anchor)
@@ -1104,12 +1133,6 @@ class Window(Gtk.ApplicationWindow):
         node["_results"] = {"basic": basic, "related": related}
         return node["_results"]
 
-    def _toggle_position(self, key: str, active: bool) -> None:
-        if active:
-            self._position_active.add(key)
-        else:
-            self._position_active.discard(key)
-
     def _activate_kinds(self, kinds) -> None:
         for key, btn in self.position_buttons.items():
             if key.split(":", 1)[0] in kinds:
@@ -1128,7 +1151,8 @@ class Window(Gtk.ApplicationWindow):
                         wanted.add(key)
         for key, btn in self.position_buttons.items():
             btn.set_active(key in wanted)
-        self._position_active = wanted
+        self._position_active.clear()
+        self._position_active.update(wanted)
 
     def _selected_positions(self) -> list[str]:
         kinds = {key.split(":", 1)[0] for key in self._position_active}
