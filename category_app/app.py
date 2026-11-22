@@ -16,7 +16,7 @@ from typing import Any, Callable
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, GLib, Gio, Gdk  # noqa: E402
+from gi.repository import Gtk, GLib, Gio, Gdk, Pango  # noqa: E402
 
 from . import config as cfg  # noqa: E402
 from . import actions, db, openers, semantic, service  # noqa: E402
@@ -48,6 +48,8 @@ class Window(Gtk.ApplicationWindow):
             ".tab-close { min-width: 16px; min-height: 16px; padding: 0; }\n"
             ".right-tab { padding: 2px 8px; }\n"
             "paned.tb-bar { border-bottom: 1px solid alpha(currentColor, 0.18); }\n"
+            ".candidate-list row { padding: 4px 8px; }\n"
+            ".candidate-scroller { border: 1px solid alpha(currentColor, 0.15); border-radius: 6px; background-color: alpha(currentColor, 0.03); }\n"
             "paned.tb-bar > separator { min-width: 1px; min-height: 1px; padding: 0; border: 0; margin: 0; background-color: alpha(currentColor, 0.18); }\n"
             ".match-badge { font-size: 0.82em; padding: 0 5px; border-radius: 4px; background-color: alpha(currentColor, 0.10); }"
         )
@@ -1519,7 +1521,7 @@ class Window(Gtk.ApplicationWindow):
 
     def _add_virtual_root(self) -> None:
         win = Gtk.Window(transient_for=self, modal=True, title="添加虚根目录")
-        win.set_default_size(460, 170)
+        win.set_default_size(460, 300)
         header = Gtk.HeaderBar()
         win.set_titlebar(header)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -1571,9 +1573,9 @@ class Window(Gtk.ApplicationWindow):
 
         cancel.connect("clicked", lambda _b: win.close())
         add.connect("clicked", lambda _b: commit())
-        entry.connect("activate", lambda _e: commit())
+        entry._entry.connect("activate", lambda _e: commit())
         win.present()
-        entry.grab_focus()
+        entry._entry.grab_focus()
 
     def _add_virtual_file(self, root_id: int, tag_id: int) -> None:
         self._form(
@@ -2997,83 +2999,235 @@ class Window(Gtk.ApplicationWindow):
             next(iter(entries.values())).grab_focus()
 
     # -- 新建标签与关系 -----------------------------------------------
-    def _candidate_entry(self, kind: str, placeholder: str = "", on_pick=None) -> Gtk.Entry:
+    def _entry_of(self, field) -> Gtk.Entry:
+        return getattr(field, "_entry", field)
+
+    def _select_candidate(self, field, ident: int, name: str) -> None:
+        entry = self._entry_of(field)
+        entry._suppress = True
+        entry.set_text(name)
+        entry._suppress = False
+        entry._sel = (int(ident), name)
+        if hasattr(field, "_sel"):
+            field._sel = entry._sel
+        scroller = getattr(field, "_scroller", None)
+        if scroller is not None:
+            scroller.set_visible(False)
+
+    def _candidate_entry(self, kind: str, placeholder: str = "", on_pick=None):
+        field = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         entry = Gtk.Entry()
         entry.set_placeholder_text(placeholder)
         entry.set_valign(Gtk.Align.CENTER)
         entry.set_vexpand(False)
-        store = Gtk.ListStore(str, int, str)
-        comp = Gtk.EntryCompletion(model=store)
-        comp.set_text_column(0)
-        comp.set_minimum_key_length(1)
-        comp.set_popup_completion(True)
-        entry.set_completion(comp)
-        entry._sel = None  # type: ignore[attr-defined]
-        state = {"seq": 0}
+        entry._sel = None
+        entry._suppress = False
+        field._entry = entry
+        field._sel = None
 
-        def picked(_comp, model, tree_iter) -> bool:
-            entry._sel = (int(model[tree_iter][1]), model[tree_iter][0])  # type: ignore[attr-defined]
+        listbox = Gtk.ListBox()
+        listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        listbox.add_css_class("candidate-list")
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.add_css_class("candidate-scroller")
+        scroller.set_propagate_natural_height(True)
+        scroller.set_max_content_height(160)
+        scroller.set_min_content_height(0)
+        scroller.set_visible(False)
+        scroller.set_child(listbox)
+        field._listbox = listbox
+        field._scroller = scroller
+        field.append(entry)
+        field.append(scroller)
+
+        state: dict[str, Any] = {"seq": 0, "items": {}}
+
+        def select(ident: int, name: str) -> None:
+            self._select_candidate(field, ident, name)
             if on_pick is not None:
-                on_pick(entry._sel[0], entry._sel[1])  # type: ignore[attr-defined]
+                on_pick(int(ident), name)
+
+        def add_item(item_kind: str, ident: int, name: str, badges: list[str], tip: str = "") -> None:
+            key = (item_kind, int(ident))
+            item = state["items"].get(key)
+            if item is None:
+                item = {"name": name, "badges": [], "tip": tip}
+                state["items"][key] = item
+            for badge in badges:
+                if badge not in item["badges"]:
+                    item["badges"].append(badge)
+            if tip and not item.get("tip"):
+                item["tip"] = tip
+
+        def render() -> None:
+            listbox.remove_all()
+            if not state["items"]:
+                scroller.set_visible(False)
+                return
+            for (_item_kind, ident), item in state["items"].items():
+                row = Gtk.ListBoxRow()
+                row._ident = ident
+                row._name = item["name"]
+                hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                label = Gtk.Label(label=item["name"], xalign=0)
+                label.set_hexpand(True)
+                label.set_ellipsize(Pango.EllipsizeMode.END)
+                hbox.append(label)
+                for badge in item["badges"]:
+                    badge_label = Gtk.Label(label=badge)
+                    badge_label.add_css_class("match-badge")
+                    hbox.append(badge_label)
+                if item.get("tip"):
+                    hbox.set_tooltip_text(item["tip"])
+                row.set_child(hbox)
+                listbox.append(row)
+            scroller.set_visible(True)
+
+        def on_selected(_listbox, row) -> None:
+            if row is not None:
+                select(row._ident, row._name)
+
+        listbox.connect("row-selected", on_selected)
+
+        def apply_semantic(seq: int, hits: list[dict[str, Any]]) -> bool:
+            if state["seq"] != seq:
+                return False
+            tag_ids = {int(h["id"]) for h in hits if h["kind"] in ("tag_name", "tag_info") and kind == "tag"}
+            file_ids = {int(h["id"]) for h in hits if h["kind"] == "file" and kind == "file"}
+            tags: dict[int, Any] = {}
+            files: dict[int, Any] = {}
+            try:
+                with db.connect() as conn:
+                    if tag_ids:
+                        for row in db.rows(
+                            conn,
+                            "select tag_id, tag_name, tag_info from category.tag where tag_id = any(%s)",
+                            (list(tag_ids),),
+                        ):
+                            tags[int(row["tag_id"])] = row
+                    if file_ids:
+                        for row in db.rows(
+                            conn,
+                            "select file_id, coalesce(original_name, rel_path) as name, rel_path "
+                            "from category.file where file_id = any(%s)",
+                            (list(file_ids),),
+                        ):
+                            files[int(row["file_id"])] = row
+            except Exception:
+                return False
+            for hit in hits:
+                ident = int(hit["id"])
+                pct = f"{float(hit['score']) * 100:.1f}%"
+                if kind == "file" and hit["kind"] == "file":
+                    row = files.get(ident)
+                    name = row["name"] if row is not None else (hit.get("text") or f"file {ident}")
+                    add_item("file", ident, name, [f"语义匹配 {pct}"])
+                elif kind == "tag" and hit["kind"] in ("tag_name", "tag_info"):
+                    row = tags.get(ident)
+                    if row is None:
+                        continue
+                    prefix = "名称语义匹配 " if hit["kind"] == "tag_name" else "备注语义匹配 "
+                    info = row.get("tag_info") or "（无备注）"
+                    add_item(
+                        "tag", ident, row["tag_name"], [prefix + pct],
+                        f"名称：{row['tag_name']}\n备注：{info}",
+                    )
+            render()
             return False
 
-        comp.connect("match-selected", picked)
+        def semantic_fill(text: str, seq: int) -> None:
+            if not self.config.data.get("semantic", {}).get("enabled"):
+                return
+            if not semantic.status(self.config).get("available"):
+                return
 
-        def fill(text: str) -> None:
-            store.clear()
+            def worker() -> None:
+                try:
+                    hits = semantic.search(self.config, text, top_k=10)
+                except Exception:
+                    hits = []
+                GLib.idle_add(apply_semantic, seq, hits)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def basic_fill(text: str, seq: int) -> None:
             try:
                 with db.connect() as conn:
                     result = service.basic_search(conn, text)
             except Exception:
                 return
-            items = result["files"] if kind == "file" else result["tags"]
-            for item in items[:12]:
-                if kind == "file":
-                    name = item["original_name"] or item["rel_path"]
-                    detail = item["rel_path"]
-                    ident = int(item["file_id"])
-                else:
-                    name = item["tag_name"]
-                    detail = item.get("tag_info") or ""
-                    ident = int(item["tag_id"])
-                store.append([name, ident, detail])
+            if state["seq"] != seq:
+                return
+            state["items"] = {}
+            needle = text.casefold()
+            if kind == "file":
+                for row in result["files"][:10]:
+                    name = row["original_name"] or row["rel_path"]
+                    add_item("file", int(row["file_id"]), name, ["匹配"])
+            else:
+                name_ids = {int(r["tag_id"]) for r in result["tags_name"]}
+                info_ids = {int(r["tag_id"]) for r in result["tags_info"]}
+                for row in result["tags"][:10]:
+                    tag_id = int(row["tag_id"])
+                    badges: list[str] = []
+                    if tag_id in name_ids or needle in (row["tag_name"] or "").casefold():
+                        badges.append("名称匹配")
+                    if tag_id in info_ids or needle in (row.get("tag_info") or "").casefold():
+                        badges.append("备注匹配")
+                    if not badges:
+                        badges.append("匹配")
+                    info = row.get("tag_info") or "（无备注）"
+                    add_item(
+                        "tag", tag_id, row["tag_name"], badges,
+                        f"名称：{row['tag_name']}\n备注：{info}",
+                    )
+            render()
+            semantic_fill(text, seq)
 
         def changed(_entry) -> None:
-            text = entry.get_text().strip()
-            if entry._sel is not None and text != entry._sel[1]:  # type: ignore[attr-defined]
-                entry._sel = None  # type: ignore[attr-defined]
-            if not text:
-                store.clear()
+            if entry._suppress:
                 return
+            text = entry.get_text().strip()
+            if entry._sel is not None and text != entry._sel[1]:
+                entry._sel = None
+                field._sel = None
             state["seq"] += 1
             seq = state["seq"]
+            if not text:
+                state["items"] = {}
+                render()
+                return
 
             def later() -> bool:
                 if state["seq"] == seq:
-                    fill(text)
+                    basic_fill(text, seq)
                 return False
 
             GLib.timeout_add(180, later)
 
         entry.connect("changed", changed)
-        return entry
+        return field
 
-    def _pick_file(self, entry: Gtk.Entry) -> int:
+    def _pick_file(self, field) -> int:
+        entry = self._entry_of(field)
         sel = getattr(entry, "_sel", None)
         if sel is None or entry.get_text().strip() != sel[1]:
             raise actions.ActionError("请先从候选中选择文件")
         return int(sel[0])
 
-    def _pick_tag(self, entry: Gtk.Entry) -> int:
+    def _pick_tag(self, field) -> int:
+        entry = self._entry_of(field)
         sel = getattr(entry, "_sel", None)
         if sel is None or entry.get_text().strip() != sel[1]:
             raise actions.ActionError("请先从候选中选择标签")
         return int(sel[0])
 
-    def _tag_or_prompt(self, entry: Gtk.Entry) -> int | None:
+    def _tag_or_prompt(self, field) -> int | None:
         try:
-            return self._pick_tag(entry)
+            return self._pick_tag(field)
         except actions.ActionError:
+            entry = self._entry_of(field)
             name = entry.get_text().strip()
             if not name:
                 self._error("请选择标签，或输入新标签名后新建")
@@ -3084,10 +3238,7 @@ class Window(Gtk.ApplicationWindow):
                 yes="新建",
                 on_yes=lambda: self._tag_create_dialog(
                     initial_name=name,
-                    on_created=lambda tid, tname: (
-                        entry.set_text(tname),
-                        setattr(entry, "_sel", (tid, tname)),
-                    ),
+                    on_created=lambda tid, tname: self._select_candidate(field, tid, tname),
                 ),
             )
             return None
@@ -3240,6 +3391,8 @@ class Window(Gtk.ApplicationWindow):
         ff_dst = self._candidate_entry("file", "文件 B")
         ff_arrow = Gtk.Label(label="→")
         ff_arrow.add_css_class("title-2")
+        ff_arrow.set_valign(Gtk.Align.START)
+        ff_arrow.set_margin_top(8)
         ff_tag = self._candidate_entry("tag", "关系标签")
         ff_grid.attach(ff_src, 0, 0, 1, 1)
         ff_grid.attach(ff_arrow, 1, 0, 1, 1)
@@ -3256,6 +3409,8 @@ class Window(Gtk.ApplicationWindow):
         tt_dst = self._candidate_entry("tag", "标签 B")
         tt_arrow = Gtk.Label(label="→")
         tt_arrow.add_css_class("title-2")
+        tt_arrow.set_valign(Gtk.Align.START)
+        tt_arrow.set_margin_top(8)
         tt_tag = self._candidate_entry("tag", "关系标签")
         tt_grid.attach(tt_src, 0, 0, 1, 1)
         tt_grid.attach(tt_arrow, 1, 0, 1, 1)
@@ -3278,7 +3433,7 @@ class Window(Gtk.ApplicationWindow):
                 except Exception:
                     flags = None
                 arrow.set_text("↔" if (flags and flags.get("is_symmetric")) else "→")
-            tag_entry.connect("changed", update)
+            tag_entry._entry.connect("changed", update)
             return update
 
         arrow_updater(ff_tag, ff_arrow)
@@ -3366,10 +3521,7 @@ class Window(Gtk.ApplicationWindow):
                 symmetric = bool(flags and flags.get("is_symmetric"))
                 arrow.set_text("↔" if symmetric else "→")
 
-            tag_entry.connect("changed", update)
-            completion = tag_entry.get_completion()
-            if completion is not None:
-                completion.connect("match-selected", lambda *_a: (update(), False)[1])
+            tag_entry._entry.connect("changed", update)
 
         bind_arrow(ff_tag, ff_arrow)
         bind_arrow(tt_tag, tt_arrow)
@@ -3837,6 +3989,16 @@ class App(Gtk.Application):
         w._render_search_results(sample_basic, [], [], [])
         expanders = find_expanders(w.stack.get_visible_child())
         assert not expanders[0].get_expanded(), "收起状态应在重绘后保留"
+        field = w._candidate_entry("tag")
+        assert field._scroller is not None and field._entry is not None
+        try:
+            w._pick_tag(field)
+            raise AssertionError("未选择时不应通过")
+        except actions.ActionError:
+            pass
+        w._select_candidate(field, 7, "候选")
+        assert w._pick_tag(field) == 7
+        assert not field._scroller.get_visible(), "选中后候选列表应收起"
         def find_buttons(widget):
             found = []
             child = widget.get_first_child()
