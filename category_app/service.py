@@ -240,6 +240,35 @@ def tag_page(conn: psycopg.Connection[Any], tag_id: int) -> dict[str, Any] | Non
             """,
             (tag_id,),
         ),
+        "rel_tag_edges": db.rows(
+            conn,
+            """
+            select tr.src as src_id, s.tag_name as src_name,
+                   tr.dst as dst_id, d.tag_name as dst_name
+            from category.tag_rel tr
+            join category.tag s on s.tag_id = tr.src
+            join category.tag d on d.tag_id = tr.dst
+            where tr.rel = %s
+            order by lower(s.tag_name), lower(d.tag_name), tr.dst
+            """,
+            (tag_id,),
+        ),
+        "rel_file_edges": db.rows(
+            conn,
+            """
+            select fr.src as src_id,
+                   coalesce(s.original_name, s.rel_path) as src_name,
+                   fr.dst as dst_id,
+                   coalesce(d.original_name, d.rel_path) as dst_name
+            from category.file_rel fr
+            join category.file s on s.file_id = fr.src
+            join category.file d on d.file_id = fr.dst
+            where fr.rel = %s
+            order by lower(coalesce(s.original_name, s.rel_path)),
+                     lower(coalesce(d.original_name, d.rel_path)), fr.dst
+            """,
+            (tag_id,),
+        ),
     }
 
 

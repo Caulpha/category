@@ -43,6 +43,10 @@ class Window(Gtk.ApplicationWindow):
         provider = Gtk.CssProvider()
         provider.load_from_string(
             ".chip { border-radius: 999px; padding: 2px 10px; min-height: 22px; background-color: alpha(currentColor, 0.08); border: 1px solid alpha(currentColor, 0.16); }\n"
+            ".tab-chip { border-radius: 8px; border: 1px solid alpha(currentColor, 0.16); background-color: alpha(currentColor, 0.05); padding: 0 2px; margin: 0 2px; }\n"
+            ".tab-chip-active { background-color: alpha(currentColor, 0.12); border-color: alpha(currentColor, 0.30); }\n"
+            ".tab-close { min-width: 16px; min-height: 16px; padding: 0; }\n"
+            ".right-tab { padding: 2px 8px; }\n"
             "paned.tb-bar { border-bottom: 1px solid alpha(currentColor, 0.18); }\n"
             "paned.tb-bar > separator { min-width: 1px; min-height: 1px; padding: 0; border: 0; margin: 0; background-color: alpha(currentColor, 0.18); }"
         )
@@ -240,20 +244,51 @@ class Window(Gtk.ApplicationWindow):
         GLib.idle_add(self._sync_title_sections)
 
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        right.set_size_request(240, -1)
+        right.set_size_request(300, -1)
         right.set_visible(False)
-        right_head = Gtk.Label(label="graph view（预留）", xalign=0)
-        right_head.add_css_class("heading")
-        right_head.set_margin_top(10)
-        right_head.set_margin_start(10)
+        right_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        right_head.set_margin_top(6)
+        right_head.set_margin_bottom(6)
+        right_head.set_margin_start(8)
+        right_head.set_margin_end(8)
+        self.right_graph_btn = Gtk.ToggleButton(label="graph view")
+        self.right_graph_btn.add_css_class("flat")
+        self.right_graph_btn.add_css_class("right-tab")
+        self.right_detail_btn = Gtk.ToggleButton(label="详情")
+        self.right_detail_btn.add_css_class("flat")
+        self.right_detail_btn.add_css_class("right-tab")
+        self.right_detail_btn.set_group(self.right_graph_btn)
+        right_head.append(self.right_graph_btn)
+        right_head.append(self.right_detail_btn)
         right.append(right_head)
-        right_hint = Gtk.Label(label="将来放静态的关系图：球 + 线，节点坐标用相对值", xalign=0)
-        right_hint.add_css_class("dim-label")
-        right_hint.set_wrap(True)
-        right_hint.set_margin_top(6)
-        right_hint.set_margin_start(10)
-        right_hint.set_margin_end(10)
-        right.append(right_hint)
+        self.right_stack = Gtk.Stack()
+        self.right_stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        self.right_stack.set_vexpand(True)
+        graph_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        graph_hint = Gtk.Label(label="graph view（预留）", xalign=0)
+        graph_hint.add_css_class("heading")
+        graph_hint.set_margin_start(10)
+        graph_hint.set_margin_end(10)
+        graph_page.append(graph_hint)
+        graph_note = Gtk.Label(label="将来放静态的关系图：球 + 线，节点坐标用相对值", xalign=0)
+        graph_note.add_css_class("dim-label")
+        graph_note.set_wrap(True)
+        graph_note.set_margin_start(10)
+        graph_note.set_margin_end(10)
+        graph_page.append(graph_note)
+        self.right_stack.add_named(graph_page, "graph")
+        detail_scroll = Gtk.ScrolledWindow()
+        detail_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        detail_scroll.set_vexpand(True)
+        self.right_detail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        detail_scroll.set_child(self.right_detail)
+        self.right_stack.add_named(detail_scroll, "detail")
+        right.append(self.right_stack)
+        self.right_mode = "graph"
+        self.right_stack.set_visible_child_name("graph")
+        self.right_graph_btn.set_active(True)
+        self.right_graph_btn.connect("toggled", lambda b: b.get_active() and self._set_right_mode("graph"))
+        self.right_detail_btn.connect("toggled", lambda b: b.get_active() and self._set_right_mode("detail"))
         self.right_pane = right
         inner.set_end_child(right)
         outer.set_end_child(inner)
@@ -512,9 +547,34 @@ class Window(Gtk.ApplicationWindow):
 
     def _place_right(self) -> bool:
         width = self.inner.get_width()
-        if width > 260:
-            self.inner.set_position(width - 260)
+        if width > 300:
+            self.inner.set_position(width - 300)
         return False
+
+    def _set_right_mode(self, mode: str) -> None:
+        self.right_mode = mode
+        self.right_stack.set_visible_child_name("detail" if mode == "detail" else "graph")
+        if mode == "detail":
+            self._refresh_right_detail()
+
+    def _refresh_right_detail(self) -> None:
+        if not hasattr(self, "right_detail"):
+            return
+        child = self.right_detail.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.right_detail.remove(child)
+            child = nxt
+        tab = self.tabs[self.current_tab] if 0 <= self.current_tab < len(self.tabs) else None
+        builder = tab.get("side") if tab else None
+        if builder is None:
+            hint = Gtk.Label(label="当前内容页没有详情", xalign=0)
+            hint.add_css_class("dim-label")
+            hint.set_margin_start(10)
+            hint.set_margin_top(8)
+            self.right_detail.append(hint)
+            return
+        self.right_detail.append(builder())
 
     def _switch_left(self, page: str) -> None:
         if not hasattr(self, "left_stack"):
@@ -704,6 +764,10 @@ class Window(Gtk.ApplicationWindow):
                     else:
                         btn.connect("clicked", handler)
                     row.append(btn)
+                right_click = Gtk.GestureClick()
+                right_click.set_button(3)
+                right_click.connect("pressed", lambda _g, _n, _x, _y, row=row, node=node: self._search_node_menu(node, row))
+                row.add_controller(right_click)
                 self.tree_box.append(row)
                 if children and node["id"] in self.search_expanded:
                     walk(children, depth + 1)
@@ -736,6 +800,54 @@ class Window(Gtk.ApplicationWindow):
         node.setdefault("children", []).append(self._new_node())
         self._save_search_tree()
         self._render_search_tree()
+
+    def _search_node_menu(self, node: dict[str, Any], anchor: Gtk.Widget) -> None:
+        pop = Gtk.Popover()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.set_margin_top(6); box.set_margin_bottom(6)
+        box.set_margin_start(8); box.set_margin_end(8)
+        children = list(self._walk_nodes(node.get("children", [])))
+        label = "删除节点（含子节点）" if children else "删除节点"
+        delete = Gtk.Button(label=label)
+        delete.add_css_class("flat")
+        delete.connect("clicked", lambda _b: (pop.popdown(), self._delete_search_node(node)))
+        box.append(delete)
+        pop.set_child(box)
+        pop.set_parent(anchor)
+        pop.popup()
+
+    def _delete_search_node(self, node: dict[str, Any]) -> None:
+        parent = self._find_parent_list(node)
+        if parent is None:
+            return
+        descendants = list(self._walk_nodes(node.get("children", [])))
+        current = self.current_search_node
+        affects_current = current is node or (current is not None and any(current is item for item in descendants))
+
+        def apply() -> None:
+            try:
+                parent.remove(node)
+            except ValueError:
+                return
+            for item in [node, *descendants]:
+                self.search_expanded.discard(item.get("id", ""))
+            if affects_current:
+                self.current_search_node = None
+                self._clear_search_results()
+                self.status.set_text("搜索节点已删除")
+            self._save_search_tree()
+            self._render_search_tree()
+
+        if not descendants:
+            apply()
+            return
+        self._confirm(
+            "删除搜索节点",
+            f"将删除「{node.get('query') or '（空）'}」及其 {len(descendants)} 个子节点。"
+            "只删除搜索树里的记录，不影响文件或标签。",
+            apply,
+            yes="删除",
+        )
 
     def _node_settings(self, node: dict[str, Any], anchor: Gtk.Widget | None = None) -> None:
         pop = Gtk.Popover()
@@ -1615,6 +1727,7 @@ class Window(Gtk.ApplicationWindow):
         key: str,
         page: Gtk.Widget,
         spec: dict[str, Any] | None = None,
+        side: Callable[[], Gtk.Widget] | None = None,
     ) -> None:
         if len(self.tabs) >= 15:
             self.status.set_text("标签页已达上限（15），请先关闭一个")
@@ -1629,6 +1742,7 @@ class Window(Gtk.ApplicationWindow):
                 "name": name,
                 "history": [spec] if spec else [],
                 "hindex": 0 if spec else -1,
+                "side": side,
             }
         )
         self.current_tab = len(self.tabs) - 1
@@ -1642,9 +1756,10 @@ class Window(Gtk.ApplicationWindow):
         page: Gtk.Widget,
         spec: dict[str, Any] | None = None,
         record: bool = True,
+        side: Callable[[], Gtk.Widget] | None = None,
     ) -> None:
         if self.current_tab < 0:
-            self._new_tab(title, key, page, spec=spec)
+            self._new_tab(title, key, page, spec=spec, side=side)
             return
         tab = self.tabs[self.current_tab]
         old = tab["page"]
@@ -1653,7 +1768,7 @@ class Window(Gtk.ApplicationWindow):
         if old.get_parent() is self.stack:
             self.stack.remove(old)
         self.stack.set_visible_child_name(name)
-        tab.update({"title": title, "key": key, "page": page, "name": name})
+        tab.update({"title": title, "key": key, "page": page, "name": name, "side": side})
         if record and spec is not None:
             tab["history"] = tab["history"][: tab["hindex"] + 1] + [spec]
             tab["hindex"] = len(tab["history"]) - 1
@@ -1670,21 +1785,25 @@ class Window(Gtk.ApplicationWindow):
             child = nxt
         for index, tab in enumerate(self.tabs):
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+            box.add_css_class("tab-chip")
+            if index == self.current_tab:
+                box.add_css_class("tab-chip-active")
             btn = Gtk.Button(label=tab["title"])
             btn.add_css_class("flat")
             if btn.get_child() is not None:
                 btn.get_child().set_ellipsize(3)
                 btn.get_child().set_max_width_chars(14)
-            if index == self.current_tab:
-                btn.add_css_class("accent")
             btn.connect("clicked", lambda _b, i=index: self._switch_tab(i))
             box.append(btn)
             close = Gtk.Button(icon_name="window-close-symbolic")
             close.add_css_class("flat")
+            close.add_css_class("tab-close")
             close.set_tooltip_text("关闭")
             close.connect("clicked", lambda _b, i=index: self._close_tab(i))
             box.append(close)
             self.tabbar.append(box)
+        if getattr(self, "right_mode", "graph") == "detail" and hasattr(self, "right_detail"):
+            self._refresh_right_detail()
 
     def _switch_tab(self, index: int) -> None:
         if not (0 <= index < len(self.tabs)):
@@ -1709,33 +1828,37 @@ class Window(Gtk.ApplicationWindow):
         self._refresh_tabbar()
 
     # -- 页面 ---------------------------------------------------------
-    def _spec_page(self, spec: dict[str, Any]) -> tuple[str, Gtk.Widget]:
+    def _spec_page(self, spec: dict[str, Any]) -> tuple[str, Gtk.Widget, Callable[[], Gtk.Widget] | None]:
         kind = spec.get("kind")
         if kind == "file":
             file_id = int(spec["id"])
             with db.connect() as conn:
                 data = service.file_page(conn, file_id)
             title = (data["file"]["original_name"] if data else None) or f"文件 {file_id}"
-            return title, self._file_page(file_id)
+            built = self._file_page(file_id)
+            page, side = built if isinstance(built, tuple) else (built, None)
+            return title, page, side
         if kind == "tag":
             tag_id = int(spec["id"])
             with db.connect() as conn:
                 tag = service.get_tag(conn, tag_id)
             title = tag["tag_name"] if tag else f"标签 {tag_id}"
-            return title, self._tag_page(tag_id)
+            built = self._tag_page(tag_id)
+            page, side = built if isinstance(built, tuple) else (built, None)
+            return title, page, side
         title = str(spec.get("title") or spec.get("path") or "文件")
         return title, self._plain_page(
             title,
             ["未登记", f"路径：{spec.get('path', '')}", "这个文件还没有进入数据库。"],
-        )
+        ), None
 
     def _navigate_to(self, spec: dict[str, Any], new_tab: bool) -> None:
-        title, page = self._spec_page(spec)
+        title, page, side = self._spec_page(spec)
         key = f"{spec.get('kind')}:{spec.get('id', spec.get('path', ''))}"
         if new_tab or self.current_tab < 0:
-            self._new_tab(title, key, page, spec=spec)
+            self._new_tab(title, key, page, spec=spec, side=side)
         else:
-            self._replace_current(title, key, page, spec=spec)
+            self._replace_current(title, key, page, spec=spec, side=side)
 
     def _go_history(self, delta: int) -> None:
         if not (0 <= self.current_tab < len(self.tabs)):
@@ -1746,9 +1869,9 @@ class Window(Gtk.ApplicationWindow):
             return
         tab["hindex"] = index
         spec = tab["history"][index]
-        title, page = self._spec_page(spec)
+        title, page, side = self._spec_page(spec)
         key = f"{spec.get('kind')}:{spec.get('id', spec.get('path', ''))}"
-        self._replace_current(title, key, page, record=False)
+        self._replace_current(title, key, page, record=False, side=side)
 
     def open_entry(self, entry: dict[str, Any], new_tab: bool) -> None:
         if entry["is_dir"]:
@@ -1849,9 +1972,9 @@ class Window(Gtk.ApplicationWindow):
         if not (0 <= tab["hindex"] < len(tab["history"])):
             return
         spec = tab["history"][tab["hindex"]]
-        title, page = self._spec_page(spec)
+        title, page, side = self._spec_page(spec)
         key = f"{spec.get('kind')}:{spec.get('id', spec.get('path', ''))}"
-        self._replace_current(title, key, page, record=False)
+        self._replace_current(title, key, page, record=False, side=side)
 
     def _refresh_tag_vector(self, tag_id: int) -> None:
         if not semantic.status(self.config)["available"]:
@@ -1991,7 +2114,7 @@ class Window(Gtk.ApplicationWindow):
         self._refresh_tag_vector(tag_id)
         self._refresh_tab_titles()
 
-    def _file_page(self, file_id: int) -> Gtk.Widget:
+    def _file_page(self, file_id: int) -> Gtk.Widget | tuple[Gtk.Widget, Callable[[], Gtk.Widget]]:
         with db.connect() as conn:
             data = service.file_page(conn, file_id)
         if data is None:
@@ -2043,11 +2166,9 @@ class Window(Gtk.ApplicationWindow):
         else:
             box.append(self._dim("没有标签"))
 
-        self._append_edges(box, "出边", data["edges_out"], kind="file")
-        self._append_edges(box, "入边", data["edges_in"], kind="file")
-        return box
+        return box, lambda: self._file_side(data)
 
-    def _tag_page(self, tag_id: int) -> Gtk.Widget:
+    def _tag_page(self, tag_id: int) -> Gtk.Widget | tuple[Gtk.Widget, Callable[[], Gtk.Widget]]:
         with db.connect() as conn:
             data = service.tag_page(conn, tag_id)
         if data is None:
@@ -2090,9 +2211,60 @@ class Window(Gtk.ApplicationWindow):
         else:
             box.append(self._dim("没有文件"))
 
+        return box, lambda: self._tag_side(data)
+
+    def _file_side(self, data: dict[str, Any]) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
+        box.set_margin_top(8)
+        box.set_margin_bottom(10)
+        self._append_edges(box, "出边", data["edges_out"], kind="file")
+        self._append_edges(box, "入边", data["edges_in"], kind="file")
+        return box
+
+    def _tag_side(self, data: dict[str, Any]) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
+        box.set_margin_top(8)
+        box.set_margin_bottom(10)
         self._append_edges(box, "出边", data["edges_out"], kind="tag")
         self._append_edges(box, "入边", data["edges_in"], kind="tag")
+        self._relation_type_section(box, "作为关系：标签 → 标签", data.get("rel_tag_edges", []), "tag")
+        self._relation_type_section(box, "作为关系：文件 → 文件", data.get("rel_file_edges", []), "file")
         return box
+
+    def _relation_type_section(
+        self,
+        box: Gtk.Box,
+        title: str,
+        edges: list[dict[str, Any]],
+        kind: str,
+    ) -> None:
+        box.append(self._section_label(f"{title}（{len(edges)}）"))
+        if not edges:
+            box.append(self._dim("没有"))
+            return
+        groups: dict[tuple[int, str], list[dict[str, Any]]] = {}
+        for edge in edges:
+            groups.setdefault((edge["src_id"], edge["src_name"]), []).append(edge)
+        for (src_id, src_name), rows in groups.items():
+            expander = Gtk.Expander(label=f"{src_name}（{len(rows)}）")
+            inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            inner.set_margin_start(12)
+            for edge in rows:
+                btn = Gtk.Button(label=f"→ {edge['dst_name']}")
+                btn.add_css_class("flat")
+                btn.set_halign(Gtk.Align.START)
+                dst = edge["dst_id"]
+                if kind == "file":
+                    btn.connect("clicked", lambda _b, o=dst: self._open_file(o))
+                else:
+                    btn.connect("clicked", lambda _b, o=dst: self._open_tag(o))
+                inner.append(btn)
+            expander.set_child(inner)
+            box.append(expander)
 
     def _open_tag(self, tag_id: int) -> None:
         self._navigate_to({"kind": "tag", "id": tag_id}, new_tab=False)
@@ -3318,8 +3490,10 @@ class App(Gtk.Application):
             self.window._confirm_similar = lambda name, candidates: True
         if "--tag-demo" in sys.argv or "--tag-demo-confirm" in sys.argv:
             GLib.timeout_add(500, self._tag_demo)
-        if "--right" in sys.argv:
+        if "--right" in sys.argv or "--right-detail" in sys.argv:
             self.window.btn_right.set_active(True)
+        if "--right-detail" in sys.argv:
+            self.window._set_right_mode("detail")
         if "--plugin" in sys.argv:
             self.window.btn_plugin.set_active(True)
         if "--rename-demo" in sys.argv:
@@ -3464,6 +3638,15 @@ class App(Gtk.Application):
         w.btn_dir.set_active(True)
         w._open_tag(1)
         w._open_tag(2)
+        first_chip = w.tabbar.get_first_child()
+        assert first_chip is not None and first_chip.has_css_class("tab-chip")
+        w._set_right_mode("detail")
+        assert w.right_detail.get_first_child() is not None, "标签页详情为空"
+        w._set_right_mode("graph")
+        doomed = w._new_node("selftest-doom")
+        w.search_nodes.append(doomed)
+        w._delete_search_node(doomed)
+        assert doomed not in w.search_nodes, "搜索节点未删除"
         assert w.btn_back.get_sensitive(), "后退按钮应可用"
         w._go_history(-1)
         assert w.tabs[w.current_tab]["hindex"] == 0
