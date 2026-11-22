@@ -50,6 +50,8 @@ class Window(Gtk.ApplicationWindow):
             "paned.tb-bar { border-bottom: 1px solid alpha(currentColor, 0.18); }\n"
             ".candidate-list row { padding: 4px 8px; }\n"
             ".candidate-scroller { border: 1px solid alpha(currentColor, 0.15); border-radius: 6px; background-color: alpha(currentColor, 0.03); }\n"
+            ".position-btn { min-height: 22px; padding: 1px 8px; }\n"
+            "button.position-btn:checked { background-image: none; background-color: #3584e4; color: #ffffff; }\n"
             "paned.tb-bar > separator { min-width: 1px; min-height: 1px; padding: 0; border: 0; margin: 0; background-color: alpha(currentColor, 0.18); }\n"
             ".match-badge { font-size: 0.82em; padding: 0 5px; border-radius: 4px; background-color: alpha(currentColor, 0.10); }"
         )
@@ -653,23 +655,45 @@ class Window(Gtk.ApplicationWindow):
         sub.add_css_class("caption")
         sub.add_css_class("dim-label")
         box.append(sub)
-        self.search_positions: dict[str, Gtk.CheckButton] = {}
-        for key, label in (
-            ("file_tag", "文件 · 标签"),
-            ("file_file_tag", "文件 · 文件 · 标签"),
-            ("tag_tag_tag", "标签 · 标签 · 标签"),
-        ):
-            check = Gtk.CheckButton(label=label)
-            self.search_positions[key] = check
-            box.append(check)
+        self.position_buttons: dict[str, Gtk.ToggleButton] = {}
+        self._position_active: set[str] = set()
+
+        def comp_button(kind: str, comp: str, label: str) -> Gtk.ToggleButton:
+            btn = Gtk.ToggleButton(label=label)
+            btn.add_css_class("position-btn")
+            btn.set_tooltip_text(f"点击选择 {label} 位置，再次点击取消")
+            key = f"{kind}:{comp}"
+            btn.connect("toggled", lambda b, k=key: self._toggle_position(k, b.get_active()))
+            self.position_buttons[key] = btn
+            return btn
+
+        binary = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        binary.set_margin_bottom(2)
+        binary.append(comp_button("file_tag", "file", "file"))
+        comma = Gtk.Label(label=",")
+        binary.append(comma)
+        binary.append(comp_button("file_tag", "tag", "tag"))
+        box.append(binary)
+        for kind in ("file_file_tag", "tag_tag_tag"):
+            grid = Gtk.Grid(column_spacing=6, row_spacing=2)
+            grid.set_margin_top(3)
+            rel = comp_button(kind, "rel", "rel")
+            grid.attach(rel, 1, 0, 1, 1)
+            src = comp_button(kind, "src", "src")
+            grid.attach(src, 0, 1, 1, 1)
+            arrow = Gtk.Label(label="→")
+            grid.attach(arrow, 1, 1, 1, 1)
+            dst = comp_button(kind, "dst", "dst")
+            grid.attach(dst, 2, 1, 1, 1)
+            box.append(grid)
         quick = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        for label, keys in (
+        for label, kinds in (
             ("文件", ("file_tag", "file_file_tag")),
             ("标签", ("file_tag", "tag_tag_tag")),
         ):
             btn = Gtk.Button(label=label)
             btn.add_css_class("flat")
-            btn.connect("clicked", lambda _b, ks=keys: [self.search_positions[k].set_active(True) for k in ks])
+            btn.connect("clicked", lambda _b, ks=kinds: self._activate_kinds(ks))
             quick.append(btn)
         box.append(quick)
         self.search_config.set_child(box)
@@ -797,8 +821,7 @@ class Window(Gtk.ApplicationWindow):
     def _load_node(self, node: dict[str, Any]) -> None:
         self.current_search_node = node
         self.search_entry.set_text(node.get("query", ""))
-        for key, check in self.search_positions.items():
-            check.set_active(key in node.get("positions", []))
+        self._apply_positions(node.get("positions", []))
         self._render_search_tree()
         if node.get("query"):
             self._do_search()
@@ -913,12 +936,42 @@ class Window(Gtk.ApplicationWindow):
         node["_results"] = {"basic": basic, "related": related}
         return node["_results"]
 
+    def _toggle_position(self, key: str, active: bool) -> None:
+        if active:
+            self._position_active.add(key)
+        else:
+            self._position_active.discard(key)
+
+    def _activate_kinds(self, kinds) -> None:
+        for key, btn in self.position_buttons.items():
+            if key.split(":", 1)[0] in kinds:
+                btn.set_active(True)
+
+    def _apply_positions(self, positions) -> None:
+        wanted: set[str] = set()
+        for raw in positions:
+            value = str(raw)
+            if ":" in value:
+                if value in self.position_buttons:
+                    wanted.add(value)
+            else:
+                for key in self.position_buttons:
+                    if key.startswith(value + ":"):
+                        wanted.add(key)
+        for key, btn in self.position_buttons.items():
+            btn.set_active(key in wanted)
+        self._position_active = wanted
+
+    def _selected_positions(self) -> list[str]:
+        kinds = {key.split(":", 1)[0] for key in self._position_active}
+        return sorted(kinds)
+
     def _do_search(self) -> None:
         q = self.search_entry.get_text().strip()
         if not q:
             self.status.set_text("搜索内容为空")
             return
-        positions = sorted(key for key, check in self.search_positions.items() if check.get_active())
+        positions = self._selected_positions()
         node = self.current_search_node
         if node is None:
             node = self._new_node()
@@ -4024,9 +4077,7 @@ class App(Gtk.Application):
             index = sys.argv.index("--positions")
             if index + 1 < len(sys.argv):
                 for key in sys.argv[index + 1].split(","):
-                    check = self.window.search_positions.get(key.strip())
-                    if check is not None:
-                        check.set_active(True)
+                    self.window._activate_kinds([key.strip()])
                 self.window.search_gear.set_active(True)
         if "--reindex" in sys.argv:
             self.window._semantic_backfill()
@@ -4138,6 +4189,18 @@ class App(Gtk.Application):
         expanders = find_expanders(w.stack.get_visible_child())
         assert not expanders[0].get_expanded(), "收起状态应在重绘后保留"
         assert service.MANAGED_ROOT.resolve() not in w._visible_root_paths(), "受管根不应出现在实目录栏"
+        w._apply_positions([])
+        assert w._selected_positions() == []
+        w._activate_kinds(["file_tag"])
+        assert w._selected_positions() == ["file_tag"], "点击 file 组件应选中 (file, tag)"
+        assert w.position_buttons["file_tag:file"].get_active()
+        w.position_buttons["file_tag:file"].set_active(False)
+        w.position_buttons["file_tag:tag"].set_active(False)
+        assert w._selected_positions() == [], "两个组件都取消后应回到未选"
+        w._apply_positions(["file_file_tag"])
+        assert w._selected_positions() == ["file_file_tag"]
+        assert w.position_buttons["file_file_tag:rel"].get_active()
+        w._apply_positions([])
         field = w._candidate_entry("tag")
         assert field._scroller is not None and field._entry is not None
         assert field._expand_btn is not None, "候选字段应有展开按钮"
