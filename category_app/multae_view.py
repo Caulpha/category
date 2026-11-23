@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import mimetypes
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Callable
@@ -48,6 +49,7 @@ _CSS = """
 _IMAGE_PREFIXES = ("image/",)
 _VIDEO_PREFIXES = ("video/",)
 _AUDIO_PREFIXES = ("audio/",)
+_EMBED_RE = re.compile(r"\{\{multae:(\d+)\}\}")
 _TEXT_EXTRA = (
     "application/json",
     "application/xml",
@@ -150,6 +152,8 @@ class MultaeView(Gtk.Box):
         self._source_view: GtkSource.View | None = None
         self._source_buffer: GtkSource.Buffer | None = None
         self._text_packet_id: int | None = None
+        self._active_text_pid: int | None = None
+        self._legacy_migrated = False
         self._vim: VimEngine | None = None
         self._vim_status: Gtk.Label | None = None
 
@@ -263,6 +267,7 @@ class MultaeView(Gtk.Box):
         self._source_view = None
         self._source_buffer = None
         self._text_packet_id = None
+        self._active_text_pid = None
         self._vim = None
         self._vim_status = None
         child = self.doc_box.get_first_child()
@@ -278,8 +283,23 @@ class MultaeView(Gtk.Box):
             self.stack.set_visible_child_name("empty")
             self._update_dirty()
             return
+        text_packets = [
+            packet for packet in packets if _is_text(self.reader.format_of(packet))
+        ]
         self.stack.set_visible_child_name("doc")
-        for index, packet in enumerate(packets):
+        if not text_packets:
+            label = Gtk.Label(
+                label="文档里只有媒体 packet；先添加文本，媒体会插入到文本光标处。",
+                xalign=0,
+            )
+            label.set_wrap(True)
+            label.add_css_class("dim-label")
+            label.set_margin_top(24)
+            label.set_margin_start(24)
+            self.doc_box.append(label)
+            self._update_dirty()
+            return
+        for index, packet in enumerate(text_packets):
             if index:
                 sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
                 sep.set_margin_top(2)
@@ -288,9 +308,65 @@ class MultaeView(Gtk.Box):
             block = self._build_packet_block(packet)
             self.doc_box.append(block)
             self._blocks[packet.packet_id] = block
+        if not self._legacy_migrated:
+            self._auto_embed_unreferenced(text_packets)
+            self._legacy_migrated = True
         self._update_dirty()
         if self._selected_id in self._blocks:
             self._select_packet(self._selected_id)
+
+    def _auto_embed_unreferenced(self, text_packets: list[multae.PacketInfo]) -> None:
+        """把旧容器里尚未写进正文的媒体放到最后一个文本块末尾。
+
+        v0 早期版本把媒体显示成独立块，没有位置信息。现在媒体只通过
+        ``{{multae:<id>}}`` 引用出现在正文中，所以这里在内存里补上引用；
+        用户保存文本 packet 后才会写回文件。
+        """
+        if self.reader is None or not text_packets:
+            return
+        referenced: set[int] = set()
+        for packet in text_packets:
+            pair = self._text_editors.get(packet.packet_id)
+            if pair is None:
+                continue
+            buffer, _view = pair
+            text = buffer.get_text(
+                buffer.get_start_iter(), buffer.get_end_iter(), True
+            )
+            referenced.update(int(m.group(1)) for m in _EMBED_RE.finditer(text))
+        unreferenced = [
+            packet
+            for packet in self.reader.packets
+            if not _is_text(self.reader.format_of(packet))
+            and packet.packet_id not in referenced
+        ]
+        if not unreferenced:
+            return
+        markdown_packets = [
+            packet
+            for packet in text_packets
+            if _is_markdown(self.reader.format_of(packet))
+        ]
+        target = (markdown_packets or text_packets)[-1]
+        pair = self._text_editors.get(target.packet_id)
+        if pair is None:
+            return
+        buffer, _view = pair
+        text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+        tokens = [
+            f"{{{{multae:{packet.packet_id}}}}}"
+            for packet in unreferenced
+            if f"{{{{multae:{packet.packet_id}}}}}" not in text
+        ]
+        if not tokens:
+            return
+        new_text = text.rstrip() + "\n\n" + "\n\n".join(tokens) + "\n"
+        buffer.set_text(new_text)
+        self._drafts[target.packet_id] = new_text
+        self._update_dirty()
+        if target.packet_id in self._text_previews:
+            self._schedule_preview(new_text, target.packet_id)
+        self.app.status.set_text("发现未嵌入媒体，已放到正文末尾；保存后写入")
 
     def _build_packet_block(self, packet: multae.PacketInfo) -> Gtk.Widget:
         assert self.reader is not None
@@ -370,6 +446,10 @@ class MultaeView(Gtk.Box):
         self._text_editors[pid] = (buffer, view)
         buffer.connect("changed", lambda b, packet_id=pid: self._on_text_changed(b, packet_id))
 
+        focus = Gtk.EventControllerFocus()
+        focus.connect("enter", lambda _c, packet_id=pid: self._on_text_focus(packet_id))
+        view.add_controller(focus)
+
         key = Gtk.EventControllerKey()
         key.connect(
             "key-pressed",
@@ -432,6 +512,15 @@ class MultaeView(Gtk.Box):
 
         return box
 
+    def _on_text_focus(self, packet_id: int) -> None:
+        self._active_text_pid = packet_id
+        self._text_packet_id = packet_id
+        pair = self._text_editors.get(packet_id)
+        if pair is not None:
+            self._source_buffer, self._source_view = pair
+        self._vim = self._vim_engines.get(packet_id)
+        self._vim_status = self._vim_statuses.get(packet_id)
+
     def _on_text_changed(self, _buffer, packet_id: int) -> None:
         pair = self._text_editors.get(packet_id)
         if pair is None or self.reader is None:
@@ -464,7 +553,7 @@ class MultaeView(Gtk.Box):
         preview = self._text_previews.get(packet_id)
         text = self._preview_texts.get(packet_id)
         if preview is not None and text is not None:
-            preview.load_html(render_document(text), None)
+            preview.load_html(self._render_text(text), None)
         return False
 
     def _on_preview_map(self, packet_id: int) -> None:
@@ -474,7 +563,26 @@ class MultaeView(Gtk.Box):
         preview = self._text_previews.get(packet_id)
         text = self._preview_texts.get(packet_id)
         if preview is not None and text is not None:
-            preview.load_html(render_document(text), None)
+            preview.load_html(self._render_text(text), None)
+
+    def _render_text(self, text: str) -> str:
+        embeds: dict[int, tuple[str, bytes]] = {}
+        if self.reader is not None:
+            for match in _EMBED_RE.finditer(text):
+                packet_id = int(match.group(1))
+                if packet_id in embeds:
+                    continue
+                packet = self._packet(packet_id)
+                if packet is None:
+                    continue
+                try:
+                    embeds[packet_id] = (
+                        self.reader.format_of(packet),
+                        self.reader.read_packet(packet_id),
+                    )
+                except Exception:
+                    continue
+        return render_document(text, embeds)
 
     def _on_text_key(self, _controller, keyval, _keycode, state, packet_id: int) -> bool:
         if keyval == Gdk.KEY_s and (state & Gdk.ModifierType.CONTROL_MASK):
@@ -637,19 +745,99 @@ class MultaeView(Gtk.Box):
         self._append_media(data, fmt)
 
     def _append_media(self, data: bytes, fmt: str) -> None:
+        self._insert_media_at_cursor(data, fmt or "application/octet-stream")
+
+    def _target_text_packet(self) -> int | None:
+        """返回当前应接收内联媒体的文本 packet。"""
+        if self._active_text_pid in self._text_editors:
+            return self._active_text_pid
+        if self._text_packet_id in self._text_editors:
+            return self._text_packet_id
+        if self._text_editors:
+            return next(reversed(self._text_editors))
+        # 空容器或只有媒体：先建一个文本 packet 作为正文。
         try:
             multae.append_packet(
-                self.path, data=data, format=fmt or "application/octet-stream", role="attachment"
+                self.path, data=b"", format="text/markdown", role="body"
+            )
+        except Exception as exc:
+            self.app._error(f"添加文本 packet 失败：{exc}")
+            return None
+        self._load_reader()
+        text_packets = [
+            packet
+            for packet in (self.reader.packets if self.reader else [])
+            if _is_text(self.reader.format_of(packet))
+        ]
+        if not text_packets:
+            return None
+        packet_id = text_packets[-1].packet_id
+        self._select_packet(packet_id)
+        return packet_id
+
+    def _insert_media_at_cursor(self, data: bytes, fmt: str) -> None:
+        packet_id = self._target_text_packet()
+        if packet_id is None:
+            return
+        pair = self._text_editors.get(packet_id)
+        if pair is None:
+            return
+        buffer, view = pair
+        text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+        if packet_id == self._active_text_pid or packet_id == self._text_packet_id:
+            offset = buffer.get_iter_at_mark(buffer.get_insert()).get_offset()
+        else:
+            offset = len(text)
+        offset = max(0, min(offset, len(text)))
+
+        try:
+            multae.append_packet(
+                self.path, data=data, format=fmt, role="attachment"
             )
         except Exception as exc:
             self.app._error(f"插入 {fmt or '文件'} 失败：{exc}")
             return
-        self._load_reader()
-        if self.reader is None or not self.reader.packets:
+        try:
+            probe = multae.MultaeReader(self.path)
+            media_id = probe.packets[-1].packet_id if probe.packets else None
+            probe.close()
+        except Exception as exc:
+            self.app._error(f"读取新媒体 packet 失败：{exc}")
             return
-        packet_id = self.reader.packets[-1].packet_id
+        if media_id is None:
+            return
+
+        token = f"{{{{multae:{media_id}}}}}"
+        before, after = text[:offset], text[offset:]
+        prefix = ""
+        if before and not before.endswith("\n\n"):
+            prefix = "\n" if before.endswith("\n") else "\n\n"
+        suffix = ""
+        if after and not after.startswith("\n\n"):
+            suffix = "\n" if after.startswith("\n") else "\n\n"
+        insertion = prefix + token + suffix
+        new_text = before + insertion + after
+        cursor_offset = offset + len(prefix) + len(token)
+        buffer.set_text(new_text)
+
+        try:
+            multae.replace_packet(self.path, packet_id, data=new_text.encode("utf-8"))
+        except Exception as exc:
+            self.app._error(f"写入文本 packet 失败：{exc}")
+            return
+        self._drafts.pop(packet_id, None)
+        self._load_reader()
         self._select_packet(packet_id)
-        self.app.status.set_text(f"已插入 {fmt or '文件'}（packet #{packet_id}）")
+        pair = self._text_editors.get(packet_id)
+        if pair is not None:
+            new_buffer, new_view = pair
+            new_buffer.place_cursor(
+                new_buffer.get_iter_at_offset(min(cursor_offset, len(new_text)))
+            )
+            new_view.grab_focus()
+        self.app.status.set_text(
+            f"已插入 {fmt or '文件'} 到光标处（packet #{media_id}）"
+        )
 
     # -- 拖拽 / 粘贴 ---------------------------------------------------
     def _setup_drop(self, widget: Gtk.Widget) -> None:
@@ -898,10 +1086,24 @@ class MultaeView(Gtk.Box):
         )
         self.app.status.set_text("代码已复制")
 
+    def _open_embed_uri(self, uri: str) -> bool:
+        if not uri.startswith("multae-external:"):
+            return False
+        try:
+            packet_id = int(uri.split(":", 1)[1])
+        except ValueError:
+            return False
+        packet = self._packet(packet_id)
+        if packet is not None:
+            self._open_packet_external(packet)
+        return True
+
     def _on_open_link(self, _manager, value) -> None:
         try:
             uri = value.to_string()
         except Exception:
+            return
+        if self._open_embed_uri(uri):
             return
         try:
             Gio.AppInfo.launch_default_for_uri(uri, None)
@@ -912,6 +1114,9 @@ class MultaeView(Gtk.Box):
         if decision_type == WebKit.PolicyDecisionType.NAVIGATION_ACTION:
             action = decision.get_navigation_action()
             uri = action.get_request().get_uri() if action else ""
+            if uri and self._open_embed_uri(uri):
+                decision.ignore()
+                return True
             if uri and not uri.startswith("about:"):
                 decision.ignore()
                 try:

@@ -97,9 +97,17 @@ def main() -> int:
             view = tab["multae"]
             check(not hasattr(view, "listbox"), "packet list removed")
             check(len(view.reader.packets) == 3, "packet count")
+            check(3 not in view._blocks, "media packet gets no block")
+            check(set(view._blocks) == {1, 2}, "only text packets get blocks")
+            check(not view._apply_buttons, "no media action blocks")
             view._select_packet(1)
             check(view._source_buffer is not None, "text buffer")
             buffer = view._source_buffer
+            initial_text = buffer.get_text(
+                buffer.get_start_iter(), buffer.get_end_iter(), True
+            )
+            check("{{multae:3}}" in initial_text, "legacy media embedded inline")
+            check(view.dirty, "legacy media migration marks draft")
             buffer.set_text("# Changed\n")
             check(view.dirty, "dirty after edit")
             check(view.tab_title().endswith("●"), "dirty title marker")
@@ -123,35 +131,60 @@ def main() -> int:
 
             picture = root / "inserted.png"
             picture.write_bytes(PNG)
+            view._select_packet(1)
+            buffer = view._source_buffer
+            buffer.place_cursor(buffer.get_iter_at_offset(0))
+            view._active_text_pid = 1
             before = len(view.reader.packets)
             view._append_gio_file(Gio.File.new_for_path(str(picture)))
             check(len(view.reader.packets) == before + 1, "append image packet")
-            check(view._current_page is not None, "appended image block")
             image_packet = view.reader.packets[-1]
+            buffer = view._text_editors[1][0]
+            inserted = buffer.get_text(
+                buffer.get_start_iter(), buffer.get_end_iter(), True
+            )
+            check(
+                inserted.startswith(f"{{{{multae:{image_packet.packet_id}}}}}"),
+                "image inserted at cursor",
+            )
+            check("multae-embed-image" in view._render_text(inserted), "image rendered inline")
+            check(image_packet.packet_id not in view._blocks, "image does not create a block")
             view._open_packet_external(image_packet)
             check(bool(opened), "image external export")
-            check(view._apply_buttons[image_packet.packet_id].get_sensitive(), "image apply enabled")
-            apply_target = Path(opened[-1][0])
-            apply_target.write_bytes(PNG)
-            view._apply_external()
-            with MultaeReader(path) as reader:
-                check(reader.read_packet(image_packet.packet_id) == PNG, "image external apply")
-                before = len(reader.packets)
+
+            before = len(view.reader.packets)
+            buffer.place_cursor(buffer.get_iter_at_offset(0))
             dropped = Gdk.FileList.new_from_list([Gio.File.new_for_path(str(picture))])
             check(view._on_drop_files(None, dropped, 0, 0), "image drop handled")
             check(len(view.reader.packets) == before + 1, "drop appends image packet")
-            view._select_packet(3)
-            check(view._current_page is not None, "image page")
+            buffer = view._text_editors[1][0]
+            dropped_text = buffer.get_text(
+                buffer.get_start_iter(), buffer.get_end_iter(), True
+            )
+            check(f"{{{{multae:{view.reader.packets[-1].packet_id}}}}}" in dropped_text,
+                  "dropped image inserted inline")
+            check(view.reader.packets[-1].packet_id not in view._blocks, "drop does not create a block")
 
             before = len(view.reader.packets)
             attachment = b"opaque"
+            buffer.place_cursor(buffer.get_iter_at_offset(0))
             view._append_media(attachment, "application/x-demo")
             check(len(view.reader.packets) == before + 1, "append attachment packet")
             last = view.reader.packets[-1]
+            buffer = view._text_editors[1][0]
+            attachment_text = buffer.get_text(
+                buffer.get_start_iter(), buffer.get_end_iter(), True
+            )
+            check(f"{{{{multae:{last.packet_id}}}}}" in attachment_text,
+                  "attachment inserted inline")
             view._open_packet_external(last)
             check(bool(opened), "attachment opens externally")
+            opened.clear()
+            view._open_embed_uri(f"multae-external:{last.packet_id}")
+            check(bool(opened), "inline file link opens externally")
 
             before = len(view.reader.packets)
+            buffer.place_cursor(buffer.get_iter_at_offset(0))
             clipboard = Gdk.Display.get_default().get_clipboard()
             texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(PNG))
             clipboard.set_content(Gdk.ContentProvider.new_for_value(texture))
@@ -162,6 +195,10 @@ def main() -> int:
                     pass
                 time.sleep(0.02)
             check(len(view.reader.packets) == before + 1, "paste image packet")
+            buffer = view._text_editors[1][0]
+            pasted = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+            check(f"{{{{multae:{view.reader.packets[-1].packet_id}}}}}" in pasted,
+                  "pasted image inserted inline")
 
             view._select_packet(1)
             check(view._vim is not None, "vim engine")

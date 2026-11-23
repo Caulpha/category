@@ -5369,6 +5369,15 @@ class App(Gtk.Application):
         body = markdown_render.render_body("**粗体** $a^2$\n\n```cpp\nint main() {}\n```")
         assert "<strong>" in body and 'data-tex="a^2"' in body, "Markdown 渲染不完整"
         assert 'class="code-block"' in body and 'class="kt"' in body, "代码块没有语法高亮"
+        inline = markdown_render.render_body(
+            "before {{multae:7}} after", {7: ("image/png", b"\x89PNG")}
+        )
+        assert 'class="multae-embed-image"' in inline, "内联图片没有渲染"
+        video = markdown_render.render_body(
+            "{{multae:8}}", {8: ("video/mp4", b"fake")}
+        )
+        assert '<video class="multae-embed-video"' in video, "内联视频没有渲染"
+        assert 'data-multae-b64="ZmFrZQ=="' in video, "内联视频没有使用 Blob 数据"
         view = Gtk.TextView()
         engine = vim.VimEngine(view)
         view.get_buffer().set_text("one\ntwo\n")

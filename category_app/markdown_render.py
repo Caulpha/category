@@ -6,7 +6,7 @@ import base64
 import html
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from markdown_it import MarkdownIt
 
@@ -23,6 +23,9 @@ except Exception:  # pragma: no cover - Pygments 缺失时退化为纯文本
 
 VENDOR = Path(__file__).resolve().parent / "vendor" / "katex"
 _ASSET_CACHE: dict[str, str] = {}
+
+_EMBED_RE = re.compile(r"\{\{multae:(\d+)\}\}")
+Embed = tuple[str, bytes]
 
 _MATH_RE = re.compile(
     r"(?<!\\)\$\$(?P<display>.+?)(?<!\\)\$\$"
@@ -114,10 +117,49 @@ def _make_parser() -> MarkdownIt:
 _MD = _make_parser()
 
 
-def render_body(text: str) -> str:
+def _restore_embeds(body: str, embeds: Mapping[int, Embed] | None) -> str:
+    if not embeds:
+        return body
+
+    def repl(match: re.Match[str]) -> str:
+        packet_id = int(match.group(1))
+        embed = embeds.get(packet_id)
+        if embed is None:
+            return (
+                '<span class="multae-embed-missing">'
+                f"缺少 packet #{packet_id}</span>"
+            )
+        mime, data = embed
+        encoded = base64.b64encode(data).decode("ascii")
+        uri = f"data:{html.escape(mime, quote=True)};base64,{encoded}"
+        if mime.startswith("image/"):
+            return (
+                f'<img class="multae-embed-image" src="{uri}" '
+                f'alt="packet #{packet_id}">'
+            )
+        if mime.startswith("video/"):
+            return (
+                f'<video class="multae-embed-video" controls preload="metadata" '
+                f'data-multae-b64="{encoded}" data-multae-mime="{html.escape(mime, quote=True)}"></video>'
+            )
+        if mime.startswith("audio/"):
+            return (
+                f'<audio class="multae-embed-audio" controls preload="metadata" '
+                f'data-multae-b64="{encoded}" data-multae-mime="{html.escape(mime, quote=True)}"></audio>'
+            )
+        label = html.escape(f"packet #{packet_id} · {mime}")
+        return (
+            f'<a class="multae-embed-file" href="multae-external:{packet_id}">'
+            f"📎 {label}</a>"
+        )
+
+    return _EMBED_RE.sub(repl, body)
+
+
+def render_body(text: str, embeds: Mapping[int, Embed] | None = None) -> str:
     protected, maths = _extract_math(text)
     body = _MD.render(protected)
-    return _restore_math(body, maths)
+    return _restore_embeds(_restore_math(body, maths), embeds)
 
 
 def _inline_katex_css() -> str:
@@ -140,8 +182,8 @@ def _inline_katex_js() -> str:
     return _ASSET_CACHE["js"]
 
 
-def render_document(text: str) -> str:
-    body = render_body(text)
+def render_document(text: str, embeds: Mapping[int, Embed] | None = None) -> str:
+    body = render_body(text, embeds)
     return f"""<!doctype html>
 <html><head><meta charset="utf-8">
 <style>{_inline_katex_css()}</style>
@@ -172,6 +214,12 @@ pre code {{ background: transparent; padding: 0; }}
 table {{ border-collapse: collapse; }}
 th, td {{ border: 1px solid #d5d5d5; padding: 4px 9px; }}
 img {{ max-width: 100%; }}
+.multae-embed-image {{ display: block; max-width: 100%; margin: 1em 0; border-radius: 6px; }}
+.multae-embed-video {{ display: block; max-width: 100%; margin: 1em 0; border-radius: 6px; }}
+.multae-embed-audio {{ display: block; margin: 1em 0; }}
+.multae-embed-file {{ display: inline-block; padding: 0.35em 0.6em; margin: 0.2em 0;
+                    background: #f2f2f2; border-radius: 5px; text-decoration: none; }}
+.multae-embed-missing {{ color: #b03030; background: #fff0f0; padding: 0.1em 0.3em; }}
 a {{ color: #2767b1; }}
 .math-display {{ display: block; margin: 0.7em 0; overflow-x: auto; }}
 .math-inline {{ display: inline-block; }}
@@ -200,6 +248,15 @@ a {{ color: #2767b1; }}
         setTimeout(function () {{ btn.textContent = '复制'; }}, 1200);
       }} catch (e) {{}}
     }});
+  }});
+  document.querySelectorAll('[data-multae-b64]').forEach(function (el) {{
+    try {{
+      var raw = atob(el.getAttribute('data-multae-b64'));
+      var bytes = new Uint8Array(raw.length);
+      for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      var blob = new Blob([bytes], {{type: el.getAttribute('data-multae-mime') || 'application/octet-stream'}});
+      el.src = URL.createObjectURL(blob);
+    }} catch (e) {{}}
   }});
   document.querySelectorAll('a[href]').forEach(function (a) {{
     a.addEventListener('click', function (event) {{

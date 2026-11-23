@@ -64,7 +64,7 @@ python3 tools/multae_cli.py verify book.multae
 python3 -m category_app.app --multae book.multae
 ```
 
-文件页对 `.multae` 显示「打开 .multae」，打开内置查看/编辑标签页：文本 packet 可在标签页编辑并保存，Markdown 有 KaTeX/代码预览，图片直接显示，视频可在页面内播放，音频和其他文件显示为可点击的附件图标；工具栏、拖拽和 Ctrl+V 都可以插入媒体；媒体块可用外部程序打开并应用回写。
+文件页对 `.multae` 显示「打开 .multae」，打开内置查看/编辑标签页：文本 packet 可在标签页编辑并保存，Markdown 有 KaTeX/代码预览；图片、视频和文件以 `{{multae:<id>}}` 锚点插入文本光标处，预览在锚点位置显示图片、内嵌视频播放器或可点击的文件标记；工具栏、拖拽和 Ctrl+V 都可以插入媒体。
 
 ## 验收
 
