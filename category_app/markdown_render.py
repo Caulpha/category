@@ -157,7 +157,8 @@ def _restore_embeds(body: str, embeds: Mapping[int, Embed] | None) -> str:
         style = f' style="width:{width}px"' if width else ""
         figure_attrs = (
             f'class="multae-embed-figure align-{align}" '
-            f'data-multae-id="{packet_id}" draggable="true"'
+            f'data-multae-id="{packet_id}" draggable="true" '
+            f'title="拖动调整媒体顺序"'
         )
         delete_tool = (
             f'<button type="button" class="multae-delete" data-delete="{packet_id}" '
@@ -168,14 +169,23 @@ def _restore_embeds(body: str, embeds: Mapping[int, Embed] | None) -> str:
             f'<button type="button" data-align="center" data-multae-id="{packet_id}" title="居中">中</button>'
             f'<button type="button" data-align="right" data-multae-id="{packet_id}" title="右对齐">右</button>'
         )
-        image_tools = '<span class="multae-media-tools">' + align_tools + delete_tool + "</span>"
-        media_tools = '<span class="multae-media-tools">' + delete_tool + "</span>"
+        drag_tool = (
+            '<span class="multae-drag-handle" title="拖动调整顺序">⠿</span>'
+        )
+        image_tools = (
+            '<span class="multae-media-tools">'
+            + drag_tool
+            + align_tools
+            + delete_tool
+            + "</span>"
+        )
+        media_tools = '<span class="multae-media-tools">' + drag_tool + delete_tool + "</span>"
         if mime.startswith("image/"):
             uri = f"data:{safe_mime};base64,{encoded}"
             return (
                 f'<span {figure_attrs} data-kind="image">'
                 '<span class="multae-image-frame">'
-                f'<img class="multae-embed-image" src="{uri}" alt="packet #{packet_id}"{style}>'
+                f'<img class="multae-embed-image" src="{uri}" alt="packet #{packet_id}" draggable="false"{style}>'
                 f'<span class="multae-resize-handle" data-resize="{packet_id}" title="拖动调整大小"></span>'
                 "</span>"
                 f"{image_tools}</span>"
@@ -184,7 +194,7 @@ def _restore_embeds(body: str, embeds: Mapping[int, Embed] | None) -> str:
             return (
                 f'<span {figure_attrs} data-kind="video">'
                 '<span class="multae-video-shell">'
-                f'<video class="multae-embed-video" preload="metadata" muted playsinline '
+                f'<video class="multae-embed-video" preload="metadata" muted playsinline draggable="false" '
                 f'data-multae-b64="{encoded}" data-multae-mime="{safe_mime}"></video>'
                 '<span class="multae-video-poster"><span class="multae-play">▶</span>'
                 '<span>双击播放</span></span>'
@@ -194,14 +204,14 @@ def _restore_embeds(body: str, embeds: Mapping[int, Embed] | None) -> str:
         if mime.startswith("audio/"):
             return (
                 f'<span {figure_attrs} data-kind="audio">'
-                f'<audio class="multae-embed-audio" controls preload="metadata" '
+                f'<audio class="multae-embed-audio" controls preload="metadata" draggable="false" '
                 f'data-multae-b64="{encoded}" data-multae-mime="{safe_mime}"></audio>'
                 f"{media_tools}</span>"
             )
         label = html.escape(f"packet #{packet_id} · {mime}")
         return (
             f'<span {figure_attrs} data-kind="file">'
-            f'<a class="multae-embed-file" href="multae-external:{packet_id}">'
+            f'<a class="multae-embed-file" href="multae-external:{packet_id}" draggable="false">'
             f"📎 {label}</a>"
             f"{media_tools}</span>"
         )
@@ -309,6 +319,47 @@ _EMBED_SCRIPT = r"""
     });
     figure.addEventListener('dragend', function () { dragId = 0; });
   });
+  document.querySelectorAll('.multae-drag-handle').forEach(function (handle) {
+    handle.addEventListener('pointerdown', function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      var figure = handle.closest('.multae-embed-figure');
+      if (!figure) return;
+      var from = Number(figure.dataset.multaeId);
+      var target = null;
+      figure.classList.add('dragging');
+      function clearOver() {
+        document.querySelectorAll('.multae-embed-figure.over').forEach(function (el) {
+          el.classList.remove('over');
+        });
+      }
+      function move(ev) {
+        var el = document.elementFromPoint(ev.clientX, ev.clientY);
+        var over = el && el.closest ? el.closest('.multae-embed-figure') : null;
+        clearOver();
+        if (over && Number(over.dataset.multaeId) !== from) {
+          over.classList.add('over');
+          target = over;
+        } else {
+          target = null;
+        }
+      }
+      function up() {
+        document.removeEventListener('pointermove', move);
+        document.removeEventListener('pointerup', up);
+        document.removeEventListener('pointercancel', up);
+        figure.classList.remove('dragging');
+        clearOver();
+        if (target) {
+          post({type: 'reorder', from: from, to: Number(target.dataset.multaeId)});
+        }
+        target = null;
+      }
+      document.addEventListener('pointermove', move);
+      document.addEventListener('pointerup', up);
+      document.addEventListener('pointercancel', up);
+    });
+  });
   document.querySelectorAll('.multae-video-shell').forEach(function (shell) {
     var video = shell.querySelector('video');
     shell.addEventListener('dblclick', function (event) {
@@ -355,7 +406,7 @@ pre code {{ background: transparent; padding: 0; }}
 table {{ border-collapse: collapse; }}
 th, td {{ border: 1px solid #d5d5d5; padding: 4px 9px; }}
 img {{ max-width: 100%; }}
-.multae-embed-figure {{ display: block; position: relative; margin: 0.9em 0; max-width: 100%; }}
+.multae-embed-figure {{ display: block; position: relative; margin: 0.9em 0; max-width: 100%; user-select: none; }}
 .multae-embed-figure.align-left {{ text-align: left; }}
 .multae-embed-figure.align-center {{ text-align: center; }}
 .multae-embed-figure.align-right {{ text-align: right; }}
@@ -373,6 +424,11 @@ img {{ max-width: 100%; }}
 .multae-media-tools button {{ border: 0; background: #f3f3f3; color: #333; border-radius: 3px;
                               min-width: 22px; height: 22px; padding: 0 4px; cursor: pointer; font-size: 12px; }}
 .multae-media-tools button:hover {{ background: #e4e4e4; }}
+.multae-drag-handle {{ display: flex; align-items: center; justify-content: center;
+                      width: 18px; height: 22px; color: #777; cursor: grab; font-size: 15px; touch-action: none; }}
+.multae-drag-handle:active {{ cursor: grabbing; }}
+.multae-embed-figure.dragging {{ opacity: 0.55; }}
+.multae-embed-figure.over {{ outline: 2px dashed #d9822b; outline-offset: 3px; }}
 .multae-media-tools .multae-delete {{ color: #a33; }}
 .multae-video-shell {{ position: relative; display: inline-block; max-width: 100%; line-height: 0; }}
 .multae-embed-video {{ display: block; max-width: 100%; border-radius: 6px; background: #111; min-height: 180px; }}

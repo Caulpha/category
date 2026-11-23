@@ -28,7 +28,7 @@ if _TYPELIB_DIR.is_dir():
 gi.require_version("Gtk", "4.0")
 gi.require_version("GtkSource", "5")
 gi.require_version("WebKit", "6.0")
-from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource, Pango, WebKit  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, GObject, Graphene, Gtk, GtkSource, Pango, WebKit  # noqa: E402
 
 from . import multae  # noqa: E402
 from .markdown_render import render_document  # noqa: E402
@@ -43,6 +43,7 @@ _CSS = """
 .multae-content { padding: 0; }
 .multae-block { border: 1px solid alpha(currentColor, 0.10); border-radius: 10px; padding: 10px; }
 .multae-source-chip { background: alpha(currentColor, 0.055); border: 1px solid alpha(currentColor, 0.16); border-radius: 8px; padding: 4px 6px; margin: 2px 0; }
+.multae-source-chip.dragging { opacity: 0.45; }
 .multae-source-thumb { border-radius: 5px; }
 .multae-source-label { font-size: 0.9em; font-weight: 600; }
 .multae-source-meta { opacity: 0.6; font-size: 0.82em; }
@@ -78,6 +79,48 @@ def _install_css() -> None:
         display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
     )
     _CSS_INSTALLED = True
+
+
+class _MediaAwareLineNumbers(GtkSource.GutterRenderer):
+    """行号 renderer：媒体独占行不画行号，空白行仍然编号。
+
+    GtkSourceView 自带行号会为每个 buffer 行编号，包括只放媒体锚点的行。
+    这里用自定义 gutter 跳过“去掉 token 后为空”的行，同时保留真实行号，
+    这样 Vim 的 `:N` 命令和显示号码仍然对应同一个 buffer 行。
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.set_size_request(46, -1)
+        self.set_visible(True)
+
+    def do_snapshot_line(self, snapshot, lines, line: int) -> None:
+        buffer = lines.get_buffer()
+        start = buffer.get_iter_at_line(line)
+        end = buffer.get_iter_at_line(line)
+        if isinstance(start, tuple):
+            start = start[1]
+        if isinstance(end, tuple):
+            end = end[1]
+        if start is None or end is None:
+            return
+        end.forward_to_line_end()
+        text = buffer.get_text(start, end, True)
+        stripped = _EMBED_RE.sub("", text).strip()
+        if text.strip() and not stripped:
+            return
+        y, _height = lines.get_line_yrange(
+            line, GtkSource.GutterRendererAlignmentMode.FIRST
+        )
+        layout = self.get_view().create_pango_layout(str(line + 1))
+        width, _height = layout.get_pixel_size()
+        x = max(2, self.get_width() - width - 6)
+        color = Gdk.RGBA()
+        color.parse("#777777" if not lines.is_cursor(line) else "#333333")
+        snapshot.save()
+        snapshot.translate(Graphene.Point().init(x, y + 1))
+        snapshot.append_layout(layout, color)
+        snapshot.restore()
 
 
 def _human_size(value: int) -> str:
@@ -149,6 +192,7 @@ class MultaeView(Gtk.Box):
         self._text_editors: dict[int, tuple[GtkSource.Buffer, GtkSource.View]] = {}
         self._source_chips: dict[int, list[Gtk.Widget]] = {}
         self._source_tags: dict[int, Gtk.TextTag] = {}
+        self._line_number_renderers: dict[int, GtkSource.GutterRenderer] = {}
         self._text_previews: dict[int, WebKit.WebView] = {}
         self._preview_timers: dict[int, int] = {}
         self._preview_texts: dict[int, str] = {}
@@ -279,6 +323,7 @@ class MultaeView(Gtk.Box):
         self._active_text_pid = None
         self._source_chips.clear()
         self._source_tags.clear()
+        self._line_number_renderers.clear()
         self._vim = None
         self._vim_status = None
         child = self.doc_box.get_first_child()
@@ -435,7 +480,12 @@ class MultaeView(Gtk.Box):
         view = GtkSource.View(buffer=buffer)
         view.add_css_class("editor-source")
         view.set_monospace(True)
-        view.set_show_line_numbers(True)
+        view.set_show_line_numbers(False)
+        gutter = view.get_gutter(Gtk.TextWindowType.LEFT)
+        renderer = _MediaAwareLineNumbers()
+        gutter.insert(renderer, 0)
+        self._line_number_renderers[pid] = renderer
+        buffer.connect("changed", lambda _b, g=gutter: g.queue_draw())
         view.set_highlight_current_line(True)
         view.set_auto_indent(True)
         view.set_indent_width(4)
@@ -621,6 +671,31 @@ class MultaeView(Gtk.Box):
         meta_label.set_max_width_chars(24)
         text_box.append(meta_label)
         chip.append(text_box)
+        chip.set_tooltip_text("拖动调整媒体顺序")
+        drag_source = Gtk.DragSource.new()
+        drag_source.set_actions(Gdk.DragAction.MOVE)
+        drag_source.connect(
+            "prepare",
+            lambda _source, _x, _y, m=media_id: self._source_chip_content(m),
+        )
+        drag_source.connect(
+            "drag-begin",
+            lambda _source, _drag, c=chip: c.add_css_class("dragging"),
+        )
+        drag_source.connect(
+            "drag-end",
+            lambda _source, _drag, _delete, c=chip: c.remove_css_class("dragging"),
+        )
+        chip.add_controller(drag_source)
+        drop_target = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+        drop_target.connect(
+            "drop",
+            lambda _target, value, _x, _y, p=packet_id, m=media_id: self._on_source_chip_drop(
+                p, m, value
+            ),
+        )
+        chip.add_controller(drop_target)
+
         remove = Gtk.Button(label="×")
         remove.add_css_class("flat")
         remove.add_css_class("multae-source-remove")
@@ -631,6 +706,22 @@ class MultaeView(Gtk.Box):
         )
         chip.append(remove)
         return chip
+
+    def _source_chip_content(self, media_id: int):
+        value = GObject.Value()
+        value.init(GObject.TYPE_STRING)
+        value.set_string(str(media_id))
+        return Gdk.ContentProvider.new_for_value(value)
+
+    def _on_source_chip_drop(self, packet_id: int, media_id: int, value) -> bool:
+        try:
+            source_id = int(value)
+        except (TypeError, ValueError):
+            return False
+        if source_id == media_id:
+            return False
+        self._reorder_embed_tokens(source_id, media_id)
+        return True
 
     def _delete_embed_token(self, packet_id: int, media_id: int) -> None:
         self._remove_embed(media_id)

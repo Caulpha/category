@@ -205,6 +205,7 @@ def main() -> int:
             view._sync_source_chips(1)
             check(bool(view._source_chips.get(1)), "source media chips")
             check(view._text_editors[1][1].get_show_line_numbers(), "source line numbers")
+            check(1 in view._line_number_renderers, "media-aware line numbers")
             check(view._vim_statuses.get(1) is not None, "vim status bar")
             if view._vim is not None:
                 for key in (":", "2", ",", "3", "d"):
@@ -236,6 +237,15 @@ def main() -> int:
                 reordered.index(f"{{{{multae:{dropped_id}") <
                 reordered.index(f"{{{{multae:{image_packet.packet_id}"),
                 "media order changed",
+            )
+            view._on_source_chip_drop(
+                1, image_packet.packet_id, str(dropped_id)
+            )
+            reordered = current_text()
+            check(
+                reordered.index(f"{{{{multae:{image_packet.packet_id}") <
+                reordered.index(f"{{{{multae:{dropped_id}"),
+                "source chip drop reorders media",
             )
             view._delete_embed_any(last.packet_id)
             check(f"{{{{multae:{last.packet_id}}}}}" not in current_text(), "media token deleted")
