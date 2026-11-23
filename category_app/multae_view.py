@@ -135,6 +135,7 @@ class MultaeView(Gtk.Box):
         self.dirty = False
         self._drafts: dict[int, str] = {}
         self._pending_external: tuple[int, Path] | None = None
+        self._apply_buttons: dict[int, Gtk.Button] = {}
         self._tmpdir = Path(tempfile.mkdtemp(prefix="category-multae-"))
         self._text_editors: dict[int, tuple[GtkSource.Buffer, GtkSource.View]] = {}
         self._text_previews: dict[int, WebKit.WebView] = {}
@@ -251,6 +252,7 @@ class MultaeView(Gtk.Box):
             GLib.source_remove(timer)
         self._preview_timers.clear()
         self._preview_texts.clear()
+        self._apply_buttons.clear()
         self._text_previews.clear()
         self._text_editors.clear()
         self._vim_engines.clear()
@@ -547,6 +549,12 @@ class MultaeView(Gtk.Box):
         button = Gtk.Button(label="用外部程序打开")
         button.connect("clicked", lambda _b, p=packet: self._open_packet_external(p))
         row.append(button)
+        apply_button = Gtk.Button(label="应用外部修改")
+        apply_button.set_tooltip_text("把外部程序修改后的临时文件写回这个 packet")
+        apply_button.set_sensitive(False)
+        apply_button.connect("clicked", lambda _b: self._apply_external())
+        row.append(apply_button)
+        self._apply_buttons[packet.packet_id] = apply_button
         hint = Gtk.Label(label=f"{fmt} · {_human_size(packet.length)}", xalign=1)
         hint.add_css_class("multae-sub")
         hint.set_hexpand(True)
@@ -850,6 +858,9 @@ class MultaeView(Gtk.Box):
             self.app._error(f"导出 packet 失败：{exc}")
             return
         self._pending_external = (packet.packet_id, target)
+        apply_button = self._apply_buttons.get(packet.packet_id)
+        if apply_button is not None:
+            apply_button.set_sensitive(True)
         self.app._open_external(target, fmt)
         self.app.status.set_text(f"已导出 packet #{packet.packet_id}")
 

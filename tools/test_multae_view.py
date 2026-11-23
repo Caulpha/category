@@ -127,7 +127,16 @@ def main() -> int:
             view._append_gio_file(Gio.File.new_for_path(str(picture)))
             check(len(view.reader.packets) == before + 1, "append image packet")
             check(view._current_page is not None, "appended image block")
-            before = len(view.reader.packets)
+            image_packet = view.reader.packets[-1]
+            view._open_packet_external(image_packet)
+            check(bool(opened), "image external export")
+            check(view._apply_buttons[image_packet.packet_id].get_sensitive(), "image apply enabled")
+            apply_target = Path(opened[-1][0])
+            apply_target.write_bytes(PNG)
+            view._apply_external()
+            with MultaeReader(path) as reader:
+                check(reader.read_packet(image_packet.packet_id) == PNG, "image external apply")
+                before = len(reader.packets)
             dropped = Gdk.FileList.new_from_list([Gio.File.new_for_path(str(picture))])
             check(view._on_drop_files(None, dropped, 0, 0), "image drop handled")
             check(len(view.reader.packets) == before + 1, "drop appends image packet")
