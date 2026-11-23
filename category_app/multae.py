@@ -21,6 +21,7 @@ own CRC32 over its payload.
 from __future__ import annotations
 
 import os
+import re
 import stat
 import struct
 import tempfile
@@ -31,6 +32,10 @@ from typing import BinaryIO, Iterable, Iterator, Sequence
 
 MAGIC = b"MULTAE\0\0"
 VERSION = 1
+VERSION_V1 = 2
+TOKEN_BASE = 0xF0000
+TOKEN_CAPACITY = 0x10000
+TOKEN_END = TOKEN_BASE + TOKEN_CAPACITY
 HEADER_SIZE = 64
 HEADER_CRC_OFFSET = 56
 
@@ -38,6 +43,16 @@ HEADER_CRC_OFFSET = 56
 # format_table_offset, role_table_offset, packet_table_offset, payload_offset,
 # header_crc32, reserved
 HEADER_STRUCT = struct.Struct("<8sHHIHHIQQQQII")
+
+# v1 (wire version 2): 64-byte file header, then a sequence of 64-byte packet
+# headers with their variable-length strings, then payloads.
+HEADER_V1_STRUCT = struct.Struct("<8sHHIIQQI24x")
+HEADER_V1_CRC_OFFSET = 36
+PACKET_V1_STRUCT = struct.Struct("<BBHHHBHBQQI32x")
+PACKET_V1_KIND_TEXT = 1
+PACKET_V1_KIND_MEDIA = 2
+
+_PRESENTATION_TOKEN_RE = re.compile(r"\{\{multae:(\d+)(?:\|([^{}]*))?\}\}")
 FORMAT_ENTRY_STRUCT = struct.Struct("<HH")
 ROLE_ENTRY_STRUCT = struct.Struct("<BB")
 PACKET_STRUCT = struct.Struct("<IQQHBBI")
@@ -122,6 +137,145 @@ class NewPacket:
             raise ValueError("packet_id must be a u32 (0 means allocate)")
 
 
+@dataclass(frozen=True)
+class V1Media:
+    """Metadata for one media packet in a v1 document."""
+
+    index: int
+    offset: int
+    length: int
+    mime: str
+    title: str
+    role: str
+    meta: str
+    crc32: int
+
+
+@dataclass
+class MediaItem:
+    """A media item to write into a v1 document.
+
+    Either ``data`` or ``source`` must be supplied.  ``meta`` is an opaque
+    UTF-8 string; the built-in viewer stores ``w=...|align=...`` there.
+    """
+
+    data: bytes | bytearray | memoryview | None = None
+    source: str | os.PathLike[str] | None = None
+    mime: str = FORMAT_OCTET_STREAM
+    title: str = ""
+    role: str = "attachment"
+    meta: str = ""
+
+    def __post_init__(self) -> None:
+        if (self.data is None) == (self.source is None):
+            raise ValueError("exactly one of data and source is required")
+        if self.data is not None and not isinstance(
+            self.data, (bytes, bytearray, memoryview)
+        ):
+            raise TypeError("data must be bytes-like")
+        if not isinstance(self.mime, str) or not self.mime:
+            raise ValueError("mime must be a non-empty string")
+        for name, value, limit in (
+            ("mime", self.mime, 0xFFFF),
+            ("title", self.title, 0xFFFF),
+            ("role", self.role, 0xFF),
+            ("meta", self.meta, 0xFFFF),
+        ):
+            if len(value.encode("utf-8")) > limit:
+                raise ValueError(f"{name} is too long")
+
+
+def token_for_index(index: int) -> str:
+    """Return the single supplementary-PUA character for a media index."""
+    if not 0 <= index < TOKEN_CAPACITY:
+        raise ValueError("media index is out of token range")
+    return chr(TOKEN_BASE + index)
+
+
+def index_for_token(char: str) -> int | None:
+    if len(char) != 1:
+        return None
+    value = ord(char)
+    if TOKEN_BASE <= value < TOKEN_END:
+        return value - TOKEN_BASE
+    return None
+
+
+def iter_token_text(text: str) -> Iterator[str]:
+    """Yield text chunks and token characters (tokens are one character)."""
+    start = 0
+    for position, char in enumerate(text):
+        if index_for_token(char) is None:
+            continue
+        if start < position:
+            yield text[start:position]
+        yield char
+        start = position + 1
+    if start < len(text):
+        yield text[start:]
+
+
+def strip_tokens(text: str) -> str:
+    return "".join(
+        chunk for chunk in iter_token_text(text) if index_for_token(chunk) is None
+    )
+
+
+def token_indices(text: str) -> list[int]:
+    return [
+        index
+        for index in (index_for_token(char) for char in text)
+        if index is not None
+    ]
+
+
+def presentation_to_tokens(text: str, media_ids: Sequence[int]) -> str:
+    """Convert in-memory ``{{multae:<id>|meta}}`` tokens to PUA tokens.
+
+    ``media_ids`` gives the packet-id-to-media-order mapping.  This is a
+    compatibility helper for the built-in viewer, which still uses the
+    readable anchor syntax internally.
+    """
+    mapping = {packet_id: index for index, packet_id in enumerate(media_ids)}
+    out: list[str] = []
+    last = 0
+    for match in _PRESENTATION_TOKEN_RE.finditer(text):
+        out.append(text[last : match.start()])
+        try:
+            packet_id = int(match.group(1))
+        except ValueError:
+            packet_id = -1
+        try:
+            out.append(token_for_index(mapping[packet_id]))
+        except KeyError as exc:
+            raise MultaeFormatError(
+                f"media anchor references unknown packet {packet_id}"
+            ) from exc
+        last = match.end()
+    out.append(text[last:])
+    return "".join(out)
+
+
+def tokens_to_presentation(
+    text: str, media_ids: Sequence[int], metas: Sequence[str] | None = None
+) -> str:
+    """Convert PUA tokens to readable anchors used by the viewer."""
+    out: list[str] = []
+    for chunk in iter_token_text(text):
+        index = index_for_token(chunk)
+        if index is None:
+            out.append(chunk)
+            continue
+        if index >= len(media_ids):
+            raise MultaeFormatError(f"media anchor {index} has no media packet")
+        anchor = "{{multae:" + str(media_ids[index])
+        if metas is not None and index < len(metas) and metas[index]:
+            anchor += "|" + metas[index]
+        anchor += "}}"
+        out.append(anchor)
+    return "".join(out)
+
+
 def _read_exact(handle: BinaryIO, count: int) -> bytes:
     data = handle.read(count)
     if len(data) != count:
@@ -168,6 +322,12 @@ class MultaeReader:
         self.packets: tuple[PacketInfo, ...] = ()
         self._by_id: dict[int, PacketInfo] = {}
         self.payload_offset = 0
+        self.version = 0
+        self._virtual: dict[int, bytes] = {}
+        self._v1_text: str = ""
+        self._v1_media: tuple[V1Media, ...] = ()
+        self._v1_text_format = "text/markdown"
+        self._v1_text_packet_id = 1
         try:
             self._parse()
         except BaseException:
@@ -178,6 +338,16 @@ class MultaeReader:
         if self._file_size < HEADER_SIZE:
             raise MultaeFormatError("file is shorter than the header")
         raw_header = _read_at(self._handle, 0, HEADER_SIZE)
+        magic = raw_header[:8]
+        version = struct.unpack_from("<H", raw_header, 8)[0]
+        if magic == MAGIC and version == VERSION_V1:
+            self._parse_v1(raw_header)
+            return
+        if magic != MAGIC:
+            raise MultaeFormatError("bad magic")
+        self._parse_v0(raw_header)
+
+    def _parse_v0(self, raw_header: bytes) -> None:
         (
             magic,
             version,
@@ -194,10 +364,9 @@ class MultaeReader:
             _reserved,
         ) = HEADER_STRUCT.unpack(raw_header)
 
-        if magic != MAGIC:
-            raise MultaeFormatError("bad magic")
         if version != VERSION:
             raise MultaeFormatError(f"unsupported version {version}")
+        self.version = VERSION
         if header_size != HEADER_SIZE:
             raise MultaeFormatError(f"unsupported header size {header_size}")
         if not all(
@@ -248,6 +417,193 @@ class MultaeReader:
         self.payload_offset = payload_offset
         self._by_id = {packet.packet_id: packet for packet in self.packets}
         self._validate_packets()
+
+    def _parse_v1(self, raw_header: bytes) -> None:
+        (
+            magic,
+            version,
+            flags,
+            header_size,
+            packet_count,
+            first_packet,
+            payload_offset,
+            header_crc32,
+        ) = HEADER_V1_STRUCT.unpack(raw_header)
+        if magic != MAGIC or version != VERSION_V1:
+            raise MultaeFormatError("bad v1 signature")
+        if header_size != HEADER_SIZE:
+            raise MultaeFormatError(f"unsupported header size {header_size}")
+        if first_packet != HEADER_SIZE:
+            raise MultaeFormatError("v1 metadata does not start after header")
+        if payload_offset < first_packet or payload_offset > self._file_size:
+            raise MultaeFormatError("v1 payload offset is invalid")
+        metadata = _read_at(self._handle, first_packet, payload_offset - first_packet)
+        crc_header = bytearray(raw_header)
+        crc_header[HEADER_V1_CRC_OFFSET : HEADER_V1_CRC_OFFSET + 4] = b"\0\0\0\0"
+        actual_crc = zlib.crc32(bytes(crc_header) + metadata) & 0xFFFFFFFF
+        if actual_crc != header_crc32:
+            raise MultaeChecksumError("v1 header checksum mismatch")
+
+        records: list[dict[str, object]] = []
+        pos = 0
+        for ordinal in range(packet_count):
+            if pos + PACKET_V1_STRUCT.size > len(metadata):
+                raise MultaeFormatError("truncated v1 packet header")
+            (
+                kind,
+                packet_flags,
+                packet_header_size,
+                mime_len,
+                title_len,
+                role_len,
+                meta_len,
+                _reserved,
+                data_offset,
+                data_length,
+                data_crc32,
+            ) = PACKET_V1_STRUCT.unpack_from(metadata, pos)
+            if packet_header_size != PACKET_V1_STRUCT.size:
+                raise MultaeFormatError("unsupported v1 packet header size")
+            pos += PACKET_V1_STRUCT.size
+            strings_len = mime_len + title_len + role_len + meta_len
+            if pos + strings_len > len(metadata):
+                raise MultaeFormatError("truncated v1 packet strings")
+            mime_raw = metadata[pos : pos + mime_len]
+            pos += mime_len
+            title_raw = metadata[pos : pos + title_len]
+            pos += title_len
+            role_raw = metadata[pos : pos + role_len]
+            pos += role_len
+            meta_raw = metadata[pos : pos + meta_len]
+            pos += meta_len
+            try:
+                mime = mime_raw.decode("utf-8")
+                title = title_raw.decode("utf-8")
+                role = role_raw.decode("utf-8")
+                meta = meta_raw.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise MultaeFormatError("v1 packet string is not UTF-8") from exc
+            if not mime:
+                raise MultaeFormatError("v1 packet has an empty MIME type")
+            if kind not in (PACKET_V1_KIND_TEXT, PACKET_V1_KIND_MEDIA):
+                raise MultaeFormatError(f"unknown v1 packet kind {kind}")
+            if data_offset < payload_offset:
+                raise MultaeFormatError("v1 packet points inside metadata")
+            if data_length > self._file_size - data_offset:
+                raise MultaeFormatError("v1 packet payload is out of bounds")
+            if records and data_offset < int(records[-1]["offset"]):
+                raise MultaeFormatError("v1 packets are not in file order")
+            if records:
+                previous_end = int(records[-1]["offset"]) + int(records[-1]["length"])
+                if data_offset < previous_end:
+                    raise MultaeFormatError("v1 packet payloads overlap")
+            records.append(
+                {
+                    "kind": kind,
+                    "flags": packet_flags,
+                    "mime": mime,
+                    "title": title,
+                    "role": role,
+                    "meta": meta,
+                    "offset": data_offset,
+                    "length": data_length,
+                    "crc32": data_crc32,
+                }
+            )
+        if pos != len(metadata):
+            raise MultaeFormatError("unexpected bytes at end of v1 metadata")
+
+        formats: dict[int, str] = {}
+        roles: dict[int, str] = {}
+
+        def format_id(mime: str) -> int:
+            for key, value in formats.items():
+                if value == mime:
+                    return key
+            key = len(formats) + 1
+            formats[key] = mime
+            return key
+
+        def role_id(role: str) -> int:
+            for key, value in roles.items():
+                if value == role:
+                    return key
+            key = len(roles) + 1
+            roles[key] = role
+            return key
+
+        text_parts: list[str] = []
+        text_mime = "text/markdown"
+        media: list[dict[str, object]] = []
+        for record in records:
+            if record["kind"] == PACKET_V1_KIND_TEXT:
+                raw = _read_at(self._handle, int(record["offset"]), int(record["length"]))
+                actual = zlib.crc32(raw) & 0xFFFFFFFF
+                if actual != record["crc32"]:
+                    raise MultaeChecksumError("v1 text checksum mismatch")
+                try:
+                    text_parts.append(raw.decode("utf-8"))
+                except UnicodeDecodeError as exc:
+                    raise MultaeFormatError("v1 text is not valid UTF-8") from exc
+                text_mime = str(record["mime"])
+            else:
+                media.append(record)
+
+        raw_text = "".join(text_parts)
+        media_ids = [index + 2 for index in range(len(media))]
+        metas = [str(record["meta"]) for record in media]
+        try:
+            presentation = tokens_to_presentation(raw_text, media_ids, metas)
+        except MultaeFormatError:
+            raise
+        text_info = PacketInfo(
+            packet_id=1,
+            offset=0,
+            length=len(presentation.encode("utf-8")),
+            format_id=format_id(text_mime),
+            role_id=role_id("body"),
+            flags=0,
+            crc32=zlib.crc32(presentation.encode("utf-8")) & 0xFFFFFFFF,
+        )
+        media_infos: list[PacketInfo] = []
+        for index, record in enumerate(media):
+            media_infos.append(
+                PacketInfo(
+                    packet_id=index + 2,
+                    offset=int(record["offset"]),
+                    length=int(record["length"]),
+                    format_id=format_id(str(record["mime"])),
+                    role_id=role_id(str(record["role"])),
+                    flags=int(record["flags"]),
+                    crc32=int(record["crc32"]),
+                )
+            )
+        packets = [text_info, *media_infos] if media or raw_text else []
+        self.version = VERSION_V1
+        self.header_flags = flags
+        self.header_size = header_size
+        self.payload_offset = payload_offset
+        self.formats = formats
+        self.roles = roles
+        self.packets = tuple(packets)
+        self._by_id = {packet.packet_id: packet for packet in self.packets}
+        self._virtual = {1: presentation.encode("utf-8")} if packets else {}
+        self._v1_text = presentation
+        self._v1_text_format = text_mime
+        self._v1_text_packet_id = 1
+        self._v1_media = tuple(
+            V1Media(
+                index=index,
+                offset=int(record["offset"]),
+                length=int(record["length"]),
+                mime=str(record["mime"]),
+                title=str(record["title"]),
+                role=str(record["role"]),
+                meta=str(record["meta"]),
+                crc32=int(record["crc32"]),
+            )
+            for index, record in enumerate(media)
+        )
 
     @staticmethod
     def _parse_formats(raw: bytes) -> dict[int, str]:
@@ -391,7 +747,11 @@ class MultaeReader:
 
     def read_packet(self, packet_id: int) -> bytes:
         info = self._packet_info(packet_id)
-        raw = _read_at(self._handle, info.offset, info.length)
+        virtual = self._virtual.get(packet_id)
+        if virtual is not None:
+            raw = virtual
+        else:
+            raw = _read_at(self._handle, info.offset, info.length)
         actual = zlib.crc32(raw) & 0xFFFFFFFF
         if actual != info.crc32:
             raise MultaeChecksumError(
@@ -406,6 +766,15 @@ class MultaeReader:
         if chunk_size <= 0:
             raise ValueError("chunk_size must be positive")
         info = self._packet_info(packet_id)
+        virtual = self._virtual.get(packet_id)
+        if virtual is not None:
+            for start in range(0, len(virtual), chunk_size):
+                yield virtual[start : start + chunk_size]
+            if (zlib.crc32(virtual) & 0xFFFFFFFF) != info.crc32:
+                raise MultaeChecksumError(
+                    f"packet {packet_id} checksum mismatch"
+                )
+            return
         with self.path.open("rb") as handle:
             handle.seek(info.offset)
             remaining = info.length
@@ -772,6 +1141,18 @@ def replace_packet(
 ) -> Path:
     """Replace one packet while preserving all other packets and metadata."""
     with MultaeReader(path) as reader:
+        if reader.version == VERSION_V1:
+            return _v1_replace_packet(
+                path,
+                reader,
+                packet_id,
+                data=data,
+                source=source,
+                format=format,
+                role=role,
+                flags=flags,
+                atomic=atomic,
+            )
         if packet_id not in {packet.packet_id for packet in reader.packets}:
             raise MultaeNotFoundError(f"packet {packet_id} not found")
         replacement_format = format
@@ -821,6 +1202,8 @@ def delete_packet(
 ) -> Path:
     """Delete one packet while preserving the order and ids of all others."""
     with MultaeReader(path) as reader:
+        if reader.version == VERSION_V1:
+            return _v1_delete_packet(path, reader, packet_id, atomic=atomic)
         if packet_id not in {packet.packet_id for packet in reader.packets}:
             raise MultaeNotFoundError(f"packet {packet_id} not found")
         packets = [
@@ -849,6 +1232,17 @@ def append_packet(
 ) -> Path:
     """Append one packet, preserving the existing packet order and ids."""
     with MultaeReader(path) as reader:
+        if reader.version == VERSION_V1:
+            return _v1_append_packet(
+                path,
+                reader,
+                data=data,
+                source=source,
+                format=format,
+                role=role,
+                flags=flags,
+                atomic=atomic,
+            )
         packets = [
             NewPacket(
                 data=reader.read_packet(packet.packet_id),
@@ -871,6 +1265,394 @@ def append_packet(
     return write_multae(path, packets, atomic=atomic)
 
 
+def _v1_media_items(reader: MultaeReader) -> list[MediaItem]:
+    """Materialise the media packets of a v1 reader for a full rewrite."""
+    if reader.version != VERSION_V1:
+        raise MultaeError("not a v1 container")
+    items: list[MediaItem] = []
+    for media in reader._v1_media:
+        packet_id = media.index + 2
+        items.append(
+            MediaItem(
+                data=reader.read_packet(packet_id),
+                mime=media.mime,
+                title=media.title,
+                role=media.role,
+                meta=media.meta,
+            )
+        )
+    return items
+
+
+def _v1_media_ids(reader: MultaeReader) -> list[int]:
+    return [media.index + 2 for media in reader._v1_media]
+
+
+def _v1_text_and_meta(reader: MultaeReader) -> tuple[str, dict[int, str]]:
+    """Return the viewer presentation text and per-media metadata."""
+    text = reader.read_packet(1).decode("utf-8") if reader.packets else ""
+    metas: dict[int, str] = {}
+    for match in _PRESENTATION_TOKEN_RE.finditer(text):
+        packet_id = int(match.group(1))
+        if packet_id in _v1_media_ids(reader) and match.group(2):
+            metas[packet_id] = match.group(2)
+    return text, metas
+
+
+def _v1_read_data(
+    data: bytes | bytearray | memoryview | None,
+    source: str | os.PathLike[str] | None,
+) -> bytes:
+    if source is not None:
+        try:
+            return Path(source).read_bytes()
+        except OSError as exc:
+            raise MultaeError(f"cannot read source {source}: {exc}") from exc
+    if data is None:
+        raise ValueError("data or source is required")
+    return bytes(data)
+
+
+def _v1_specs(
+    text: str,
+    media: Sequence[MediaItem],
+    *,
+    text_format: str = "text/markdown",
+    include_orphans: bool = False,
+    allow_empty: bool = False,
+) -> list[dict[str, object]]:
+    specs: list[dict[str, object]] = []
+    pending: list[str] = []
+    used: set[int] = set()
+    for chunk in iter_token_text(text):
+        index = index_for_token(chunk)
+        if index is None:
+            pending.append(chunk)
+            continue
+        if index >= len(media):
+            raise MultaeFormatError(f"media anchor {index} has no media item")
+        used.add(index)
+        pending.append(chunk)
+        if pending:
+            raw = "".join(pending).encode("utf-8")
+            specs.append(
+                {
+                    "kind": PACKET_V1_KIND_TEXT,
+                    "mime": text_format,
+                    "title": "",
+                    "role": "body",
+                    "meta": "",
+                    "data": raw,
+                }
+            )
+            pending = []
+        item = media[index]
+        specs.append(
+            {
+                "kind": PACKET_V1_KIND_MEDIA,
+                "mime": item.mime,
+                "title": item.title,
+                "role": item.role,
+                "meta": item.meta,
+                "data": _v1_read_data(item.data, item.source),
+            }
+        )
+    if not specs and allow_empty and not pending:
+        return []
+    if pending or not specs:
+        raw = "".join(pending).encode("utf-8")
+        specs.append(
+            {
+                "kind": PACKET_V1_KIND_TEXT,
+                "mime": text_format,
+                "title": "",
+                "role": "body",
+                "meta": "",
+                "data": raw,
+            }
+        )
+    if include_orphans:
+        for index, item in enumerate(media):
+            if index in used:
+                continue
+            specs.append(
+                {
+                    "kind": PACKET_V1_KIND_MEDIA,
+                    "mime": item.mime,
+                    "title": item.title,
+                    "role": item.role,
+                    "meta": item.meta,
+                    "data": _v1_read_data(item.data, item.source),
+                }
+            )
+    return specs
+
+
+def write_v1_document(
+    path: str | os.PathLike[str],
+    text: str,
+    media: Sequence[MediaItem],
+    *,
+    text_format: str = "text/markdown",
+    atomic: bool = True,
+    include_orphans: bool = False,
+    allow_empty: bool = False,
+) -> Path:
+    """Write a v1 document: text with PUA tokens and media in token order.
+
+    Unreferenced media is intentionally allowed here; the viewer needs a
+    temporary orphan between appending a media packet and inserting its token.
+    The normal editor save drops orphans before calling this function.
+    """
+    destination = Path(path)
+    specs = _v1_specs(
+        text,
+        media,
+        text_format=text_format,
+        include_orphans=include_orphans,
+        allow_empty=allow_empty,
+    )
+    mimes: list[bytes] = []
+    titles: list[bytes] = []
+    roles: list[bytes] = []
+    metas: list[bytes] = []
+    payloads: list[bytes] = []
+    metadata_size = 0
+    for spec in specs:
+        mime = str(spec["mime"]).encode("utf-8")
+        title = str(spec["title"]).encode("utf-8")
+        role = str(spec["role"]).encode("utf-8")
+        meta = str(spec["meta"]).encode("utf-8")
+        data = bytes(spec["data"])
+        if len(mime) > 0xFFFF or len(title) > 0xFFFF or len(meta) > 0xFFFF:
+            raise MultaeError("v1 packet string is too long")
+        if len(role) > 0xFF:
+            raise MultaeError("v1 role is too long")
+        mimes.append(mime)
+        titles.append(title)
+        roles.append(role)
+        metas.append(meta)
+        payloads.append(data)
+        metadata_size += PACKET_V1_STRUCT.size + len(mime) + len(title) + len(role) + len(meta)
+
+    payload_offset = HEADER_SIZE + metadata_size
+    cursor = payload_offset
+    headers: list[bytes] = []
+    for index, spec in enumerate(specs):
+        data = payloads[index]
+        headers.append(
+            PACKET_V1_STRUCT.pack(
+                int(spec["kind"]),
+                0,
+                PACKET_V1_STRUCT.size,
+                len(mimes[index]),
+                len(titles[index]),
+                len(roles[index]),
+                len(metas[index]),
+                0,
+                cursor,
+                len(data),
+                zlib.crc32(data) & 0xFFFFFFFF,
+            )
+        )
+        cursor += len(data)
+    metadata = b"".join(
+        header + mimes[index] + titles[index] + roles[index] + metas[index]
+        for index, header in enumerate(headers)
+    )
+    header_zero = HEADER_V1_STRUCT.pack(
+        MAGIC,
+        VERSION_V1,
+        0,
+        HEADER_SIZE,
+        len(specs),
+        HEADER_SIZE,
+        payload_offset,
+        0,
+    )
+    crc_header = bytearray(header_zero)
+    crc_header[HEADER_V1_CRC_OFFSET : HEADER_V1_CRC_OFFSET + 4] = b"\0\0\0\0"
+    header_crc = zlib.crc32(bytes(crc_header) + metadata) & 0xFFFFFFFF
+    header = HEADER_V1_STRUCT.pack(
+        MAGIC,
+        VERSION_V1,
+        0,
+        HEADER_SIZE,
+        len(specs),
+        HEADER_SIZE,
+        payload_offset,
+        header_crc,
+    )
+
+    handle, temp_path, mode = _atomic_target(destination, atomic=atomic)
+    try:
+        handle.write(header)
+        handle.write(metadata)
+        for payload in payloads:
+            handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+        handle.close()
+        handle = None
+        if temp_path is not None:
+            os.chmod(temp_path, mode)
+            os.replace(temp_path, destination)
+            temp_path = None
+        return destination
+    except BaseException:
+        if handle is not None:
+            handle.close()
+        if temp_path is not None:
+            try:
+                temp_path.unlink()
+            except FileNotFoundError:
+                pass
+        raise
+
+
+def _v1_write_from_reader(
+    path: str | os.PathLike[str],
+    reader: MultaeReader,
+    text: str,
+    media: Sequence[MediaItem],
+    *,
+    text_format: str | None = None,
+    atomic: bool = True,
+    include_orphans: bool = True,
+) -> Path:
+    packet_ids = _v1_media_ids(reader)
+    # ``text`` is presentation syntax; convert it to PUA tokens and transfer
+    # any per-token metadata into the media items.
+    metas: dict[int, str] = {}
+    for match in _PRESENTATION_TOKEN_RE.finditer(text):
+        packet_id = int(match.group(1))
+        if match.group(2):
+            metas[packet_id] = match.group(2)
+    pua = presentation_to_tokens(text, packet_ids)
+    media_list = list(media)
+    for index, packet_id in enumerate(packet_ids):
+        if packet_id in metas:
+            meta = metas[packet_id]
+            item = media_list[index]
+            media_list[index] = MediaItem(
+                data=item.data,
+                source=item.source,
+                mime=item.mime,
+                title=item.title,
+                role=item.role,
+                meta=meta,
+            )
+    return write_v1_document(
+        path,
+        pua,
+        media_list,
+        text_format=text_format or reader._v1_text_format,
+        atomic=atomic,
+        include_orphans=include_orphans,
+    )
+
+
+def _v1_replace_packet(
+    path: str | os.PathLike[str],
+    reader: MultaeReader,
+    packet_id: int,
+    *,
+    data: bytes | bytearray | memoryview | None,
+    source: str | os.PathLike[str] | None,
+    format: str | None,
+    role: str | None,
+    flags: int | None,
+    atomic: bool,
+) -> Path:
+    del flags  # v1 has no per-packet feature flags yet
+    text, _metas = _v1_text_and_meta(reader)
+    media = _v1_media_items(reader)
+    if packet_id == 1:
+        if data is None and source is None:
+            raise ValueError("data or source is required")
+        text = _v1_read_data(data, source).decode("utf-8")
+        text_format = format or reader._v1_text_format
+        return _v1_write_from_reader(
+            path,
+            reader,
+            text,
+            media,
+            text_format=text_format,
+            atomic=atomic,
+            include_orphans=False,
+        )
+    if packet_id < 2 or packet_id > len(media) + 1:
+        raise MultaeNotFoundError(f"packet {packet_id} not found")
+    index = packet_id - 2
+    old = media[index]
+    media[index] = MediaItem(
+        data=data,
+        source=source,
+        mime=format or old.mime,
+        title=old.title,
+        role=role or old.role,
+        meta=old.meta,
+    )
+    return _v1_write_from_reader(
+        path, reader, text, media, atomic=atomic, include_orphans=False
+    )
+
+
+def _v1_append_packet(
+    path: str | os.PathLike[str],
+    reader: MultaeReader,
+    *,
+    data: bytes | bytearray | memoryview | None,
+    source: str | os.PathLike[str] | None,
+    format: str,
+    role: str,
+    flags: int,
+    atomic: bool,
+) -> Path:
+    del flags
+    text, _metas = _v1_text_and_meta(reader)
+    media = _v1_media_items(reader)
+    if format.startswith("text/"):
+        payload = _v1_read_data(data, source)
+        try:
+            text = text + payload.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise MultaeFormatError("text packet is not UTF-8") from exc
+        return _v1_write_from_reader(
+            path, reader, text, media, text_format=format, atomic=atomic
+        )
+    media.append(
+        MediaItem(data=data, source=source, mime=format, title="", role=role, meta="")
+    )
+    return _v1_write_from_reader(
+        path, reader, text, media, atomic=atomic, include_orphans=True
+    )
+
+
+def _v1_delete_packet(
+    path: str | os.PathLike[str],
+    reader: MultaeReader,
+    packet_id: int,
+    *,
+    atomic: bool,
+) -> Path:
+    text, _metas = _v1_text_and_meta(reader)
+    media = _v1_media_items(reader)
+    if packet_id == 1:
+        return _v1_write_from_reader(path, reader, "", [], atomic=atomic)
+    if packet_id < 2 or packet_id > len(media) + 1:
+        raise MultaeNotFoundError(f"packet {packet_id} not found")
+    del media[packet_id - 2]
+    # Remove anchors that referred to this packet.
+    text = _PRESENTATION_TOKEN_RE.sub(
+        lambda match: "" if int(match.group(1)) == packet_id else match.group(0),
+        text,
+    )
+    return _v1_write_from_reader(
+        path, reader, text, media, atomic=atomic, include_orphans=False
+    )
+
+
 __all__ = [
     "DEFAULT_ROLE",
     "FORMAT_OCTET_STREAM",
@@ -885,8 +1667,19 @@ __all__ = [
     "PacketInfo",
     "STANDARD_ROLES",
     "VERSION",
+    "VERSION_V1",
+    "MediaItem",
+    "TOKEN_BASE",
+    "TOKEN_CAPACITY",
     "append_packet",
     "delete_packet",
     "replace_packet",
+    "index_for_token",
+    "iter_token_text",
+    "presentation_to_tokens",
+    "strip_tokens",
+    "token_for_index",
+    "tokens_to_presentation",
     "write_multae",
+    "write_v1_document",
 ]

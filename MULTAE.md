@@ -1,136 +1,119 @@
-# `.multae` v0 容器
+# `.multae` 文件格式 v1
 
-`.multae` 是单文件、多 packet 的容器。v0 只负责**存储与索引**，不解释图片/音频/视频，也不做时间线、叠加、压缩或加密。每个 packet 是一段完整内容（Markdown、JPEG、MP3、MP4……），不切分成帧。
+`.multae` 是单文件、顺序 packet 的文档容器：文本和媒体按文档顺序排列，不存全局表、不存持久 packet id、不存 offset 数组。格式核心在 `category_app/multae.py`，CLI 在 `tools/multae_cli.py`。
 
-格式核心在 `category_app/multae.py`，CLI 在 `tools/multae_cli.py`。
+“v1”是设计叫法，wire 版本号是 **2**；v0 文件（wire 版本 1）仍可只读打开。
 
 ## 文件布局
 
 ```text
 文件头（64 字节）
-format 表
-role 表
-packet 表
-payload 区
+packet 1 头（64 字节）+ MIME/title/role/meta 字符串
+packet 2 头 + 字符串
+...
+payload 区（所有 packet 的 payload 按 packet 顺序连续排列）
 ```
 
-全部整数小端序；字符串 UTF-8，不带结尾 NUL。三张表紧接文件头，payload 紧接 packet 表。
+全部整数小端序；字符串 UTF-8，不带结尾 NUL。文件头里的 `payload_offset` 指向 payload 区起点；每个 packet 头里的 `payload_offset` 指向自己的 payload。
 
 ## 文件头
 
 ```text
 magic[8]               "MULTAE\0\0"
-version: u16            1
-flags: u16              预留，v0 为 0
+version: u16            2
+flags: u16              预留，当前为 0
 header_size: u32        64
-format_count: u16
-role_count: u16
 packet_count: u32
-format_table_offset: u64
-role_table_offset: u64
-packet_table_offset: u64
-payload_offset: u64
-header_crc32: u32
-reserved: u32
+first_packet: u64       64
+payload_offset: u64     payload 区起点
+header_crc32: u32      覆盖文件头 + 所有 packet 头/字符串
+reserved: 24 bytes
 ```
 
-`header_crc32` 覆盖文件头和后续三张表；计算时先把该字段置 0。所有 offset 都相对于文件起始位置。
+`header_crc32` 计算时先把该字段置 0。header CRC 覆盖从文件头到 `payload_offset` 的元数据，不覆盖 payload。
 
-## format 表
+## packet 头
 
 ```text
-format_id: u16
+kind: u8                1 = TEXT，2 = MEDIA
+flags: u8               预留
+header_size: u16        64
 mime_len: u16
-mime: bytes
+title_len: u16
+role_len: u8
+meta_len: u16
+reserved: u8
+payload_offset: u64
+payload_length: u64
+payload_crc32: u32
+reserved: 32 bytes
 ```
 
-`format_id = 0` 保留给 `application/octet-stream`。未知格式新增表项，原样保存 MIME，不丢数据。viewer/editor 按 MIME 选择解码器。
+字符串依次是 MIME、title、role、meta。MIME 决定解码器；title 是显示名；role 是语义角色（body/cover/caption/attachment…）；meta 存 `w=320|align=center` 这类呈现选项。
 
-## role 表
+## 文本锚点
+
+文本 packet 的 payload 是 UTF-8 文本。媒体位置用**单个 supplementary PUA 标量**表示：
 
 ```text
-role_id: u8
-name_len: u8
-name: bytes
+U+F0000 .. U+FFFFF  共 65,536 个
 ```
 
-标准 role：
+- 每个标量对应一个内存媒体项；编号按会话内顺序分配，落盘时重新紧凑编号；
+- 一个标量在 UTF-8 里是 4 字节，在 UTF-16 里是一个代理对（4 字节），在 UTF-32 里是一个码元（4 字节）；正常 UTF 转换即可，不存 token 表；
+- 文件里不存 U+FFFC 前缀、不存 offset 数组；位置就是标量在文本中的位置；
+- 编辑器用 `Gtk.TextTag(invisible=True)` 隐藏标量，在源码区原位置放一个 chip；预览在标量位置渲染图片/视频/文件；
+- 渲染层永远看不到标量，读到文本后先剥离；保存时按标量切块，媒体按出现顺序写回；
+- 复制含标量的选区时，媒体也复制一份，分配新标量，不共享；在 viewer 中把含媒体引用的文本粘贴到正文时，会先复制引用到的媒体，再插入新标量；
+- 没有标量引用的媒体在保存时丢弃；删除媒体时同时删除正文里的标量。
 
-```text
-0 unknown
-1 body
-2 caption
-3 cover
-4 attachment
-5 diagram
-6 transcript
-```
+CLI、调试和旧 viewer 兼容层把标量显示成 `{{multae:<会话内 id>|meta}}`；这只是**呈现语法**，不是磁盘格式，也不是持久 id。
 
-自定义 role 从 7 起分配；role 只影响 UI/呈现位置，不参与解码器选择。
+## 保存语义
 
-## packet 表
-
-```text
-packet_id: u32
-offset: u64
-length: u64
-format_id: u16
-role_id: u8
-flags: u8
-crc32: u32
-```
-
-- packet 表顺序即文档顺序；
-- `packet_id` 稳定唯一，0 保留；
-- `offset/length` 指向 payload 原始字节；
-- `crc32` 覆盖该 packet 的 payload；
-- `flags` 预留给压缩/加密/时间线，v0 为 0。
-
-## 校验规则
-
-打开时只读文件头和表，不加载 payload。解析阶段拒绝：
-
-- magic/version/header size 不正确；
-- 表 offset 不连续、越界或指向 payload；
-- 表项数量与文件头不一致；
-- 重复的 format/role/packet id；
-- 未知 format/role 引用；
-- payload 越界、非空 packet 区间重叠；
-- header CRC 不匹配。
-
-`reader.read_packet()` 和 `reader.verify()` 还会逐个校验 packet CRC。
+- 普通编辑器语义：Ctrl+S/「保存」原子重写整个容器，不做每键落盘，没有正式 `commit`/`confirm` 阶段；
+- 临时文件 + fsync + `os.replace`；失败不破坏原文件；
+- 多个 TEXT packet 读取时拼接成一个编辑缓冲；保存时按文本/媒体顺序重新切分；
+- 未引用媒体不写入；临时 orphan 只允许在 viewer 的“先追加媒体、再插入标量”中间步骤存在；
+- 媒体标题默认文件名或“媒体 N”；
+- 视频播放属于 viewer，不属于格式层；可外部播放或独立进程播放。
 
 ## Python API
 
 ```python
-from category_app.multae import MultaeReader, NewPacket, write_multae
+from category_app.multae import (
+    MediaItem, MultaeReader, token_for_index, write_v1_document,
+)
 
-write_multae(
+text = "# 标题\n\n" + token_for_index(0) + "\n"
+write_v1_document(
     "book.multae",
-    [
-        NewPacket(data=b"# 标题", format="text/markdown", role="body"),
-        NewPacket(source="cover.jpg", format="image/jpeg", role="cover"),
-    ],
+    text,
+    [MediaItem(data=open("cover.jpg", "rb").read(),
+               mime="image/jpeg", title="封面", role="cover")],
 )
 
 with MultaeReader("book.multae") as reader:
+    print(reader.version)                 # 2
     for packet in reader.packets:
         print(packet.packet_id, reader.format_of(packet), reader.role_of(packet))
-    text = reader.read_packet(1)
+    print(reader.read_packet(1).decode()) # 呈现语法，含 {{multae:...}}
 ```
 
-`NewPacket(source=...)` 在写入时按块读取，不要求调用方把大媒体读进内存。`replace_packet()` 和 `append_packet()` 会保留已有 packet 的顺序和 id，v0 通过重写整个容器实现。
+低层编辑函数 `replace_packet()`、`append_packet()`、`delete_packet()` 对 v1 文件同样可用；它们内部按顺序重写，会丢弃未引用媒体（`append_packet` 追加媒体时保留临时 orphan）。
 
 ## CLI
 
 ```bash
 python3 tools/multae_cli.py list book.multae
 python3 tools/multae_cli.py list book.multae --json
-python3 tools/multae_cli.py extract book.multae 2 /tmp/cover.jpg
+python3 tools/multae_cli.py extract book.multae 1 /tmp/body.md
 python3 tools/multae_cli.py verify book.multae
-python3 tools/multae_cli.py replace book.multae 1 new.md --mime text/markdown
+python3 tools/multae_cli.py replace book.multae 1 new.md
 python3 tools/multae_cli.py append book.multae photo.jpg --role cover
 ```
+
+`extract` 输出的是呈现语法（`{{multae:<id>}}`），方便人读；`replace` 会再把它解析回标量。v1 的 id 只在当次打开会话内有效。
 
 ## 在 category 中查看/编辑
 
@@ -138,27 +121,38 @@ python3 tools/multae_cli.py append book.multae photo.jpg --role cover
 python3 -m category_app.app --multae book.multae
 ```
 
-文件页对 `.multae` 显示「打开 .multae」，打开内置标签页。标签页不再显示左侧 packet 列表：文本 packet 按顺序成为正文块；非文本 packet 以 `{{multae:<packet_id>}}` 锚点插入文本光标处，预览在锚点位置渲染：
+文件页对 `.multae` 显示「打开 .multae」。标签页没有左侧 packet 列表：
 
-- 文本 packet：GtkSourceView 编辑，左侧始终显示行号，Ctrl+S/「保存」写回；Markdown 同时显示 WebKit 预览（KaTeX、Pygments 代码高亮、代码复制）；开启 Vim 模式时每个文本块底部有独立的 Vim 命令/模式提示栏；
-- 源码区：锚点文本被 invisible tag 隐藏，并在同一位置放一个紧凑 chip；图片显示缩略图，视频/音频/文件显示图标、序号和 MIME，`×` 从正文移除锚点；媒体独占行不画行号；源码 chip 可拖动排序；
-- 图片：预览中直接显示；拖动右下角改宽度，悬停工具条可左/中/右对齐；
-- 视频：预览中显示首帧封面和「双击播放」遮罩，双击后启用 HTML 播放器（数据经 Blob URL 加载）；
-- 音频和其他格式：显示可点击的文件标记，点击用外部程序打开。
+- 文本 packet 是正文，GtkSourceView 编辑，始终显示行号；Markdown 右侧 WebKit 预览；开启 Vim 后每个文本块底部有命令栏；
+- 媒体不是独立块，而是在正文标量位置显示：图片直接显示，视频显示首帧封面、双击播放，音频/其他文件显示可点击图标；
+- 源码区用 chip 隐藏标量：图片缩略图，视频/音频/文件图标；chip 可拖动排序，`×` 删除媒体；
+- 图片可拖动右下角调整宽度、悬停工具条左/中/右对齐；媒体块有拖动柄，可排序；
+- 工具栏「＋ 文本 / 图片 / 视频 / 文件」、拖拽、Ctrl+V 都插入到活动文本光标处；
+- 编辑区始终是源码，预览区负责渲染，不做 WYSIWYG；预览不直接把 PUA 交给 Markdown/WebKit。
 
-媒体块悬停时显示工具条（含拖动柄）；图片块可拖动排序，任意媒体块可用 `×` 从正文移除该媒体并删除对应 packet。编辑区始终是源码，预览区负责渲染，不做 WYSIWYG。锚点可带可选元数据：`{{multae:<id>|w=320|align=center}}`，`w` 为 80–1600 CSS 像素，`align` 为 `left`/`center`/`right`；缩放和对齐按钮会改写这串元数据，因此仍可用文本方式精调。
+## 校验规则
 
-工具栏「＋ 文本 / 图片 / 视频 / 文件」、拖拽或 Ctrl+V 粘贴可以追加 packet，并自动在活动文本光标处写入锚点；无文本 packet 时先创建空 Markdown 文本。旧容器中未被引用的媒体，首次打开会补到最后一个 Markdown 文本末尾并标记未保存，保存后写入。工具栏「校验」检查全部 CRC；「重新载入」从磁盘重读。0 字节文件打开时会自动写成一个合法空容器，之后可直接添加文本。关闭有未保存文本修改的标签页会确认。
+打开时只读文件头和所有 packet 元数据，不加载 payload。解析阶段拒绝：
 
-## v0 限制
+- magic/version/header size 不正确；
+- header CRC 不匹配；
+- packet 头越界、字符串长度/UTF-8 非法；
+- payload 越界、非空 payload 重叠、payload 顺序倒退；
+- packet kind 未知；
+- payload CRC 不匹配（读取或 `verify()` 时）；
+- 文本 payload 不是 UTF-8。
 
-- 不压缩、不加密；
-- 不存时间线/叠加/固定帧；
-- 不支持追加写或局部更新，保存是临时文件 + 原子替换；
-- `replace_packet()` 为了重写容器会读入非目标 packet；后续可在 writer 中改为按源文件切片流式复制。
+## 与 v0 的关系
 
-测试：
+- v0：文件头 + format/role/packet 表 + payload，文本中用 `{{multae:<packet_id>}}`，packet id 持久；
+- v1：顺序 packet + 单标量，无全局表/持久 id；wire `version=2`；
+- v0 文件仍可打开、导出、校验；v1 viewer 会把 v0 媒体自动补到正文末尾并标记未保存，保存后写成 v1；
+- 不提供 v1 → v0 的降级，因为 v1 不保存持久 id 和表。
+
+## 测试
 
 ```bash
 python3 tools/test_multae.py
+xvfb-run -a .venv/bin/python tools/test_multae_view.py
+xvfb-run -a .venv/bin/python -m category_app.app --selftest
 ```

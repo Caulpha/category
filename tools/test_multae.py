@@ -372,3 +372,60 @@ with tempfile.TemporaryDirectory() as tmp:
     assert rows[2]["role"] == "attachment"
 
 print("multae ok")
+
+# -- v1: sequential packets and PUA anchors -------------------------------
+from category_app.multae import (  # noqa: E402
+    MediaItem,
+    token_for_index,
+    write_v1_document,
+)
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+    v1 = tmp / "v1.multae"
+    png = b"\x89PNG\r\n\x1a\nv1-image"
+    other = b"v1-file"
+    source = tmp / "note.txt"
+    source.write_bytes(other)
+    v1_text = "# v1\n\n" + token_for_index(0) + "\n\n" + token_for_index(1) + "\n"
+    write_v1_document(
+        v1,
+        v1_text,
+        [
+            MediaItem(data=png, mime="image/png", title="cover", role="cover", meta="w=240|align=center"),
+            MediaItem(source=source, mime="text/plain", title="note", role="attachment"),
+        ],
+    )
+    with MultaeReader(v1) as reader:
+        assert reader.version == 2
+        assert [p.packet_id for p in reader.packets] == [1, 2, 3]
+        assert reader.format_of(1) == "text/markdown"
+        assert reader.format_of(2) == "image/png"
+        assert reader.read_packet(2) == png
+        assert reader.read_packet(3) == other
+        assert "{{multae:2|w=240|align=center}}" in reader.read_packet(1).decode()
+        assert reader.verify() == 3
+
+    replace_packet(v1, 1, data=("# edited\n\n" + token_for_index(0) + "\n").encode())
+    with MultaeReader(v1) as reader:
+        assert reader.read_packet(1).decode().startswith("# edited")
+        assert reader._v1_media[0].meta == "w=240|align=center"
+        assert len(reader.packets) == 2  # the unreferenced note is dropped by replace
+        assert reader.read_packet(2) == png
+
+    append_packet(v1, data=b"tail", format="text/plain", role="attachment")
+    with MultaeReader(v1) as reader:
+        assert len(reader.packets) == 2
+        assert reader.read_packet(1).decode().endswith("tail")
+
+    delete_packet(v1, 2)
+    with MultaeReader(v1) as reader:
+        assert len(reader.packets) == 1
+        assert "{{multae:2" not in reader.read_packet(1).decode()
+
+    v1_empty = tmp / "v1-empty.multae"
+    write_v1_document(v1_empty, "", [], allow_empty=True)
+    with MultaeReader(v1_empty) as reader:
+        assert reader.version == 2
+        assert len(reader.packets) == 0
+        assert reader.verify() == 0

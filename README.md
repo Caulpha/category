@@ -56,7 +56,7 @@ python3 -m category_app.app --editor path/to/file.md
 
 ## `.multae` 容器
 
-`.multae` 是单文件多 packet 容器：文本、图片、音频、视频作为不透明 packet 保存，viewer/editor 按 MIME 调度。v0 格式、Python API 与 CLI 见 [MULTAE.md](MULTAE.md)。
+`.multae` 是单文件、顺序 packet 的文档容器：文本和媒体按文档顺序保存，viewer/editor 按 MIME 调度。v1 不存持久 packet id 或全局表，正文中的媒体位置用单个 4 字节 PUA 标量表示；格式、Python API 与 CLI 见 [MULTAE.md](MULTAE.md)。
 
 ```bash
 python3 tools/multae_cli.py list book.multae
@@ -64,7 +64,7 @@ python3 tools/multae_cli.py verify book.multae
 python3 -m category_app.app --multae book.multae
 ```
 
-文件页对 `.multae` 显示「打开 .multae」，打开内置查看/编辑标签页：文本 packet 可在标签页编辑并保存，Markdown 有 KaTeX/代码预览；图片、视频和文件以 `{{multae:<id>}}` 锚点插入文本光标处，预览在锚点位置显示图片、内嵌视频播放器或可点击的文件标记；工具栏、拖拽和 Ctrl+V 都可以插入媒体。
+文件页对 `.multae` 显示「打开 .multae」，打开内置查看/编辑标签页：文本 packet 可在标签页编辑并保存，Markdown 有 KaTeX/代码预览；图片、视频和文件插入文本光标处，源码区显示为媒体 chip，预览在对应位置显示图片、内嵌视频播放器或可点击的文件标记；工具栏、拖拽和 Ctrl+V 都可以插入媒体。
 
 ## 验收
 

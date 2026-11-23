@@ -214,7 +214,7 @@ class MultaeView(Gtk.Box):
         # “file is shorter than the header”。
         if self.path.is_file() and self.path.stat().st_size == 0:
             try:
-                multae.write_multae(self.path, [])
+                multae.write_v1_document(self.path, "", [], allow_empty=True)
             except Exception:
                 pass
 
@@ -621,6 +621,17 @@ class MultaeView(Gtk.Box):
             self._source_chips.setdefault(packet_id, []).append(chip)
         buffer.set_modified(False)
 
+    def _media_title(self, media_id: int) -> str:
+        """Return a human title for a media packet, without exposing wire ids."""
+        if self.reader is not None and getattr(self.reader, "version", 0) == multae.VERSION_V1:
+            index = media_id - 2
+            if 0 <= index < len(getattr(self.reader, "_v1_media", ())):
+                title = (self.reader._v1_media[index].title or "").strip()
+                if title:
+                    return title
+                return f"媒体 {index + 1}"
+        return f"媒体 {media_id}"
+
     def _build_source_chip(self, packet_id: int, media_id: int, meta: str) -> Gtk.Widget:
         assert self.reader is not None
         packet = self._packet(media_id)
@@ -659,7 +670,7 @@ class MultaeView(Gtk.Box):
             label = "文件"
         text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         text_box.set_hexpand(True)
-        name = Gtk.Label(label=f"{label} #{media_id}", xalign=0)
+        name = Gtk.Label(label=self._media_title(media_id), xalign=0)
         name.add_css_class("multae-source-label")
         text_box.append(name)
         detail = fmt or "未知类型"
@@ -736,23 +747,9 @@ class MultaeView(Gtk.Box):
             return
         if _is_text(self.reader.format_of(media_id)):
             return
-        changed: list[int] = []
-        for text_id, (buffer, _view) in list(self._text_editors.items()):
-            text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-            cleaned = _EMBED_RE.sub(
-                lambda match: "" if int(match.group(1)) == media_id else match.group(0),
-                text,
-            )
-            if cleaned == text:
-                continue
-            buffer.set_text(cleaned)
-            try:
-                multae.replace_packet(self.path, text_id, data=cleaned.encode("utf-8"))
-            except Exception as exc:
-                self.app._error(f"保存 packet 失败：{exc}")
-                return
-            self._drafts.pop(text_id, None)
-            changed.append(text_id)
+        # v1 delete_packet removes the media packet together with every
+        # anchor that referred to it, so there is no intermediate orphan.
+        target_id = self._text_packet_id
         try:
             multae.delete_packet(self.path, media_id)
         except Exception as exc:
@@ -760,9 +757,14 @@ class MultaeView(Gtk.Box):
             return
         self._pending_external = None
         self._load_reader()
-        target = changed[0] if changed else self._text_packet_id
-        if target is not None:
-            self._select_packet(target)
+        if target_id is not None:
+            text_packets = [
+                packet
+                for packet in self.reader.packets
+                if _is_text(self.reader.format_of(packet))
+            ]
+            if text_packets:
+                self._select_packet(text_packets[0].packet_id)
         self._update_dirty()
         self.app.status.set_text(f"已删除媒体 #{media_id}")
 
@@ -924,12 +926,19 @@ class MultaeView(Gtk.Box):
         self._load_reader()
         if self.reader is None or not self.reader.packets:
             return
-        packet_id = self.reader.packets[-1].packet_id
+        text_packets = [
+            packet
+            for packet in self.reader.packets
+            if _is_text(self.reader.format_of(packet))
+        ]
+        if not text_packets:
+            return
+        packet_id = text_packets[-1].packet_id
         self._select_packet(packet_id)
         view = self._source_view
         if view is not None:
             view.grab_focus()
-        self.app.status.set_text(f"已添加空文本 packet #{packet_id}")
+        self.app.status.set_text("已添加正文")
 
     def _choose_media(self, kind: str) -> None:
         dialog = Gtk.FileDialog()
@@ -1081,7 +1090,7 @@ class MultaeView(Gtk.Box):
             )
             new_view.grab_focus()
         self.app.status.set_text(
-            f"已插入 {fmt or '文件'} 到光标处（packet #{media_id}）"
+            f"已插入 {fmt or '文件'} 到光标处（{self._media_title(media_id)}）"
         )
 
     # -- 拖拽 / 粘贴 ---------------------------------------------------
@@ -1126,7 +1135,89 @@ class MultaeView(Gtk.Box):
         if formats.contain_gtype(Gdk.Texture):
             clipboard.read_texture_async(None, self._on_paste_texture)
             return True
+        if formats.contain_mime_type("text/plain"):
+            clipboard.read_text_async(None, self._on_paste_text)
+            return True
         return False
+
+    def _paste_buffer(self) -> tuple[int, Gtk.SourceBuffer] | None:
+        packet_id = self._active_text_pid or self._text_packet_id
+        if packet_id is None:
+            packet_id = self._target_text_packet()
+        if packet_id is None:
+            return None
+        pair = self._text_editors.get(packet_id)
+        if pair is None:
+            return None
+        return packet_id, pair[0]
+
+    def _on_paste_text(self, clipboard: Gdk.Clipboard, result) -> None:
+        try:
+            text = clipboard.read_text_finish(result)
+        except GLib.Error:
+            return
+        if not text:
+            return
+        target = self._paste_buffer()
+        if target is None:
+            return
+        packet_id, buffer = target
+        matches = list(_EMBED_RE.finditer(text))
+        if not matches:
+            if buffer.get_has_selection():
+                buffer.delete_selection(True, True)
+            buffer.insert_at_cursor(text)
+            return
+
+        if self.reader is None:
+            return
+        mapping: dict[int, int] = {}
+        for match in matches:
+            old_id = int(match.group(1))
+            if old_id in mapping:
+                continue
+            packet = self._packet(old_id)
+            if packet is None or _is_text(self.reader.format_of(packet)):
+                continue
+            try:
+                data = self.reader.read_packet(old_id)
+                multae.append_packet(
+                    self.path,
+                    data=data,
+                    format=self.reader.format_of(packet),
+                    role=self.reader.role_of(packet),
+                )
+                probe = multae.MultaeReader(self.path)
+                new_id = probe.packets[-1].packet_id if probe.packets else None
+                probe.close()
+            except Exception as exc:
+                self.app._error(f"复制媒体失败：{exc}")
+                return
+            if new_id is not None:
+                mapping[old_id] = new_id
+        if not mapping:
+            self.app.status.set_text("剪贴板里的媒体引用已失效")
+            return
+        self._load_reader()
+
+        def replace(match: re.Match[str]) -> str:
+            old_id = int(match.group(1))
+            new_id = mapping.get(old_id)
+            if new_id is None:
+                return ""
+            meta = match.group(2)
+            return f"{{{{multae:{new_id}{'|' + meta if meta else ''}}}}}"
+
+        new_text = _EMBED_RE.sub(replace, text)
+        target = self._paste_buffer()
+        if target is None:
+            return
+        packet_id, buffer = target
+        if buffer.get_has_selection():
+            buffer.delete_selection(True, True)
+        buffer.insert_at_cursor(new_text)
+        self._save_text(packet_id)
+        self.app.status.set_text("已粘贴媒体并复制为独立媒体")
 
     def _on_paste_texture(self, clipboard: Gdk.Clipboard, result, _data=None) -> None:
         try:
@@ -1229,7 +1320,7 @@ class MultaeView(Gtk.Box):
         self._drafts.pop(packet_id, None)
         self._pending_external = None
         self._reload_after_write(packet_id)
-        self.app.status.set_text(f"已保存 packet #{packet_id}")
+        self.app.status.set_text("已保存正文")
 
     def _reload_text_packet(self, packet_id: int | None = None, force: bool = False) -> None:
         if packet_id is None:
@@ -1295,7 +1386,7 @@ class MultaeView(Gtk.Box):
         if apply_button is not None:
             apply_button.set_sensitive(True)
         self.app._open_external(target, fmt)
-        self.app.status.set_text(f"已导出 packet #{packet.packet_id}")
+        self.app.status.set_text(f"已导出{self._media_title(packet.packet_id)}")
 
     def _apply_external(self) -> None:
         if self._pending_external is None:
@@ -1313,7 +1404,7 @@ class MultaeView(Gtk.Box):
         self._pending_external = None
         self._drafts.pop(packet_id, None)
         self._reload_after_write(packet_id)
-        self.app.status.set_text(f"已应用外部修改到 packet #{packet_id}")
+        self.app.status.set_text(f"已应用外部修改到{self._media_title(packet_id)}")
 
     # -- 预览交互 -----------------------------------------------------
     def _on_copy_code(self, _manager, value) -> None:
@@ -1474,7 +1565,11 @@ class MultaeView(Gtk.Box):
     def _packet_header(self, packet: multae.PacketInfo, fmt: str, role: str) -> Gtk.Box:
         head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         head.add_css_class("multae-packet-head")
-        title = Gtk.Label(label=f"packet #{packet.packet_id} · {_role_label(role)}", xalign=0)
+        if _is_text(fmt):
+            header_text = "正文" if role == "body" else f"正文 · {_role_label(role)}"
+        else:
+            header_text = f"{_kind_label(fmt)} · {_role_label(role)}"
+        title = Gtk.Label(label=header_text, xalign=0)
         title.add_css_class("multae-title")
         head.append(title)
         spacer = Gtk.Box()

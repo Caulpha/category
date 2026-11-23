@@ -28,7 +28,14 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib  # noqa: E402
 
 from category_app.app import App  # noqa: E402
-from category_app.multae import MultaeReader, NewPacket, write_multae  # noqa: E402
+from category_app.multae import (  # noqa: E402
+    MediaItem,
+    MultaeReader,
+    NewPacket,
+    token_for_index,
+    write_multae,
+    write_v1_document,
+)
 
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -41,6 +48,12 @@ def main() -> int:
     path = root / "book.multae"
     empty = root / "empty.multae"
     empty.write_bytes(b"")
+    v1_path = root / "v1.multae"
+    write_v1_document(
+        v1_path,
+        "# V1\n\n" + token_for_index(0) + "\n",
+        [MediaItem(data=PNG, mime="image/png", title="v1 image", role="cover")],
+    )
     write_multae(
         path,
         [
@@ -201,6 +214,25 @@ def main() -> int:
             check(f"{{{{multae:{view.reader.packets[-1].packet_id}}}}}" in pasted,
                   "pasted image inserted inline")
 
+            # Copying text with a media reference duplicates the media;
+            # pasting must allocate a fresh reference rather than share it.
+            before = len(view.reader.packets)
+            copy_text = f"copy {{{{multae:{image_packet.packet_id}}}}}\n"
+
+            class _FakeClipboard:
+                def read_text_finish(self, _result):
+                    return copy_text
+
+            view._on_paste_text(_FakeClipboard(), None)
+            check(len(view.reader.packets) == before + 1, "paste token copies media")
+            buffer = view._text_editors[1][0]
+            pasted_text = buffer.get_text(
+                buffer.get_start_iter(), buffer.get_end_iter(), True
+            )
+            check(f"{{{{multae:{image_packet.packet_id}}}}}" in pasted_text,
+                  "original media reference remains")
+            check(f"{{{{multae:{view.reader.packets[-1].packet_id}}}}}" in pasted_text,
+                  "pasted reference uses copied media")
             view._select_packet(1)
             view._sync_source_chips(1)
             check(bool(view._source_chips.get(1)), "source media chips")
@@ -262,6 +294,43 @@ def main() -> int:
             check(not any(t.get("multae_path") == str(path.resolve()) for t in window.tabs), "vim q! closes")
             if window.tabs:
                 window._close_tab_now(window.tabs.index(tab))
+
+            window._open_multae(v1_path)
+            v1_tab = next(
+                (t for t in window.tabs if t.get("multae_path") == str(v1_path.resolve())),
+                None,
+            )
+            check(v1_tab is not None, "v1 tab opened")
+            if v1_tab is not None:
+                v1_view = v1_tab["multae"]
+                check(v1_view.reader.version == 2, "v1 reader version")
+                check(len(v1_view.reader.packets) == 2, "v1 packet count")
+                check(not v1_view.dirty, "v1 opens clean")
+                check(set(v1_view._blocks) == {1}, "v1 text block")
+                v1_text = v1_view._original_text(v1_view.reader.packets[0])
+                check("{{multae:2}}" in v1_text, "v1 anchor presentation")
+                check("multae-embed-image" in v1_view._render_text(v1_text), "v1 image inline")
+                v1_buffer = v1_view._text_editors[1][0]
+                v1_buffer.set_text("# V1 edited\n\n{{multae:2|w=260}}\n")
+                v1_view._save_text()
+                with MultaeReader(v1_path) as reader:
+                    check(reader.version == 2, "v1 remains version 2")
+                    check(reader.read_packet(1).decode().startswith("# V1 edited"), "v1 text saved")
+                    check(reader._v1_media[0].meta == "w=260", "v1 media meta saved")
+                v1_view._select_packet(1)
+                v1_view._active_text_pid = 1
+                v1_before = len(v1_view.reader.packets)
+                v1_view._append_media(b"extra", "application/x-demo")
+                check(len(v1_view.reader.packets) == v1_before + 1, "v1 append media")
+                v1_last = v1_view.reader.packets[-1].packet_id
+                v1_buffer = v1_view._text_editors[1][0]
+                v1_current = v1_buffer.get_text(
+                    v1_buffer.get_start_iter(), v1_buffer.get_end_iter(), True
+                )
+                check(f"{{{{multae:{v1_last}}}}}" in v1_current, "v1 media token inserted")
+                v1_view._delete_embed_any(v1_last)
+                check(v1_last not in {p.packet_id for p in v1_view.reader.packets}, "v1 media deleted")
+                window._close_tab_now(window.tabs.index(v1_tab))
             check(not window.tabs, "tab closed")
         except Exception:
             traceback.print_exc()
