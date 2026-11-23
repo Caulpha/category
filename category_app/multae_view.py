@@ -368,8 +368,18 @@ class MultaeView(Gtk.Box):
             self._auto_embed_unreferenced(text_packets)
             self._legacy_migrated = True
         self._update_dirty()
+        # A WebView that has just been reparented may still have its old
+        # document until the next frame.  Refresh once after the new widgets
+        # have been mapped, not only from the one-shot ``map`` callback.
+        GLib.timeout_add(80, self._refresh_previews)
         if self._selected_id in self._blocks:
             self._select_packet(self._selected_id)
+
+    def _refresh_previews(self) -> bool:
+        for packet_id in list(self._preview_texts):
+            if packet_id in self._text_previews:
+                self._flush_preview(packet_id)
+        return False
 
     def _auto_embed_unreferenced(self, text_packets: list[multae.PacketInfo]) -> None:
         """把旧容器里尚未写进正文的媒体放到最后一个文本块末尾。
