@@ -130,17 +130,14 @@ def _parse_embed_options(raw: str | None) -> dict[str, str]:
 
 
 def _restore_embeds(body: str, embeds: Mapping[int, Embed] | None) -> str:
-    if not embeds:
-        return body
-
     def repl(match: re.Match[str]) -> str:
         packet_id = int(match.group(1))
         options = _parse_embed_options(match.group(2))
-        embed = embeds.get(packet_id)
+        embed = (embeds or {}).get(packet_id)
         if embed is None:
             return (
                 '<span class="multae-embed-missing">'
-                f"缺少 packet #{packet_id}</span>"
+                f"缺少媒体 #{packet_id}</span>"
             )
         mime, data = embed
         encoded = base64.b64encode(data).decode("ascii")

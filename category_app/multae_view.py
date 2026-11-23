@@ -543,6 +543,11 @@ class MultaeView(Gtk.Box):
             preview.connect("decide-policy", self._on_decide_policy)
             self._text_previews[pid] = preview
             self._preview_texts[pid] = text
+            # ``map`` normally loads the first document, but a rebuild can
+            # happen while the preview is already mapped.  Always schedule a
+            # fresh load as well so a saved/reloaded text packet cannot leave
+            # stale HTML from the previous draft on screen.
+            GLib.idle_add(self._flush_preview, pid)
 
             preview_scroller = Gtk.ScrolledWindow()
             preview_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)

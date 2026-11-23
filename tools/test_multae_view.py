@@ -310,6 +310,11 @@ def main() -> int:
                 v1_text = v1_view._original_text(v1_view.reader.packets[0])
                 check("{{multae:2}}" in v1_text, "v1 anchor presentation")
                 check("multae-embed-image" in v1_view._render_text(v1_text), "v1 image inline")
+                missing = v1_view._render_text("{{multae:999}}nihao")
+                check(
+                    "multae-embed-missing" in missing and "{{multae:999}}" not in missing,
+                    "missing embed gets a placeholder",
+                )
                 v1_buffer = v1_view._text_editors[1][0]
                 v1_buffer.set_text("# V1 edited\n\n{{multae:2|w=260}}\n")
                 v1_view._save_text()
