@@ -47,6 +47,7 @@ _CSS = """
 .multae-source-label { font-size: 0.9em; font-weight: 600; }
 .multae-source-meta { opacity: 0.6; font-size: 0.82em; }
 .multae-source-remove { min-width: 22px; min-height: 22px; padding: 0; }
+.multae-vim-status { border-top: 1px solid alpha(currentColor, 0.14); padding: 4px 6px; font-family: monospace; font-size: 0.92em; }
 .multae-packet-head { border-bottom: 1px solid alpha(currentColor, 0.12); padding-bottom: 6px; }
 .multae-placeholder { padding: 32px; }
 .multae-attachment { padding: 4px; }
@@ -434,7 +435,7 @@ class MultaeView(Gtk.Box):
         view = GtkSource.View(buffer=buffer)
         view.add_css_class("editor-source")
         view.set_monospace(True)
-        view.set_show_line_numbers(bool(getattr(self.app.config, "vim_mode", False)))
+        view.set_show_line_numbers(True)
         view.set_highlight_current_line(True)
         view.set_auto_indent(True)
         view.set_indent_width(4)
@@ -472,22 +473,6 @@ class MultaeView(Gtk.Box):
         self._setup_drop(view)
         self._setup_paste(view)
 
-        if getattr(self.app.config, "vim_mode", False):
-            status = Gtk.Label(label="-- NORMAL --", xalign=0)
-            status.add_css_class("multae-sub")
-            box.append(status)
-            self._vim_statuses[pid] = status
-            self._vim_engines[pid] = VimEngine(
-                view,
-                on_status=lambda packet_id=pid: self._update_vim_status(packet_id),
-                on_save=lambda packet_id=pid: self._save_text(packet_id),
-                on_quit=self._request_close,
-                on_force_quit=self._force_close,
-                on_reload=lambda force=False, packet_id=pid: self._reload_text_packet(
-                    packet_id, force
-                ),
-            )
-
         if _is_markdown(fmt):
             preview = WebKit.WebView()
             preview.set_hexpand(True)
@@ -524,6 +509,26 @@ class MultaeView(Gtk.Box):
             box.append(split)
         else:
             box.append(scroller)
+
+        if getattr(self.app.config, "vim_mode", False):
+            status = Gtk.Label(label="-- NORMAL --", xalign=0)
+            status.add_css_class("multae-vim-status")
+            status.set_hexpand(True)
+            status.set_selectable(True)
+            status.set_wrap(False)
+            status.set_tooltip_text("Vim 命令")
+            box.append(status)
+            self._vim_statuses[pid] = status
+            self._vim_engines[pid] = VimEngine(
+                view,
+                on_status=lambda packet_id=pid: self._update_vim_status(packet_id),
+                on_save=lambda packet_id=pid: self._save_text(packet_id),
+                on_quit=self._request_close,
+                on_force_quit=self._force_close,
+                on_reload=lambda force=False, packet_id=pid: self._reload_text_packet(
+                    packet_id, force
+                ),
+            )
 
         return box
 

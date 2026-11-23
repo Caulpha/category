@@ -140,7 +140,7 @@ python3 -m category_app.app --multae book.multae
 
 文件页对 `.multae` 显示「打开 .multae」，打开内置标签页。标签页不再显示左侧 packet 列表：文本 packet 按顺序成为正文块；非文本 packet 以 `{{multae:<packet_id>}}` 锚点插入文本光标处，预览在锚点位置渲染：
 
-- 文本 packet：GtkSourceView 编辑，Ctrl+S/「保存」写回；Markdown 同时显示 WebKit 预览（KaTeX、Pygments 代码高亮、代码复制）；
+- 文本 packet：GtkSourceView 编辑，左侧始终显示行号，Ctrl+S/「保存」写回；Markdown 同时显示 WebKit 预览（KaTeX、Pygments 代码高亮、代码复制）；开启 Vim 模式时每个文本块底部有独立的 Vim 命令/模式提示栏；
 - 源码区：锚点文本被 invisible tag 隐藏，并在同一位置放一个紧凑 chip；图片显示缩略图，视频/音频/文件显示图标、序号和 MIME，`×` 从正文移除锚点；
 - 图片：预览中直接显示；拖动右下角改宽度，悬停工具条可左/中/右对齐；
 - 视频：预览中显示首帧封面和「双击播放」遮罩，双击后启用 HTML 播放器（数据经 Blob URL 加载）；

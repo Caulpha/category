@@ -204,6 +204,16 @@ def main() -> int:
             view._select_packet(1)
             view._sync_source_chips(1)
             check(bool(view._source_chips.get(1)), "source media chips")
+            check(view._text_editors[1][1].get_show_line_numbers(), "source line numbers")
+            check(view._vim_statuses.get(1) is not None, "vim status bar")
+            if view._vim is not None:
+                for key in (":", "2", ",", "3", "d"):
+                    view._vim.handle_key(key)
+                check(
+                    ":2,3d" in view._vim_statuses[1].get_text(),
+                    "vim command shown at bottom",
+                )
+                view._vim.handle_key("Escape")
 
             def current_text() -> str:
                 buf, _ = view._text_editors[1]

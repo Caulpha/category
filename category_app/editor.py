@@ -28,6 +28,7 @@ CSS = """
 .editor-toolbar label { margin-top: 1px; }
 .editor-status { padding: 3px 8px; border-top: 1px solid alpha(currentColor, 0.12); }
 .editor-status label { font-size: 0.82em; }
+.editor-command { padding: 4px 8px; border-top: 1px solid alpha(currentColor, 0.12); background: alpha(currentColor, 0.035); font-family: monospace; }
 .draft-banner { background: #fff4c2; padding: 7px 10px; border-bottom: 1px solid #e6d59a; }
 textview.editor-source { font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; }
 """
@@ -111,7 +112,7 @@ class MarkdownEditor(Gtk.Box):
         self.view = GtkSource.View(buffer=self.buffer)
         self.view.add_css_class("editor-source")
         self.view.set_monospace(True)
-        self.view.set_show_line_numbers(bool(getattr(self.app.config, "vim_mode", False)))
+        self.view.set_show_line_numbers(True)
         self.view.set_highlight_current_line(True)
         self.view.set_auto_indent(True)
         self.view.set_indent_width(4)
@@ -209,17 +210,30 @@ class MarkdownEditor(Gtk.Box):
         status.append(self.mode_label)
         self.append(status)
 
+        self.command_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        self.command_bar.add_css_class("editor-command")
+        self.command_label = Gtk.Label(xalign=0)
+        self.command_label.set_hexpand(True)
+        self.command_label.set_selectable(True)
+        self.command_label.set_wrap(False)
+        self.command_bar.append(self.command_label)
+        self.command_bar.set_visible(
+            bool(getattr(self.app.config, "vim_mode", False))
+        )
+        self.append(self.command_bar)
+
         self.buffer.connect("changed", self._on_changed)
         self.buffer.connect("mark-set", lambda *_a: self._update_status())
         self.buffer.connect("notify::modified", lambda *_a: self._update_status())
         self._setup_keys()
         # 工具栏在顶部、状态栏在底部；split 占满剩余空间。
-        for child in (self.split, toolbar, self.banner, status):
+        for child in (self.split, toolbar, self.banner, status, self.command_bar):
             self.remove(child)
         self.append(toolbar)
         self.append(self.banner)
         self.append(self.split)
         self.append(status)
+        self.append(self.command_bar)
         self._update_title()
 
     def _setup_keys(self) -> None:
@@ -283,7 +297,9 @@ class MarkdownEditor(Gtk.Box):
         if hasattr(self, "status_label"):
             self.status_label.set_text(f"行 {line + 1}，列 {col + 1} · {self.path}")
         if hasattr(self, "mode_label"):
-            self.mode_label.set_text(mode)
+            self.mode_label.set_text(self.vim.mode if self.vim is not None else "普通编辑")
+        if hasattr(self, "command_label") and self.vim is not None:
+            self.command_label.set_text(self.vim.status_text())
 
     def _cursor(self) -> tuple[int, int]:
         it = self.buffer.get_iter_at_mark(self.buffer.get_insert())
