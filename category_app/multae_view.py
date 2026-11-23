@@ -146,7 +146,6 @@ class MultaeView(Gtk.Box):
         self._vim_status: Gtk.Label | None = None
         self._text_packet_id: int | None = None
         self._current_page: Gtk.Widget | None = None
-        self._split_initialized = False
 
         self._build_toolbar()
         self._build_body()
@@ -358,7 +357,6 @@ class MultaeView(Gtk.Box):
         self._vim = None
         self._text_packet_id = None
         self._text_split = None
-        self._split_initialized = False
 
     def _show_placeholder(self, title: str, hint: str) -> None:
         self._clear_page()
@@ -533,14 +531,10 @@ class MultaeView(Gtk.Box):
             preview_scroller.set_hexpand(True)
             preview_scroller.set_vexpand(True)
             preview_scroller.set_min_content_width(220)
-            split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-            split.set_wide_handle(False)
-            split.set_start_child(scroller)
-            split.set_end_child(preview_scroller)
-            split.set_resize_start_child(True)
-            split.set_resize_end_child(False)
-            split.set_position(238)
-            split.connect("map", self._on_text_split_map)
+            split = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+            split.set_homogeneous(True)
+            split.append(scroller)
+            split.append(preview_scroller)
             box.append(split)
             self._text_split = split
             self._preview_text = text
@@ -590,14 +584,6 @@ class MultaeView(Gtk.Box):
         if self._preview is not None and self._preview_text is not None:
             self._preview.load_html(render_document(self._preview_text), None)
         return False
-
-    def _on_text_split_map(self, split: Gtk.Paned) -> None:
-        if self._split_initialized:
-            return
-        self._split_initialized = True
-        width = split.get_width()
-        if width > 400:
-            split.set_position(max(220, int(width * 0.50)))
 
     def _on_preview_map(self, _widget) -> None:
         if self._preview_timer is not None:
