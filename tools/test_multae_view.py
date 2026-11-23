@@ -157,6 +157,7 @@ def main() -> int:
             dropped = Gdk.FileList.new_from_list([Gio.File.new_for_path(str(picture))])
             check(view._on_drop_files(None, dropped, 0, 0), "image drop handled")
             check(len(view.reader.packets) == before + 1, "drop appends image packet")
+            dropped_id = view.reader.packets[-1].packet_id
             buffer = view._text_editors[1][0]
             dropped_text = buffer.get_text(
                 buffer.get_start_iter(), buffer.get_end_iter(), True
@@ -201,6 +202,38 @@ def main() -> int:
                   "pasted image inserted inline")
 
             view._select_packet(1)
+            view._sync_source_chips(1)
+            check(bool(view._source_chips.get(1)), "source media chips")
+
+            def current_text() -> str:
+                buf, _ = view._text_editors[1]
+                return buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
+
+            view._update_embed_metadata(image_packet.packet_id, width=240, align="center")
+            metadata_text = current_text()
+            check(
+                f"{{{{multae:{image_packet.packet_id}|w=240|align=center}}}}"
+                in metadata_text,
+                "image metadata written",
+            )
+            check(
+                "multae-resize-handle" in view._render_text(metadata_text),
+                "image resize handle rendered",
+            )
+            view._reorder_embed_tokens(dropped_id, image_packet.packet_id)
+            reordered = current_text()
+            check(
+                reordered.index(f"{{{{multae:{dropped_id}") <
+                reordered.index(f"{{{{multae:{image_packet.packet_id}"),
+                "media order changed",
+            )
+            view._delete_embed_any(last.packet_id)
+            check(f"{{{{multae:{last.packet_id}}}}}" not in current_text(), "media token deleted")
+            check(
+                last.packet_id not in {p.packet_id for p in view.reader.packets},
+                "media packet deleted",
+            )
+
             check(view._vim is not None, "vim engine")
             view._source_buffer.set_text("# dirty\n")
             for char in ":q!":

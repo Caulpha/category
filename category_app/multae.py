@@ -813,6 +813,30 @@ def replace_packet(
     return write_multae(path, packets, atomic=atomic)
 
 
+def delete_packet(
+    path: str | os.PathLike[str],
+    packet_id: int,
+    *,
+    atomic: bool = True,
+) -> Path:
+    """Delete one packet while preserving the order and ids of all others."""
+    with MultaeReader(path) as reader:
+        if packet_id not in {packet.packet_id for packet in reader.packets}:
+            raise MultaeNotFoundError(f"packet {packet_id} not found")
+        packets = [
+            NewPacket(
+                data=reader.read_packet(packet.packet_id),
+                format=reader.formats[packet.format_id],
+                role=reader.roles[packet.role_id],
+                flags=packet.flags,
+                packet_id=packet.packet_id,
+            )
+            for packet in reader.packets
+            if packet.packet_id != packet_id
+        ]
+    return write_multae(path, packets, atomic=atomic)
+
+
 def append_packet(
     path: str | os.PathLike[str],
     *,
@@ -862,6 +886,7 @@ __all__ = [
     "STANDARD_ROLES",
     "VERSION",
     "append_packet",
+    "delete_packet",
     "replace_packet",
     "write_multae",
 ]

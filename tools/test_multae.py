@@ -28,6 +28,7 @@ from category_app.multae import (  # noqa: E402
     PACKET_STRUCT,
     _header_crc,
     append_packet,
+    delete_packet,
     replace_packet,
     write_multae,
 )
@@ -144,6 +145,13 @@ with tempfile.TemporaryDirectory() as tmp:
         assert [p.packet_id for p in reader.packets] == [10, 1, 7, 2, 3]
         assert reader.read_packet(3) == b"audio"
         assert reader.role_of(3) == "transcript"
+
+    deleted = tmp / "deleted.multae"
+    deleted.write_bytes(path.read_bytes())
+    delete_packet(deleted, 1)
+    with MultaeReader(deleted) as reader:
+        assert [p.packet_id for p in reader.packets] == [10, 7, 2, 3]
+        assert 1 not in {p.packet_id for p in reader.packets}
 
     # unknown packet is a clean error
     with MultaeReader(path) as reader:

@@ -5373,11 +5373,17 @@ class App(Gtk.Application):
             "before {{multae:7}} after", {7: ("image/png", b"\x89PNG")}
         )
         assert 'class="multae-embed-image"' in inline, "内联图片没有渲染"
+        sized = markdown_render.render_body(
+            "{{multae:7|w=320|align=center}}", {7: ("image/png", b"\x89PNG")}
+        )
+        assert "align-center" in sized and "width:320px" in sized, "内联图片元数据没有渲染"
+        assert "multae-resize-handle" in sized, "内联图片没有缩放手柄"
         video = markdown_render.render_body(
             "{{multae:8}}", {8: ("video/mp4", b"fake")}
         )
         assert '<video class="multae-embed-video"' in video, "内联视频没有渲染"
         assert 'data-multae-b64="ZmFrZQ=="' in video, "内联视频没有使用 Blob 数据"
+        assert "multae-video-poster" in video, "内联视频没有封面遮罩"
         view = Gtk.TextView()
         engine = vim.VimEngine(view)
         view.get_buffer().set_text("one\ntwo\n")

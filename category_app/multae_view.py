@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import mimetypes
 import os
 import re
@@ -41,6 +42,11 @@ _CSS = """
 .multae-badge { border-radius: 999px; padding: 0 7px; font-size: 0.82em; background: alpha(currentColor, 0.08); }
 .multae-content { padding: 0; }
 .multae-block { border: 1px solid alpha(currentColor, 0.10); border-radius: 10px; padding: 10px; }
+.multae-source-chip { background: alpha(currentColor, 0.055); border: 1px solid alpha(currentColor, 0.16); border-radius: 8px; padding: 4px 6px; margin: 2px 0; }
+.multae-source-thumb { border-radius: 5px; }
+.multae-source-label { font-size: 0.9em; font-weight: 600; }
+.multae-source-meta { opacity: 0.6; font-size: 0.82em; }
+.multae-source-remove { min-width: 22px; min-height: 22px; padding: 0; }
 .multae-packet-head { border-bottom: 1px solid alpha(currentColor, 0.12); padding-bottom: 6px; }
 .multae-placeholder { padding: 32px; }
 .multae-attachment { padding: 4px; }
@@ -49,7 +55,7 @@ _CSS = """
 _IMAGE_PREFIXES = ("image/",)
 _VIDEO_PREFIXES = ("video/",)
 _AUDIO_PREFIXES = ("audio/",)
-_EMBED_RE = re.compile(r"\{\{multae:(\d+)\}\}")
+_EMBED_RE = re.compile(r"\{\{multae:(\d+)(?:\|([^{}]*))?\}\}")
 _TEXT_EXTRA = (
     "application/json",
     "application/xml",
@@ -140,6 +146,8 @@ class MultaeView(Gtk.Box):
         self._apply_buttons: dict[int, Gtk.Button] = {}
         self._tmpdir = Path(tempfile.mkdtemp(prefix="category-multae-"))
         self._text_editors: dict[int, tuple[GtkSource.Buffer, GtkSource.View]] = {}
+        self._source_chips: dict[int, list[Gtk.Widget]] = {}
+        self._source_tags: dict[int, Gtk.TextTag] = {}
         self._text_previews: dict[int, WebKit.WebView] = {}
         self._preview_timers: dict[int, int] = {}
         self._preview_texts: dict[int, str] = {}
@@ -268,6 +276,8 @@ class MultaeView(Gtk.Box):
         self._source_buffer = None
         self._text_packet_id = None
         self._active_text_pid = None
+        self._source_chips.clear()
+        self._source_tags.clear()
         self._vim = None
         self._vim_status = None
         child = self.doc_box.get_first_child()
@@ -444,6 +454,7 @@ class MultaeView(Gtk.Box):
         scroller.set_min_content_height(320)
 
         self._text_editors[pid] = (buffer, view)
+        view.connect("map", lambda _v, packet_id=pid: self._sync_source_chips(packet_id))
         buffer.connect("changed", lambda b, packet_id=pid: self._on_text_changed(b, packet_id))
 
         focus = Gtk.EventControllerFocus()
@@ -483,11 +494,15 @@ class MultaeView(Gtk.Box):
             preview.set_vexpand(True)
             preview.get_user_content_manager().register_script_message_handler("copyCode")
             preview.get_user_content_manager().register_script_message_handler("openLink")
+            preview.get_user_content_manager().register_script_message_handler("multae")
             preview.get_user_content_manager().connect(
                 "script-message-received::copyCode", self._on_copy_code
             )
             preview.get_user_content_manager().connect(
                 "script-message-received::openLink", self._on_open_link
+            )
+            preview.get_user_content_manager().connect(
+                "script-message-received::multae", self._on_multae_message
             )
             preview.connect("map", lambda _w, packet_id=pid: self._on_preview_map(packet_id))
             preview.connect("decide-policy", self._on_decide_policy)
@@ -520,6 +535,140 @@ class MultaeView(Gtk.Box):
             self._source_buffer, self._source_view = pair
         self._vim = self._vim_engines.get(packet_id)
         self._vim_status = self._vim_statuses.get(packet_id)
+
+    def _sync_source_chips(self, packet_id: int) -> None:
+        """把源码里的 ``{{multae:N}}`` 锚点变成紧凑的媒体块。
+
+        文本本身仍保留锚点；用 invisible tag 隐藏它，并在同一位置放一个
+        Gtk.TextChildAnchor 子控件。这样源码依然是可编辑的纯文本，只是
+        媒体位置显示成缩略图/占位块，渲染仍由右侧预览负责。
+        """
+        pair = self._text_editors.get(packet_id)
+        if pair is None or self.reader is None:
+            return
+        buffer, view = pair
+        tag = self._source_tags.get(packet_id)
+        if tag is None:
+            tag = buffer.create_tag("multae-embed-anchor", invisible=True)
+            self._source_tags[packet_id] = tag
+        text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+        for match in _EMBED_RE.finditer(text):
+            start = buffer.get_iter_at_offset(match.start())
+            end = buffer.get_iter_at_offset(match.end())
+            if start.has_tag(tag):
+                continue
+            buffer.apply_tag(tag, start, end)
+            anchor = buffer.create_child_anchor(start)
+            chip = self._build_source_chip(
+                packet_id, int(match.group(1)), match.group(2) or ""
+            )
+            view.add_child_at_anchor(chip, anchor)
+            self._source_chips.setdefault(packet_id, []).append(chip)
+        buffer.set_modified(False)
+
+    def _build_source_chip(self, packet_id: int, media_id: int, meta: str) -> Gtk.Widget:
+        assert self.reader is not None
+        packet = self._packet(media_id)
+        fmt = self.reader.format_of(packet) if packet is not None else ""
+        chip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
+        chip.add_css_class("multae-source-chip")
+        chip.set_can_focus(False)
+        chip.set_size_request(220, -1)
+        if fmt.startswith(_IMAGE_PREFIXES) and packet is not None:
+            try:
+                texture = Gdk.Texture.new_from_bytes(
+                    GLib.Bytes.new(self.reader.read_packet(media_id))
+                )
+                picture = Gtk.Picture.new_for_paintable(texture)
+                picture.set_size_request(72, 48)
+                picture.set_content_fit(Gtk.ContentFit.COVER)
+                picture.add_css_class("multae-source-thumb")
+                chip.append(picture)
+            except Exception:
+                chip.append(Gtk.Image.new_from_icon_name("image-x-generic-symbolic"))
+            label = "图片"
+        elif fmt.startswith(_VIDEO_PREFIXES):
+            icon = Gtk.Image.new_from_icon_name("video-x-generic-symbolic")
+            icon.set_pixel_size(28)
+            chip.append(icon)
+            label = "视频"
+        elif fmt.startswith(_AUDIO_PREFIXES):
+            icon = Gtk.Image.new_from_icon_name("audio-x-generic-symbolic")
+            icon.set_pixel_size(28)
+            chip.append(icon)
+            label = "音频"
+        else:
+            icon = Gtk.Image.new_from_icon_name("text-x-generic-symbolic")
+            icon.set_pixel_size(28)
+            chip.append(icon)
+            label = "文件"
+        text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        text_box.set_hexpand(True)
+        name = Gtk.Label(label=f"{label} #{media_id}", xalign=0)
+        name.add_css_class("multae-source-label")
+        text_box.append(name)
+        detail = fmt or "未知类型"
+        if meta:
+            detail += f" · {meta}"
+        meta_label = Gtk.Label(label=detail, xalign=0)
+        meta_label.add_css_class("multae-source-meta")
+        meta_label.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        meta_label.set_max_width_chars(24)
+        text_box.append(meta_label)
+        chip.append(text_box)
+        remove = Gtk.Button(label="×")
+        remove.add_css_class("flat")
+        remove.add_css_class("multae-source-remove")
+        remove.set_tooltip_text("从正文移除这个媒体块")
+        remove.connect(
+            "clicked",
+            lambda _b, p=packet_id, m=media_id: self._delete_embed_token(p, m),
+        )
+        chip.append(remove)
+        return chip
+
+    def _delete_embed_token(self, packet_id: int, media_id: int) -> None:
+        self._remove_embed(media_id)
+
+    def _remove_embed(self, media_id: int) -> None:
+        """Remove every inline reference and delete the media packet itself."""
+        if not media_id:
+            return
+        packet = self._packet(media_id)
+        if packet is None:
+            self.app.status.set_text(f"找不到媒体 #{media_id}")
+            return
+        if _is_text(self.reader.format_of(media_id)):
+            return
+        changed: list[int] = []
+        for text_id, (buffer, _view) in list(self._text_editors.items()):
+            text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+            cleaned = _EMBED_RE.sub(
+                lambda match: "" if int(match.group(1)) == media_id else match.group(0),
+                text,
+            )
+            if cleaned == text:
+                continue
+            buffer.set_text(cleaned)
+            try:
+                multae.replace_packet(self.path, text_id, data=cleaned.encode("utf-8"))
+            except Exception as exc:
+                self.app._error(f"保存 packet 失败：{exc}")
+                return
+            self._drafts.pop(text_id, None)
+            changed.append(text_id)
+        try:
+            multae.delete_packet(self.path, media_id)
+        except Exception as exc:
+            self.app._error(f"删除媒体失败：{exc}")
+            return
+        self._pending_external = None
+        self._load_reader()
+        target = changed[0] if changed else self._text_packet_id
+        if target is not None:
+            self._select_packet(target)
+        self._update_dirty()
+        self.app.status.set_text(f"已删除媒体 #{media_id}")
 
     def _on_text_changed(self, _buffer, packet_id: int) -> None:
         pair = self._text_editors.get(packet_id)
@@ -1072,6 +1221,105 @@ class MultaeView(Gtk.Box):
 
     # -- 预览交互 -----------------------------------------------------
     def _on_copy_code(self, _manager, value) -> None:
+        try:
+            text = value.to_string()
+        except Exception:
+            return
+        display = Gdk.Display.get_default()
+        if display is None:
+            return
+        display.get_clipboard().set_content(
+            Gdk.ContentProvider.new_for_bytes(
+                "text/plain;charset=utf-8", GLib.Bytes.new(text.encode("utf-8"))
+            )
+        )
+        self.app.status.set_text("代码已复制")
+
+    def _on_multae_message(self, _manager, value) -> None:
+        try:
+            payload = json.loads(value.to_string())
+        except Exception:
+            return
+        if not isinstance(payload, dict):
+            return
+        action = payload.get("type")
+        if action == "resize":
+            self._update_embed_metadata(
+                int(payload.get("id", 0)), width=int(payload.get("width", 0))
+            )
+        elif action == "align":
+            self._update_embed_metadata(
+                int(payload.get("id", 0)), align=str(payload.get("align", ""))
+            )
+        elif action == "delete":
+            self._delete_embed_any(int(payload.get("id", 0)))
+        elif action == "reorder":
+            self._reorder_embed_tokens(
+                int(payload.get("from", 0)), int(payload.get("to", 0))
+            )
+
+    def _update_embed_metadata(
+        self, media_id: int, *, width: int | None = None, align: str | None = None
+    ) -> None:
+        if not media_id:
+            return
+        for packet_id, (buffer, _view) in list(self._text_editors.items()):
+            text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+            for match in _EMBED_RE.finditer(text):
+                if int(match.group(1)) != media_id:
+                    continue
+                options: dict[str, str] = {}
+                for part in (match.group(2) or "").split("|"):
+                    if "=" in part:
+                        key, val = part.split("=", 1)
+                        if key.strip():
+                            options[key.strip()] = val.strip()
+                if width is not None:
+                    options["w"] = str(max(80, min(1600, width)))
+                if align in ("left", "center", "right"):
+                    options["align"] = align
+                suffix = "|" + "|".join(f"{k}={v}" for k, v in options.items())
+                token = "{{multae:" + str(media_id) + suffix + "}}"
+                new_text = text[: match.start()] + token + text[match.end() :]
+                if new_text == text:
+                    return
+                buffer.set_text(new_text)
+                self._save_text(packet_id)
+                return
+        self.app.status.set_text(f"找不到媒体 #{media_id} 的锚点")
+
+    def _delete_embed_any(self, media_id: int) -> None:
+        self._remove_embed(media_id)
+
+    def _reorder_embed_tokens(self, source_id: int, target_id: int) -> None:
+        if not source_id or not target_id or source_id == target_id:
+            return
+        for packet_id, (buffer, _view) in list(self._text_editors.items()):
+            text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+            matches = list(_EMBED_RE.finditer(text))
+            ids = [int(match.group(1)) for match in matches]
+            if source_id not in ids or target_id not in ids:
+                continue
+            tokens = [match.group(0) for match in matches]
+            source_pos = ids.index(source_id)
+            target_pos = ids.index(target_id)
+            token = tokens.pop(source_pos)
+            if source_pos < target_pos:
+                target_pos -= 1
+            tokens.insert(target_pos, token)
+            parts: list[str] = []
+            last = 0
+            for match, new_token in zip(matches, tokens):
+                parts.append(text[last : match.start()])
+                parts.append(new_token)
+                last = match.end()
+            parts.append(text[last:])
+            buffer.set_text("".join(parts))
+            self._save_text(packet_id)
+            self.app.status.set_text("已调整媒体顺序")
+            return
+        self.app.status.set_text("媒体锚点不在同一个文本 packet 中")
+
         try:
             text = value.to_string()
         except Exception:
