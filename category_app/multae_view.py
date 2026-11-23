@@ -627,15 +627,27 @@ class MultaeView(Gtk.Box):
         buffer.set_modified(False)
 
     def _media_title(self, media_id: int) -> str:
-        """Return a human title for a media packet, without exposing wire ids."""
+        """Return a human title for a media packet, without exposing ids.
+
+        The wire format deliberately has no media ids.  The number used while
+        editing is a session-only presentation id; it must never leak into the
+        chip, status bar or preview.
+        """
+        packet = self._packet(media_id)
         if self.reader is not None and getattr(self.reader, "version", 0) == multae.VERSION_V1:
             index = media_id - 2
             if 0 <= index < len(getattr(self.reader, "_v1_media", ())):
                 title = (self.reader._v1_media[index].title or "").strip()
                 if title:
                     return title
-                return f"媒体 {index + 1}"
-        return f"媒体 {media_id}"
+        fmt = self.reader.format_of(packet) if packet is not None else ""
+        if fmt.startswith("image/"):
+            return "图片"
+        if fmt.startswith("video/"):
+            return "视频"
+        if fmt.startswith("audio/"):
+            return "音频"
+        return "文件"
 
     def _build_source_chip(self, packet_id: int, media_id: int, meta: str) -> Gtk.Widget:
         assert self.reader is not None
@@ -748,7 +760,7 @@ class MultaeView(Gtk.Box):
             return
         packet = self._packet(media_id)
         if packet is None:
-            self.app.status.set_text(f"找不到媒体 #{media_id}")
+            self.app.status.set_text("找不到媒体")
             return
         if _is_text(self.reader.format_of(media_id)):
             return
@@ -771,7 +783,7 @@ class MultaeView(Gtk.Box):
             if text_packets:
                 self._select_packet(text_packets[0].packet_id)
         self._update_dirty()
-        self.app.status.set_text(f"已删除媒体 #{media_id}")
+        self.app.status.set_text("已删除媒体")
 
     def _on_text_changed(self, _buffer, packet_id: int) -> None:
         pair = self._text_editors.get(packet_id)
@@ -1478,7 +1490,7 @@ class MultaeView(Gtk.Box):
                 buffer.set_text(new_text)
                 self._save_text(packet_id)
                 return
-        self.app.status.set_text(f"找不到媒体 #{media_id} 的锚点")
+        self.app.status.set_text("找不到媒体的锚点")
 
     def _delete_embed_any(self, media_id: int) -> None:
         self._remove_embed(media_id)

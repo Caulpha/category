@@ -137,7 +137,7 @@ def _restore_embeds(body: str, embeds: Mapping[int, Embed] | None) -> str:
         if embed is None:
             return (
                 '<span class="multae-embed-missing">'
-                f"缺少媒体 #{packet_id}</span>"
+                "缺少媒体</span>"
             )
         mime, data = embed
         encoded = base64.b64encode(data).decode("ascii")
@@ -182,7 +182,7 @@ def _restore_embeds(body: str, embeds: Mapping[int, Embed] | None) -> str:
             return (
                 f'<span {figure_attrs} data-kind="image">'
                 '<span class="multae-image-frame">'
-                f'<img class="multae-embed-image" src="{uri}" alt="packet #{packet_id}" draggable="false"{style}>'
+                f'<img class="multae-embed-image" src="{uri}" alt="媒体" draggable="false"{style}>'
                 f'<span class="multae-resize-handle" data-resize="{packet_id}" title="拖动调整大小"></span>'
                 "</span>"
                 f"{image_tools}</span>"
@@ -205,7 +205,7 @@ def _restore_embeds(body: str, embeds: Mapping[int, Embed] | None) -> str:
                 f'data-multae-b64="{encoded}" data-multae-mime="{safe_mime}"></audio>'
                 f"{media_tools}</span>"
             )
-        label = html.escape(f"packet #{packet_id} · {mime}")
+        label = html.escape(f"媒体文件 · {mime}")
         return (
             f'<span {figure_attrs} data-kind="file">'
             f'<a class="multae-embed-file" href="multae-external:{packet_id}" draggable="false">'
