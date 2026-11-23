@@ -12,8 +12,11 @@ import base64
 import os
 import sys
 import tempfile
+import time
 import traceback
 from pathlib import Path
+
+import gi
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -21,7 +24,8 @@ os.environ.setdefault(
     "GI_TYPELIB_PATH", str(ROOT / "category_app" / "vendor" / "girepository-1.0")
 )
 
-from gi.repository import GLib  # noqa: E402
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gio, GLib  # noqa: E402
 
 from category_app.app import App  # noqa: E402
 from category_app.multae import MultaeReader, NewPacket, write_multae  # noqa: E402
@@ -91,6 +95,7 @@ def main() -> int:
             if tab is None:
                 return False
             view = tab["multae"]
+            check(not hasattr(view, "listbox"), "packet list removed")
             check(len(view.reader.packets) == 3, "packet count")
             view._select_packet(1)
             check(view._source_buffer is not None, "text buffer")
@@ -116,8 +121,39 @@ def main() -> int:
                 with MultaeReader(path) as reader:
                     check(reader.read_packet(1) == b"# external\n", "external apply")
 
+            picture = root / "inserted.png"
+            picture.write_bytes(PNG)
+            before = len(view.reader.packets)
+            view._append_gio_file(Gio.File.new_for_path(str(picture)))
+            check(len(view.reader.packets) == before + 1, "append image packet")
+            check(view._current_page is not None, "appended image block")
+            before = len(view.reader.packets)
+            dropped = Gdk.FileList.new_from_list([Gio.File.new_for_path(str(picture))])
+            check(view._on_drop_files(None, dropped, 0, 0), "image drop handled")
+            check(len(view.reader.packets) == before + 1, "drop appends image packet")
             view._select_packet(3)
             check(view._current_page is not None, "image page")
+
+            before = len(view.reader.packets)
+            attachment = b"opaque"
+            view._append_media(attachment, "application/x-demo")
+            check(len(view.reader.packets) == before + 1, "append attachment packet")
+            last = view.reader.packets[-1]
+            view._open_packet_external(last)
+            check(bool(opened), "attachment opens externally")
+
+            before = len(view.reader.packets)
+            clipboard = Gdk.Display.get_default().get_clipboard()
+            texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(PNG))
+            clipboard.set_content(Gdk.ContentProvider.new_for_value(texture))
+            clipboard.read_texture_async(None, view._on_paste_texture)
+            deadline = time.time() + 5
+            while len(view.reader.packets) == before and time.time() < deadline:
+                while GLib.MainContext.default().iteration(False):
+                    pass
+                time.sleep(0.02)
+            check(len(view.reader.packets) == before + 1, "paste image packet")
+
             view._select_packet(1)
             check(view._vim is not None, "vim engine")
             view._source_buffer.set_text("# dirty\n")

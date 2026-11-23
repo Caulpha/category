@@ -1,8 +1,8 @@
 """内置 ``.multae`` 查看/编辑标签页。
 
-这一层只依赖 ``multae`` 核心和 GTK，不依赖 category 的数据库。文本 packet
-在标签页内编辑；图片直接预览；音频/视频先导出到临时文件，再交给外部程序。
-外部程序编辑使用显式的“应用修改”，避免自动监听保存造成半写入覆盖。
+这一层只依赖 ``multae`` 核心和 GTK，不依赖 category 的数据库。页面按 packet
+顺序排成文档：文本 packet 可编辑，图片直接显示，视频在页面内播放，其余格式
+显示为可点击的附件图标。图片/视频/附件可以通过工具栏、拖拽或剪贴板加入。
 """
 
 from __future__ import annotations
@@ -37,17 +37,23 @@ _CSS = """
 .multae-toolbar { border-bottom: 1px solid alpha(currentColor, 0.16); }
 .multae-title { font-weight: 700; font-size: 1.05em; }
 .multae-sub { opacity: 0.65; font-size: 0.9em; }
-.multae-list { background: transparent; }
-.multae-list row { padding: 5px 8px; }
 .multae-badge { border-radius: 999px; padding: 0 7px; font-size: 0.82em; background: alpha(currentColor, 0.08); }
-.multae-content { padding: 10px; }
+.multae-content { padding: 0; }
+.multae-block { border: 1px solid alpha(currentColor, 0.10); border-radius: 10px; padding: 10px; }
 .multae-packet-head { border-bottom: 1px solid alpha(currentColor, 0.12); padding-bottom: 6px; }
 .multae-placeholder { padding: 32px; }
+.multae-attachment { padding: 4px; }
 """
 
 _IMAGE_PREFIXES = ("image/",)
 _VIDEO_PREFIXES = ("video/",)
 _AUDIO_PREFIXES = ("audio/",)
+_TEXT_EXTRA = (
+    "application/json",
+    "application/xml",
+    "application/javascript",
+    "application/x-yaml",
+)
 
 
 def _install_css() -> None:
@@ -87,12 +93,7 @@ def _role_label(role: str) -> str:
 
 
 def _is_text(fmt: str) -> bool:
-    return fmt.startswith("text/") or fmt in (
-        "application/json",
-        "application/xml",
-        "application/javascript",
-        "application/x-yaml",
-    )
+    return fmt.startswith("text/") or fmt in _TEXT_EXTRA
 
 
 def _is_markdown(fmt: str) -> bool:
@@ -116,62 +117,62 @@ def _suffix_for(fmt: str, fallback: str = ".bin") -> str:
 
 
 class MultaeView(Gtk.Box):
-    """查看/编辑一个 ``.multae`` 文件。"""
+    """一个 ``.multae`` 文件对应一个实例。"""
 
     def __init__(
         self,
         app,
-        path: Path | str,
+        path: str | os.PathLike[str],
         *,
         on_title_changed: Callable[[str], None] | None = None,
     ) -> None:
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
         _install_css()
         self.app = app
-        self.path = Path(path).expanduser().resolve(strict=False)
+        self.path = Path(path)
         self.on_title_changed = on_title_changed
         self.reader: multae.MultaeReader | None = None
         self.dirty = False
         self._drafts: dict[int, str] = {}
-        self._selected_id: int | None = None
         self._pending_external: tuple[int, Path] | None = None
         self._tmpdir = Path(tempfile.mkdtemp(prefix="category-multae-"))
-        self._suppress_selection = False
-        self._preview_timer: int | None = None
-        self._preview: WebKit.WebView | None = None
-        self._preview_text: str | None = None
+        self._text_editors: dict[int, tuple[GtkSource.Buffer, GtkSource.View]] = {}
+        self._text_previews: dict[int, WebKit.WebView] = {}
+        self._preview_timers: dict[int, int] = {}
+        self._preview_texts: dict[int, str] = {}
+        self._vim_engines: dict[int, VimEngine] = {}
+        self._vim_statuses: dict[int, Gtk.Label] = {}
+        self._media_players: list[tuple[Gtk.Video, Gtk.MediaControls, Gtk.MediaFile]] = []
+        self._blocks: dict[int, Gtk.Widget] = {}
+        self._selected_id: int | None = None
+        self._current_page: Gtk.Widget | None = None
         self._source_view: GtkSource.View | None = None
         self._source_buffer: GtkSource.Buffer | None = None
+        self._text_packet_id: int | None = None
         self._vim: VimEngine | None = None
         self._vim_status: Gtk.Label | None = None
-        self._text_packet_id: int | None = None
-        self._current_page: Gtk.Widget | None = None
+
+        # 0 字节文件是用户新建的常见情况：写成一个合法的空容器，而不是报
+        # “file is shorter than the header”。
+        if self.path.is_file() and self.path.stat().st_size == 0:
+            try:
+                multae.write_multae(self.path, [])
+            except Exception:
+                pass
 
         self._build_toolbar()
         self._build_body()
-        self.connect("destroy", self._on_destroy)
-        # A zero-byte .multae is treated as a newly created document instead of
-        # failing with "shorter than the header". A corrupt non-empty file still
-        # goes through the normal validation error path.
-        if self.path.is_file() and self.path.stat().st_size == 0:
-            multae.write_multae(self.path, [])
         self._load_reader()
+        self.connect("destroy", self._on_destroy)
 
-    # -- 构架 ---------------------------------------------------------
+    # -- 界面 ---------------------------------------------------------
     def _build_toolbar(self) -> None:
-        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         bar.add_css_class("multae-toolbar")
-        bar.set_margin_start(12)
-        bar.set_margin_end(12)
-        bar.set_margin_top(7)
-        bar.set_margin_bottom(7)
-        title = Gtk.Label(label=self.path.name, xalign=0)
-        title.add_css_class("multae-title")
-        title.set_ellipsize(Pango.EllipsizeMode.END)
-        title.set_hexpand(True)
-        title.set_tooltip_text(str(self.path))
-        self.title_label = title
-        bar.append(title)
+        bar.set_margin_start(8)
+        bar.set_margin_end(8)
+        bar.set_margin_top(6)
+        bar.set_margin_bottom(6)
 
         self.verify_btn = Gtk.Button(label="校验")
         self.verify_btn.set_tooltip_text("校验文件头、表结构和每个 packet 的 CRC")
@@ -179,272 +180,147 @@ class MultaeView(Gtk.Box):
         bar.append(self.verify_btn)
 
         self.reload_btn = Gtk.Button(label="重新载入")
-        self.reload_btn.set_tooltip_text("从磁盘重新读取容器")
+        self.reload_btn.set_tooltip_text("丢弃未保存草稿并从磁盘重读")
         self.reload_btn.connect("clicked", lambda _b: self._reload_from_disk())
         bar.append(self.reload_btn)
 
-        self.external_btn = Gtk.Button(label="用外部程序打开")
-        self.external_btn.set_tooltip_text("导出当前 packet，编辑后回到这里点“应用外部修改”")
-        self.external_btn.set_sensitive(False)
-        self.external_btn.connect("clicked", lambda _b: self._open_external_selected())
-        bar.append(self.external_btn)
-
-        self.apply_btn = Gtk.Button(label="应用外部修改")
-        self.apply_btn.set_tooltip_text("把外部程序写回临时文件的内容应用到当前 packet")
-        self.apply_btn.set_sensitive(False)
-        self.apply_btn.connect("clicked", lambda _b: self._apply_external())
-        bar.append(self.apply_btn)
-
         self.add_text_btn = Gtk.Button(label="＋ 文本")
-        self.add_text_btn.set_tooltip_text("在容器末尾添加一个空 Markdown packet")
+        self.add_text_btn.set_tooltip_text("在文档末尾添加一个 Markdown packet")
         self.add_text_btn.connect("clicked", lambda _b: self._add_text_packet())
         bar.append(self.add_text_btn)
+
+        self.add_image_btn = Gtk.Button(label="＋ 图片")
+        self.add_image_btn.set_tooltip_text("选择图片并插入文档")
+        self.add_image_btn.connect("clicked", lambda _b: self._choose_media("image"))
+        bar.append(self.add_image_btn)
+
+        self.add_video_btn = Gtk.Button(label="＋ 视频")
+        self.add_video_btn.set_tooltip_text("选择视频并插入文档，视频可以在页面内播放")
+        self.add_video_btn.connect("clicked", lambda _b: self._choose_media("video"))
+        bar.append(self.add_video_btn)
+
+        self.add_file_btn = Gtk.Button(label="＋ 文件")
+        self.add_file_btn.set_tooltip_text("选择任意文件作为附件插入")
+        self.add_file_btn.connect("clicked", lambda _b: self._choose_media("file"))
+        bar.append(self.add_file_btn)
+
         self.append(bar)
 
     def _build_body(self) -> None:
-        paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        paned.set_wide_handle(False)
-        paned.set_position(250)
-
-        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        left.set_size_request(220, -1)
-        left.append(self._section_label("packet"))
-        self.listbox = Gtk.ListBox()
-        self.listbox.add_css_class("multae-list")
-        self.listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        self.listbox.connect("row-selected", self._on_row_selected)
-        scroller = Gtk.ScrolledWindow()
-        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroller.set_child(self.listbox)
-        scroller.set_vexpand(True)
-        left.append(scroller)
-        self.list_count = Gtk.Label(label="", xalign=0)
-        self.list_count.add_css_class("multae-sub")
-        self.list_count.set_margin_start(8)
-        self.list_count.set_margin_bottom(6)
-        left.append(self.list_count)
-        paned.set_start_child(left)
-
         self.stack = Gtk.Stack()
-        self.stack.set_hexpand(True)
         self.stack.set_vexpand(True)
-        self.placeholder = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self.placeholder.add_css_class("multae-placeholder")
-        self.placeholder.set_valign(Gtk.Align.CENTER)
-        self.placeholder.set_halign(Gtk.Align.CENTER)
-        ph_title = Gtk.Label(label="选择一个 packet")
-        ph_title.add_css_class("title-2")
-        ph_hint = Gtk.Label(label="左侧列出容器里的所有内容")
-        ph_hint.add_css_class("dim-label")
-        self.placeholder.append(ph_title)
-        self.placeholder.append(ph_hint)
-        self.stack.add_named(self.placeholder, "empty")
-        self.stack.set_visible_child_name("empty")
-        paned.set_end_child(self.stack)
-        self.append(paned)
+        self.stack.set_hexpand(True)
 
-    @staticmethod
-    def _section_label(text: str) -> Gtk.Label:
-        label = Gtk.Label(label=text, xalign=0)
-        label.add_css_class("section-label")
-        label.set_margin_start(8)
-        label.set_margin_top(8)
-        label.set_margin_bottom(4)
-        return label
+        placeholder = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        placeholder.add_css_class("multae-placeholder")
+        placeholder.set_valign(Gtk.Align.CENTER)
+        placeholder.set_halign(Gtk.Align.CENTER)
+        title = Gtk.Label(label="文档是空的")
+        title.add_css_class("title-2")
+        hint = Gtk.Label(label="用工具栏「＋ 文本 / 图片 / 视频 / 文件」开始")
+        hint.add_css_class("dim-label")
+        hint.set_wrap(True)
+        placeholder.append(title)
+        placeholder.append(hint)
+        self.stack.add_named(placeholder, "empty")
 
-    # -- 读取与列表 ---------------------------------------------------
-    def _load_reader(self, *, select_id: int | None = None) -> None:
-        if select_id is None:
-            select_id = self._selected_id
+        self.doc_scroller = Gtk.ScrolledWindow()
+        self.doc_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        self.doc_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        self.doc_box.set_margin_start(12)
+        self.doc_box.set_margin_end(12)
+        self.doc_box.set_margin_top(12)
+        self.doc_box.set_margin_bottom(16)
+        self.doc_scroller.set_child(self.doc_box)
+        self.stack.add_named(self.doc_scroller, "doc")
+        self.append(self.stack)
+
+        self._setup_drop(self)
+        self._setup_paste(self)
+
+    # -- 读写与重建 ---------------------------------------------------
+    def _load_reader(self) -> None:
         old = self.reader
         if old is not None:
             old.close()
         self.reader = multae.MultaeReader(self.path)
-        self._rebuild_list(select_id=select_id)
+        self._rebuild_document()
 
-    def _rebuild_list(self, *, select_id: int | None = None) -> None:
-        assert self.reader is not None
-        self._suppress_selection = True
-        child = self.listbox.get_first_child()
-        while child is not None:
-            nxt = child.get_next_sibling()
-            self.listbox.remove(child)
-            child = nxt
-        packets = self.reader.packets
-        for packet in packets:
-            fmt = self.reader.formats[packet.format_id]
-            role = self.reader.roles[packet.role_id]
-            row = Gtk.ListBoxRow()
-            row.packet = packet
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
-            top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
-            id_label = Gtk.Label(label=f"#{packet.packet_id}", xalign=0)
-            id_label.add_css_class("multae-sub")
-            top.append(id_label)
-            badge = Gtk.Label(label=_role_label(role))
-            badge.add_css_class("multae-badge")
-            top.append(badge)
-            fmt_label = Gtk.Label(label=fmt, xalign=0)
-            fmt_label.add_css_class("multae-sub")
-            fmt_label.set_ellipsize(Pango.EllipsizeMode.END)
-            fmt_label.set_hexpand(True)
-            top.append(fmt_label)
-            box.append(top)
-            info = Gtk.Label(label=_human_size(packet.length), xalign=0)
-            info.add_css_class("multae-sub")
-            box.append(info)
-            row.set_child(box)
-            self.listbox.append(row)
-        self.list_count.set_text(f"{len(packets)} 个 packet · {_human_size(self.path.stat().st_size)}")
-        self._suppress_selection = False
-        if not packets:
-            self._selected_id = None
-            self._show_placeholder("容器是空的", "点工具栏「＋ 文本」添加第一个 packet")
-            return
-        target = None
-        if select_id is not None:
-            target = next((row for row in self.listbox if getattr(row, "packet", None) and row.packet.packet_id == select_id), None)
-        if target is None:
-            target = self.listbox.get_row_at_index(0)
-        if target is not None:
-            self.listbox.select_row(target)
-
-    def _add_text_packet(self) -> None:
-        try:
-            multae.append_packet(self.path, data=b"", format="text/markdown", role="body")
-        except Exception as exc:
-            self.app._error(f"添加文本 packet 失败：{exc}")
-            return
-        self._load_reader()
-        if self.reader is None or not self.reader.packets:
-            return
-        packet_id = self.reader.packets[-1].packet_id
-        self._select_packet(packet_id)
-        if self._source_view is not None:
-            self._source_view.grab_focus()
-        self.app.status.set_text(f"已添加空文本 packet #{packet_id}")
-
-    def _select_packet(self, packet_id: int) -> None:
-        for row in self.listbox:
-            packet = getattr(row, "packet", None)
-            if packet is not None and packet.packet_id == packet_id:
-                self._suppress_selection = True
-                self.listbox.select_row(row)
-                self._suppress_selection = False
-                self._show_packet(packet)
-                return
-
-    def _on_row_selected(self, _listbox: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
-        if self._suppress_selection or row is None:
-            return
-        packet = getattr(row, "packet", None)
-        if packet is not None:
-            self._show_packet(packet)
-
-    # -- 内容分派 -----------------------------------------------------
-    def _clear_page(self) -> None:
-        if self._preview_timer is not None:
-            GLib.source_remove(self._preview_timer)
-            self._preview_timer = None
-        if self._current_page is not None:
-            if self._current_page.get_parent() is self.stack:
-                self.stack.remove(self._current_page)
-            self._current_page = None
-        self._preview = None
-        self._preview_text = None
+    def _clear_document(self) -> None:
+        for timer in self._preview_timers.values():
+            GLib.source_remove(timer)
+        self._preview_timers.clear()
+        self._preview_texts.clear()
+        self._text_previews.clear()
+        self._text_editors.clear()
+        self._vim_engines.clear()
+        self._vim_statuses.clear()
+        self._dispose_media_players()
+        self._blocks.clear()
+        self._current_page = None
         self._source_view = None
         self._source_buffer = None
-        self._vim = None
         self._text_packet_id = None
-        self._text_split = None
-
-    def _show_placeholder(self, title: str, hint: str) -> None:
-        self._clear_page()
-        self.stack.set_visible_child_name("empty")
-        self.external_btn.set_sensitive(False)
-        self.apply_btn.set_sensitive(False)
-        # 占位页的文字是固定的；空容器时临时改一下。
-        labels = []
-        child = self.placeholder.get_first_child()
+        self._vim = None
+        self._vim_status = None
+        child = self.doc_box.get_first_child()
         while child is not None:
-            labels.append(child)
-            child = child.get_next_sibling()
-        if labels:
-            labels[0].set_text(title)
-        if len(labels) > 1:
-            labels[1].set_text(hint)
+            self.doc_box.remove(child)
+            child = self.doc_box.get_first_child()
 
-    def _show_packet(self, packet: multae.PacketInfo) -> None:
-        if self.reader is None:
+    def _rebuild_document(self) -> None:
+        assert self.reader is not None
+        self._clear_document()
+        packets = list(self.reader.packets)
+        if not packets:
+            self.stack.set_visible_child_name("empty")
+            self._update_dirty()
             return
-        self._selected_id = packet.packet_id
-        self._clear_page()
+        self.stack.set_visible_child_name("doc")
+        for index, packet in enumerate(packets):
+            if index:
+                sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+                sep.set_margin_top(2)
+                sep.set_margin_bottom(2)
+                self.doc_box.append(sep)
+            block = self._build_packet_block(packet)
+            self.doc_box.append(block)
+            self._blocks[packet.packet_id] = block
+        self._update_dirty()
+        if self._selected_id in self._blocks:
+            self._select_packet(self._selected_id)
+
+    def _build_packet_block(self, packet: multae.PacketInfo) -> Gtk.Widget:
+        assert self.reader is not None
         fmt = self.reader.format_of(packet)
         role = self.reader.role_of(packet)
-        try:
-            if _is_text(fmt):
-                page = self._build_text_page(packet, fmt, role)
-            elif fmt.startswith(_IMAGE_PREFIXES):
-                page = self._build_image_page(packet, fmt, role)
-            elif fmt.startswith(_VIDEO_PREFIXES) or fmt.startswith(_AUDIO_PREFIXES):
-                page = self._build_media_page(packet, fmt, role)
-            else:
-                page = self._build_unknown_page(packet, fmt, role)
-        except Exception as exc:
-            page = self._build_error_page(packet, fmt, role, str(exc))
-        self._current_page = page
-        name = f"packet-{packet.packet_id}"
-        self.stack.add_named(page, name)
-        self.stack.set_visible_child_name(name)
-        self.external_btn.set_sensitive(True)
-        self.apply_btn.set_sensitive(
-            self._pending_external is not None and self._pending_external[0] == packet.packet_id
-        )
-
-    def _build_error_page(
-        self, packet: multae.PacketInfo, fmt: str, role: str, message: str
-    ) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.add_css_class("multae-content")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.add_css_class("multae-block")
         box.append(self._packet_header(packet, fmt, role))
-        label = Gtk.Label(label=f"无法读取 packet：{message}", xalign=0)
-        label.set_wrap(True)
-        label.add_css_class("error")
-        box.append(label)
+        if _is_text(fmt):
+            box.append(self._build_text_editor(packet, fmt))
+        elif fmt.startswith(_IMAGE_PREFIXES):
+            box.append(self._build_image_block(packet, fmt))
+        elif fmt.startswith(_VIDEO_PREFIXES):
+            box.append(self._build_video_block(packet, fmt))
+        else:
+            box.append(self._build_attachment_block(packet, fmt))
         return box
 
-    def _packet_header(self, packet: multae.PacketInfo, fmt: str, role: str) -> Gtk.Box:
-        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        head.add_css_class("multae-packet-head")
-        title = Gtk.Label(label=f"packet #{packet.packet_id} · {_role_label(role)}", xalign=0)
-        title.add_css_class("multae-title")
-        head.append(title)
-        meta = Gtk.Label(label=f"{fmt} · {_human_size(packet.length)}", xalign=1)
-        meta.add_css_class("multae-sub")
-        meta.set_hexpand(True)
-        head.append(meta)
-        return head
-
-    # -- 文本 ---------------------------------------------------------
-    def _original_text(self, packet: multae.PacketInfo) -> str:
-        assert self.reader is not None
-        raw = self.reader.read_packet(packet.packet_id)
-        return raw.decode("utf-8", errors="replace")
-
-    def _build_text_page(self, packet: multae.PacketInfo, fmt: str, role: str) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.add_css_class("multae-content")
-        head = self._packet_header(packet, fmt, role)
-        box.append(head)
+    # -- 文本 packet ---------------------------------------------------
+    def _build_text_editor(self, packet: multae.PacketInfo, fmt: str) -> Gtk.Widget:
+        pid = packet.packet_id
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
 
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         save = Gtk.Button(label="保存")
         save.add_css_class("suggested-action")
-        save.connect("clicked", lambda _b: self._save_text())
+        save.connect("clicked", lambda _b, packet_id=pid: self._save_text(packet_id))
         actions.append(save)
-        hint = Gtk.Label(label="Ctrl+S 保存到容器；文本修改不会直接改写媒体 packet", xalign=0)
+        hint = Gtk.Label(label="Ctrl+S 保存到容器；也可以直接拖入图片/视频，或按 Ctrl+V 粘贴截图")
         hint.add_css_class("multae-sub")
         hint.set_hexpand(True)
+        hint.set_wrap(True)
         actions.append(hint)
         box.append(actions)
 
@@ -460,13 +336,12 @@ class MultaeView(Gtk.Box):
             scheme = scheme_manager.get_scheme("classic")
         if scheme is not None:
             buffer.set_style_scheme(scheme)
-        text = self._drafts.get(packet.packet_id)
+
+        text = self._drafts.get(pid)
         if text is None:
             text = self._original_text(packet)
-        self._loading_text = True
         buffer.set_text(text)
         buffer.set_modified(False)
-        self._loading_text = False
 
         view = GtkSource.View(buffer=buffer)
         view.add_css_class("editor-source")
@@ -488,110 +363,515 @@ class MultaeView(Gtk.Box):
         scroller.set_hexpand(True)
         scroller.set_vexpand(True)
         scroller.set_min_content_width(240)
+        scroller.set_min_content_height(320)
 
-        self._source_view = view
-        self._source_buffer = buffer
-        self._text_packet_id = packet.packet_id
+        self._text_editors[pid] = (buffer, view)
+        buffer.connect("changed", lambda b, packet_id=pid: self._on_text_changed(b, packet_id))
+
+        key = Gtk.EventControllerKey()
+        key.connect(
+            "key-pressed",
+            lambda c, k, code, state, packet_id=pid: self._on_text_key(
+                c, k, code, state, packet_id
+            ),
+        )
+        view.add_controller(key)
+        self._setup_drop(view)
+        self._setup_paste(view)
 
         if getattr(self.app.config, "vim_mode", False):
             status = Gtk.Label(label="-- NORMAL --", xalign=0)
             status.add_css_class("multae-sub")
             box.append(status)
-            self._vim_status = status
-            self._vim = VimEngine(
+            self._vim_statuses[pid] = status
+            self._vim_engines[pid] = VimEngine(
                 view,
-                on_status=self._update_vim_status,
-                on_save=self._save_text,
+                on_status=lambda packet_id=pid: self._update_vim_status(packet_id),
+                on_save=lambda packet_id=pid: self._save_text(packet_id),
                 on_quit=self._request_close,
                 on_force_quit=self._force_close,
-                on_reload=self._reload_text_packet,
+                on_reload=lambda force=False, packet_id=pid: self._reload_text_packet(
+                    packet_id, force
+                ),
             )
-
-        key = Gtk.EventControllerKey()
-        key.connect("key-pressed", self._on_text_key)
-        view.add_controller(key)
 
         if _is_markdown(fmt):
-            self._preview = WebKit.WebView()
-            self._preview.set_hexpand(True)
-            self._preview.set_vexpand(True)
-            self._preview.get_user_content_manager().register_script_message_handler("copyCode")
-            self._preview.get_user_content_manager().register_script_message_handler("openLink")
-            self._preview.get_user_content_manager().connect(
+            preview = WebKit.WebView()
+            preview.set_hexpand(True)
+            preview.set_vexpand(True)
+            preview.get_user_content_manager().register_script_message_handler("copyCode")
+            preview.get_user_content_manager().register_script_message_handler("openLink")
+            preview.get_user_content_manager().connect(
                 "script-message-received::copyCode", self._on_copy_code
             )
-            self._preview.get_user_content_manager().connect(
+            preview.get_user_content_manager().connect(
                 "script-message-received::openLink", self._on_open_link
             )
-            self._preview.connect("map", self._on_preview_map)
-            self._preview.connect("decide-policy", self._on_decide_policy)
+            preview.connect("map", lambda _w, packet_id=pid: self._on_preview_map(packet_id))
+            preview.connect("decide-policy", self._on_decide_policy)
+            self._text_previews[pid] = preview
+            self._preview_texts[pid] = text
+
             preview_scroller = Gtk.ScrolledWindow()
             preview_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-            preview_scroller.set_child(self._preview)
+            preview_scroller.set_child(preview)
             preview_scroller.set_hexpand(True)
             preview_scroller.set_vexpand(True)
-            preview_scroller.set_min_content_width(220)
+            preview_scroller.set_min_content_width(240)
+            preview_scroller.set_min_content_height(320)
+
             split = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
             split.set_homogeneous(True)
             split.append(scroller)
             split.append(preview_scroller)
             box.append(split)
-            self._text_split = split
-            self._preview_text = text
         else:
             box.append(scroller)
 
-        buffer.connect("changed", self._on_text_changed)
         return box
 
-    def _on_text_key(self, _controller, keyval, _keycode, state):
-        if keyval == Gdk.KEY_s and (state & Gdk.ModifierType.CONTROL_MASK):
-            self._save_text()
-            return True
-        return False
-
-    def _on_text_changed(self, _buffer) -> None:
-        if getattr(self, "_loading_text", False):
+    def _on_text_changed(self, _buffer, packet_id: int) -> None:
+        pair = self._text_editors.get(packet_id)
+        if pair is None or self.reader is None:
             return
-        packet_id = self._text_packet_id
-        if packet_id is None or self._source_buffer is None or self._selected_id is None:
-            return
-        text = self._source_buffer.get_text(
-            self._source_buffer.get_start_iter(), self._source_buffer.get_end_iter(), True
-        )
-        if self.reader is None:
-            return
+        buffer, _view = pair
         packet = self._packet(packet_id)
         if packet is None:
             return
+        text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
         original = self._original_text(packet)
         if text == original:
             self._drafts.pop(packet_id, None)
         else:
             self._drafts[packet_id] = text
         self._update_dirty()
-        if self._preview is not None:
-            self._schedule_preview(text)
+        if packet_id in self._text_previews:
+            self._schedule_preview(text, packet_id)
 
-    def _schedule_preview(self, text: str) -> None:
-        self._preview_text = text
-        if self._preview_timer is not None:
-            GLib.source_remove(self._preview_timer)
-        self._preview_timer = GLib.timeout_add(280, self._flush_preview)
+    def _schedule_preview(self, text: str, packet_id: int) -> None:
+        self._preview_texts[packet_id] = text
+        timer = self._preview_timers.pop(packet_id, None)
+        if timer is not None:
+            GLib.source_remove(timer)
+        self._preview_timers[packet_id] = GLib.timeout_add(
+            280, lambda: self._flush_preview(packet_id)
+        )
 
-    def _flush_preview(self) -> bool:
-        self._preview_timer = None
-        if self._preview is not None and self._preview_text is not None:
-            self._preview.load_html(render_document(self._preview_text), None)
+    def _flush_preview(self, packet_id: int) -> bool:
+        self._preview_timers.pop(packet_id, None)
+        preview = self._text_previews.get(packet_id)
+        text = self._preview_texts.get(packet_id)
+        if preview is not None and text is not None:
+            preview.load_html(render_document(text), None)
         return False
 
-    def _on_preview_map(self, _widget) -> None:
-        if self._preview_timer is not None:
-            GLib.source_remove(self._preview_timer)
-            self._preview_timer = None
-        if self._preview is not None and self._preview_text is not None:
-            self._preview.load_html(render_document(self._preview_text), None)
+    def _on_preview_map(self, packet_id: int) -> None:
+        timer = self._preview_timers.pop(packet_id, None)
+        if timer is not None:
+            GLib.source_remove(timer)
+        preview = self._text_previews.get(packet_id)
+        text = self._preview_texts.get(packet_id)
+        if preview is not None and text is not None:
+            preview.load_html(render_document(text), None)
 
+    def _on_text_key(self, _controller, keyval, _keycode, state, packet_id: int) -> bool:
+        if keyval == Gdk.KEY_s and (state & Gdk.ModifierType.CONTROL_MASK):
+            self._save_text(packet_id)
+            return True
+        return False
+
+    # -- 图片 / 视频 / 附件 -------------------------------------------
+    def _build_image_block(self, packet: multae.PacketInfo, fmt: str) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        try:
+            data = self.reader.read_packet(packet.packet_id)
+            texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
+            picture = Gtk.Picture.new_for_paintable(texture)
+            picture.set_can_shrink(True)
+            picture.set_size_request(-1, 320)
+            box.append(picture)
+        except Exception as exc:
+            box.append(self._dim(f"无法预览图片：{exc}"))
+        box.append(self._media_actions(packet, fmt))
+        return box
+
+    def _build_video_block(self, packet: multae.PacketInfo, fmt: str) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        target = self._tmpdir / f"video-{packet.packet_id}{_suffix_for(fmt)}"
+        try:
+            self.reader.extract(packet.packet_id, target)
+            media = Gtk.MediaFile.new_for_filename(str(target))
+            video = Gtk.Video.new_for_media_stream(media)
+            video.set_autoplay(False)
+            video.set_loop(False)
+            video.set_size_request(-1, 280)
+            video.set_hexpand(True)
+            controls = Gtk.MediaControls(media_stream=media)
+            controls.set_hexpand(True)
+            box.append(video)
+            box.append(controls)
+            self._media_players.append((video, controls, media))
+        except Exception as exc:
+            box.append(self._dim(f"无法播放视频：{exc}"))
+        box.append(self._media_actions(packet, fmt))
+        return box
+
+    def _build_attachment_block(self, packet: multae.PacketInfo, fmt: str) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        if fmt.startswith(_AUDIO_PREFIXES):
+            icon_name = "audio-x-generic-symbolic"
+        elif fmt.startswith(_IMAGE_PREFIXES):
+            icon_name = "image-x-generic-symbolic"
+        else:
+            icon_name = "text-x-generic-symbolic"
+        button = Gtk.Button()
+        button.add_css_class("flat")
+        button.add_css_class("multae-attachment")
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        image = Gtk.Image.new_from_icon_name(icon_name)
+        image.set_pixel_size(42)
+        row.append(image)
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        text.append(Gtk.Label(label=f"{fmt} · {_human_size(packet.length)}", xalign=0))
+        hint = Gtk.Label(label="点击用外部程序打开", xalign=0)
+        hint.add_css_class("multae-sub")
+        text.append(hint)
+        row.append(text)
+        button.set_child(row)
+        button.connect("clicked", lambda _b, p=packet: self._open_packet_external(p))
+        box.append(button)
+        return box
+
+    def _media_actions(self, packet: multae.PacketInfo, fmt: str) -> Gtk.Widget:
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        button = Gtk.Button(label="用外部程序打开")
+        button.connect("clicked", lambda _b, p=packet: self._open_packet_external(p))
+        row.append(button)
+        hint = Gtk.Label(label=f"{fmt} · {_human_size(packet.length)}", xalign=1)
+        hint.add_css_class("multae-sub")
+        hint.set_hexpand(True)
+        row.append(hint)
+        return row
+
+    # -- 添加内容 -----------------------------------------------------
+    def _add_text_packet(self) -> None:
+        try:
+            multae.append_packet(self.path, data=b"", format="text/markdown", role="body")
+        except Exception as exc:
+            self.app._error(f"添加文本 packet 失败：{exc}")
+            return
+        self._load_reader()
+        if self.reader is None or not self.reader.packets:
+            return
+        packet_id = self.reader.packets[-1].packet_id
+        self._select_packet(packet_id)
+        view = self._source_view
+        if view is not None:
+            view.grab_focus()
+        self.app.status.set_text(f"已添加空文本 packet #{packet_id}")
+
+    def _choose_media(self, kind: str) -> None:
+        dialog = Gtk.FileDialog()
+        dialog.set_modal(True)
+        if kind == "image":
+            dialog.set_title("选择图片")
+            file_filter = Gtk.FileFilter()
+            file_filter.set_name("图片")
+            file_filter.add_mime_type("image/*")
+            dialog.set_default_filter(file_filter)
+            filters = Gio.ListStore.new(Gtk.FileFilter)
+            filters.append(file_filter)
+            dialog.set_filters(filters)
+        elif kind == "video":
+            dialog.set_title("选择视频")
+            file_filter = Gtk.FileFilter()
+            file_filter.set_name("视频")
+            file_filter.add_mime_type("video/*")
+            dialog.set_default_filter(file_filter)
+            filters = Gio.ListStore.new(Gtk.FileFilter)
+            filters.append(file_filter)
+            dialog.set_filters(filters)
+        else:
+            dialog.set_title("选择文件")
+        dialog.open(self.get_root(), None, lambda d, result: self._on_file_chosen(d, result))
+
+    def _on_file_chosen(self, dialog: Gtk.FileDialog, result) -> None:
+        try:
+            file = dialog.open_finish(result)
+        except GLib.Error:
+            return
+        if file is not None:
+            self._append_gio_file(file)
+
+    def _append_gio_file(self, file: Gio.File) -> None:
+        try:
+            path = file.get_path()
+            if path is not None:
+                data = Path(path).read_bytes()
+                name = Path(path).name
+            else:
+                ok, contents, _etag = file.load_contents(None)
+                if not ok:
+                    raise OSError("无法读取文件")
+                data = bytes(contents)
+                name = file.get_basename() or "file"
+            fmt = mimetypes.guess_type(name)[0]
+            if not fmt:
+                info = file.query_info(
+                    "standard::content-type", Gio.FileQueryInfoFlags.NONE, None
+                )
+                fmt = info.get_content_type()
+            if not fmt:
+                fmt = "application/octet-stream"
+        except Exception as exc:
+            self.app._error(f"读取文件失败：{exc}")
+            return
+        self._append_media(data, fmt)
+
+    def _append_media(self, data: bytes, fmt: str) -> None:
+        try:
+            multae.append_packet(
+                self.path, data=data, format=fmt or "application/octet-stream", role="attachment"
+            )
+        except Exception as exc:
+            self.app._error(f"插入 {fmt or '文件'} 失败：{exc}")
+            return
+        self._load_reader()
+        if self.reader is None or not self.reader.packets:
+            return
+        packet_id = self.reader.packets[-1].packet_id
+        self._select_packet(packet_id)
+        self.app.status.set_text(f"已插入 {fmt or '文件'}（packet #{packet_id}）")
+
+    # -- 拖拽 / 粘贴 ---------------------------------------------------
+    def _setup_drop(self, widget: Gtk.Widget) -> None:
+        target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+        target.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        target.connect("drop", self._on_drop_files)
+        widget.add_controller(target)
+
+    def _on_drop_files(self, _target, value, _x: float, _y: float) -> bool:
+        files = value.get_files()
+        if not files:
+            return False
+        for file in files:
+            self._append_gio_file(file)
+        return True
+
+    def _setup_paste(self, widget: Gtk.Widget) -> None:
+        controller = Gtk.EventControllerKey()
+        controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        controller.connect("key-pressed", self._on_paste_key)
+        widget.add_controller(controller)
+
+    def _on_paste_key(self, controller, keyval, _keycode, state) -> bool:
+        if keyval != Gdk.KEY_v or not (state & Gdk.ModifierType.CONTROL_MASK):
+            return False
+        widget = controller.get_widget()
+        if widget is None:
+            return False
+        clipboard = widget.get_clipboard()
+        formats = clipboard.get_formats()
+        if formats.contain_gtype(Gdk.FileList):
+            clipboard.read_value_async(
+                Gdk.FileList, GLib.PRIORITY_DEFAULT, None, self._on_paste_file_list
+            )
+            return True
+        if formats.contain_mime_type("text/uri-list") and not formats.contain_mime_type(
+            "text/plain"
+        ):
+            clipboard.read_text_async(None, self._on_paste_uri_list)
+            return True
+        if formats.contain_gtype(Gdk.Texture):
+            clipboard.read_texture_async(None, self._on_paste_texture)
+            return True
+        return False
+
+    def _on_paste_texture(self, clipboard: Gdk.Clipboard, result, _data=None) -> None:
+        try:
+            texture = clipboard.read_texture_finish(result)
+        except GLib.Error:
+            return
+        if texture is None:
+            return
+        try:
+            data = bytes(texture.save_to_png_bytes().get_data())
+        except Exception as exc:
+            self.app._error(f"读取剪贴板图片失败：{exc}")
+            return
+        self._append_media(data, "image/png")
+
+    def _on_paste_file_list(self, clipboard: Gdk.Clipboard, result, _data=None) -> None:
+        try:
+            value = clipboard.read_value_finish(result)
+        except GLib.Error:
+            return
+        if isinstance(value, Gdk.FileList):
+            for file in value.get_files():
+                self._append_gio_file(file)
+
+    def _on_paste_uri_list(self, clipboard: Gdk.Clipboard, result, _data=None) -> None:
+        try:
+            text = clipboard.read_text_finish(result)
+        except GLib.Error:
+            return
+        for line in (text or "").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            file = Gio.File.new_for_uri(line)
+            if file is not None:
+                self._append_gio_file(file)
+
+    # -- 选中/定位（保留给 Vim 与测试） -------------------------------
+    def _select_packet(self, packet_id: int | None) -> None:
+        if packet_id is None:
+            return
+        block = self._blocks.get(packet_id)
+        if block is None:
+            return
+        self._selected_id = packet_id
+        self._current_page = block
+        pair = self._text_editors.get(packet_id)
+        if pair is not None:
+            self._source_buffer, self._source_view = pair
+            self._text_packet_id = packet_id
+            self._vim = self._vim_engines.get(packet_id)
+            self._vim_status = self._vim_statuses.get(packet_id)
+        else:
+            self._source_buffer = None
+            self._source_view = None
+            self._text_packet_id = None
+            self._vim = None
+            self._vim_status = None
+        GLib.idle_add(self._scroll_to, block)
+
+    def _scroll_to(self, block: Gtk.Widget) -> bool:
+        try:
+            adjustment = self.doc_scroller.get_vadjustment()
+            allocation = block.get_allocation()
+            adjustment.set_value(max(0, allocation.y - 8))
+        except Exception:
+            pass
+        return False
+
+    def _packet(self, packet_id: int) -> multae.PacketInfo | None:
+        if self.reader is None:
+            return None
+        return next((p for p in self.reader.packets if p.packet_id == packet_id), None)
+
+    def _original_text(self, packet: multae.PacketInfo) -> str:
+        assert self.reader is not None
+        data = self.reader.read_packet(packet.packet_id)
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            return data.decode("utf-8", "replace")
+
+    # -- 保存 / 重载 / 外部编辑 --------------------------------------
+    def _save_text(self, packet_id: int | None = None) -> None:
+        if packet_id is None:
+            packet_id = self._text_packet_id or self._selected_id
+        if packet_id is None:
+            return
+        pair = self._text_editors.get(packet_id)
+        packet = self._packet(packet_id)
+        if pair is None or packet is None:
+            return
+        buffer, _view = pair
+        text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+        try:
+            multae.replace_packet(self.path, packet_id, data=text.encode("utf-8"))
+        except Exception as exc:
+            self.app._error(f"保存 packet 失败：{exc}")
+            return
+        self._drafts.pop(packet_id, None)
+        self._pending_external = None
+        self._reload_after_write(packet_id)
+        self.app.status.set_text(f"已保存 packet #{packet_id}")
+
+    def _reload_text_packet(self, packet_id: int | None = None, force: bool = False) -> None:
+        if packet_id is None:
+            packet_id = self._text_packet_id
+        if packet_id is None:
+            return
+        if self._drafts.get(packet_id) is not None and not force:
+            self.app.status.set_text("有未保存修改；用 :e! 放弃并重新加载")
+            return
+        self._drafts.pop(packet_id, None)
+        self._pending_external = None
+        self._reload_after_write(packet_id)
+
+    def _reload_after_write(self, packet_id: int) -> None:
+        self._load_reader()
+        self._select_packet(packet_id)
+        self._update_dirty()
+
+    def _reload_from_disk(self) -> None:
+        if self.dirty:
+            self.app._confirm(
+                "未保存的修改",
+                "重新载入会丢弃当前所有未保存的 packet 修改。",
+                self._reload_from_disk_now,
+                yes="放弃并重载",
+            )
+            return
+        self._reload_from_disk_now()
+
+    def _reload_from_disk_now(self) -> None:
+        try:
+            self._drafts.clear()
+            self._load_reader()
+        except Exception as exc:
+            self.app._error(f"重新载入失败：{exc}")
+            return
+        self._update_dirty()
+        self.app.status.set_text("已重新载入")
+
+    def _open_external_selected(self) -> None:
+        if self._selected_id is None or self.reader is None:
+            return
+        packet = self._packet(self._selected_id)
+        if packet is not None:
+            self._open_packet_external(packet)
+
+    def _open_packet_external(self, packet: multae.PacketInfo) -> None:
+        if self.reader is None:
+            return
+        fmt = self.reader.format_of(packet)
+        target = self._tmpdir / f"packet-{packet.packet_id}{_suffix_for(fmt)}"
+        try:
+            draft = self._drafts.get(packet.packet_id)
+            if draft is not None:
+                target.write_text(draft, encoding="utf-8")
+            else:
+                self.reader.extract(packet.packet_id, target)
+        except Exception as exc:
+            self.app._error(f"导出 packet 失败：{exc}")
+            return
+        self._pending_external = (packet.packet_id, target)
+        self.app._open_external(target, fmt)
+        self.app.status.set_text(f"已导出 packet #{packet.packet_id}")
+
+    def _apply_external(self) -> None:
+        if self._pending_external is None:
+            return
+        packet_id, target = self._pending_external
+        if not target.exists():
+            self.app._error(f"外部文件不存在：{target}")
+            return
+        try:
+            data = target.read_bytes()
+            multae.replace_packet(self.path, packet_id, data=data)
+        except Exception as exc:
+            self.app._error(f"应用外部修改失败：{exc}")
+            return
+        self._pending_external = None
+        self._drafts.pop(packet_id, None)
+        self._reload_after_write(packet_id)
+        self.app.status.set_text(f"已应用外部修改到 packet #{packet_id}")
+
+    # -- 预览交互 -----------------------------------------------------
     def _on_copy_code(self, _manager, value) -> None:
         try:
             text = value.to_string()
@@ -630,183 +910,29 @@ class MultaeView(Gtk.Box):
                 return True
         return False
 
-    # -- 保存与重载 ---------------------------------------------------
-    def _packet(self, packet_id: int) -> multae.PacketInfo | None:
-        if self.reader is None:
-            return None
-        return next((p for p in self.reader.packets if p.packet_id == packet_id), None)
+    # -- 公共辅助 -----------------------------------------------------
+    def _packet_header(self, packet: multae.PacketInfo, fmt: str, role: str) -> Gtk.Box:
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        head.add_css_class("multae-packet-head")
+        title = Gtk.Label(label=f"packet #{packet.packet_id} · {_role_label(role)}", xalign=0)
+        title.add_css_class("multae-title")
+        head.append(title)
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        head.append(spacer)
+        meta = Gtk.Label(label=f"{fmt} · {_human_size(packet.length)}", xalign=1)
+        meta.add_css_class("multae-sub")
+        meta.set_ellipsize(Pango.EllipsizeMode.END)
+        head.append(meta)
+        return head
 
-    def _save_text(self) -> None:
-        packet_id = self._text_packet_id
-        if packet_id is None or self.reader is None:
-            return
-        packet = self._packet(packet_id)
-        if packet is None:
-            return
-        text = self._drafts.get(packet_id)
-        if text is None and self._source_buffer is not None:
-            text = self._source_buffer.get_text(
-                self._source_buffer.get_start_iter(), self._source_buffer.get_end_iter(), True
-            )
-            if text == self._original_text(packet):
-                return
-        if text is None:
-            return
-        try:
-            multae.replace_packet(self.path, packet_id, data=text.encode("utf-8"))
-        except Exception as exc:
-            self.app._error(f"保存 packet 失败：{exc}")
-            return
-        self._drafts.pop(packet_id, None)
-        self._pending_external = None
-        self._reload_after_write(packet_id)
-        self.app.status.set_text(f"已保存 packet #{packet_id}")
-
-    def _reload_text_packet(self, force: bool = False) -> None:
-        if self._text_packet_id is None:
-            return
-        if self._drafts and not force:
-            self.app.status.set_text("有未保存修改；用 :e! 放弃并重新加载")
-            return
-        packet_id = self._text_packet_id
-        self._drafts.pop(packet_id, None)
-        self._reload_after_write(packet_id)
-
-    def _reload_after_write(self, packet_id: int) -> None:
-        self._load_reader(select_id=packet_id)
-        self._update_dirty()
-
-    def _reload_from_disk(self) -> None:
-        if self.dirty:
-            self.app._confirm(
-                "未保存的修改",
-                "重新载入会丢弃当前所有未保存的 packet 修改。",
-                self._reload_from_disk_now,
-                yes="放弃并重载",
-            )
-            return
-        self._reload_from_disk_now()
-
-    def _reload_from_disk_now(self) -> None:
-        selected = self._selected_id
-        try:
-            self._load_reader(select_id=selected)
-        except Exception as exc:
-            self.app._error(f"重新载入失败：{exc}")
-            return
-        self._drafts.clear()
-        self._update_dirty()
-        if selected is not None:
-            self._select_packet(selected)
-        self.app.status.set_text("已重新载入")
-
-    # -- 外部编辑 -----------------------------------------------------
-    def _open_external_selected(self) -> None:
-        if self._selected_id is None or self.reader is None:
-            return
-        packet = self._packet(self._selected_id)
-        if packet is None:
-            return
-        fmt = self.reader.format_of(packet)
-        target = self._tmpdir / f"packet-{packet.packet_id}{_suffix_for(fmt)}"
-        try:
-            draft = self._drafts.get(packet.packet_id)
-            if draft is not None:
-                target.write_text(draft, encoding="utf-8")
-            else:
-                self.reader.extract(packet.packet_id, target)
-        except Exception as exc:
-            self.app._error(f"导出 packet 失败：{exc}")
-            return
-        self._pending_external = (packet.packet_id, target)
-        self.apply_btn.set_sensitive(True)
-        self.app._open_external(target, fmt)
-        self.app.status.set_text(f"已导出 packet #{packet.packet_id}；编辑后点“应用外部修改”")
-
-    def _apply_external(self) -> None:
-        if self._pending_external is None:
-            return
-        packet_id, target = self._pending_external
-        if not target.exists():
-            self.app._error(f"外部文件不存在：{target}")
-            return
-        try:
-            data = target.read_bytes()
-            multae.replace_packet(self.path, packet_id, data=data)
-        except Exception as exc:
-            self.app._error(f"应用外部修改失败：{exc}")
-            return
-        self._pending_external = None
-        self.apply_btn.set_sensitive(False)
-        self._drafts.pop(packet_id, None)
-        self._reload_after_write(packet_id)
-        self._select_packet(packet_id)
-        self.app.status.set_text(f"已应用外部修改到 packet #{packet_id}")
-
-    # -- 图片 / 媒体 / 未知 -------------------------------------------
-    def _build_image_page(self, packet: multae.PacketInfo, fmt: str, role: str) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.add_css_class("multae-content")
-        box.append(self._packet_header(packet, fmt, role))
-        try:
-            data = self.reader.read_packet(packet.packet_id) if self.reader else b""
-            texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
-            picture = Gtk.Picture.new_for_paintable(texture)
-            picture.set_can_shrink(True)
-            picture.set_hexpand(True)
-            picture.set_vexpand(True)
-            picture.set_halign(Gtk.Align.CENTER)
-            picture.set_valign(Gtk.Align.CENTER)
-            box.append(picture)
-        except Exception as exc:
-            box.append(self._dim(f"无法预览图片：{exc}"))
-        hint = Gtk.Label(label="如需裁剪/替换，使用上方“用外部程序打开”，再“应用外部修改”。", xalign=0)
-        hint.add_css_class("multae-sub")
-        box.append(hint)
-        return box
-
-    def _build_media_page(self, packet: multae.PacketInfo, fmt: str, role: str) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.add_css_class("multae-content")
-        box.append(self._packet_header(packet, fmt, role))
-        icon_name = "video-x-generic-symbolic" if fmt.startswith(_VIDEO_PREFIXES) else "audio-x-generic-symbolic"
-        icon = Gtk.Image.new_from_icon_name(icon_name)
-        icon.set_pixel_size(72)
-        icon.set_halign(Gtk.Align.CENTER)
-        icon.set_margin_top(24)
-        box.append(icon)
-        kind = "视频" if fmt.startswith(_VIDEO_PREFIXES) else "音频"
-        label = Gtk.Label(label=f"{kind} packet · {_human_size(packet.length)}")
-        label.add_css_class("title-3")
-        label.set_halign(Gtk.Align.CENTER)
-        box.append(label)
-        hint = Gtk.Label(
-            label="v0 内置查看器暂不在标签页内播放音视频；用上方“用外部程序打开”播放或编辑。",
-            xalign=0.5,
-        )
-        hint.add_css_class("dim-label")
-        hint.set_wrap(True)
-        hint.set_max_width_chars(48)
-        box.append(hint)
-        return box
-
-    def _build_unknown_page(self, packet: multae.PacketInfo, fmt: str, role: str) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.add_css_class("multae-content")
-        box.append(self._packet_header(packet, fmt, role))
-        box.append(self._dim("这个格式没有内置预览。"))
-        hint = Gtk.Label(label="可以用“用外部程序打开”导出，编辑后应用外部修改。", xalign=0)
-        hint.add_css_class("multae-sub")
-        box.append(hint)
-        return box
-
-    def _dim(self, text: str) -> Gtk.Label:
+    @staticmethod
+    def _dim(text: str) -> Gtk.Label:
         label = Gtk.Label(label=text, xalign=0)
         label.add_css_class("dim-label")
         label.set_wrap(True)
         return label
 
-    # -- 校验 / 标题 / 关闭 -------------------------------------------
     def _verify(self) -> None:
         if self.reader is None:
             return
@@ -819,9 +945,6 @@ class MultaeView(Gtk.Box):
 
     def _update_dirty(self) -> None:
         dirty = bool(self._drafts)
-        if dirty == self.dirty:
-            self._notify_title()
-            return
         self.dirty = dirty
         self._notify_title()
 
@@ -832,9 +955,11 @@ class MultaeView(Gtk.Box):
     def tab_title(self) -> str:
         return f"{self.path.name} ●" if self.dirty else self.path.name
 
-    def _update_vim_status(self) -> None:
-        if self._vim is not None and self._vim_status is not None:
-            self._vim_status.set_text(self._vim.status_text())
+    def _update_vim_status(self, packet_id: int) -> None:
+        vim = self._vim_engines.get(packet_id)
+        label = self._vim_statuses.get(packet_id)
+        if vim is not None and label is not None:
+            label.set_text(vim.status_text())
 
     def _force_close(self) -> None:
         close = getattr(self.app, "_force_close_multae", None)
@@ -846,13 +971,26 @@ class MultaeView(Gtk.Box):
         if close is not None:
             close(self.path)
 
+    def _dispose_media_players(self) -> None:
+        for video, controls, _media in self._media_players:
+            try:
+                controls.set_media_stream(None)
+            except Exception:
+                pass
+            try:
+                video.set_media_stream(None)
+            except Exception:
+                pass
+        self._media_players.clear()
+
     def _on_destroy(self, _widget) -> None:
+        self._dispose_media_players()
         if self.reader is not None:
             self.reader.close()
             self.reader = None
-        if self._preview_timer is not None:
-            GLib.source_remove(self._preview_timer)
-            self._preview_timer = None
+        for timer in self._preview_timers.values():
+            GLib.source_remove(timer)
+        self._preview_timers.clear()
         try:
             for child in self._tmpdir.iterdir():
                 child.unlink(missing_ok=True)

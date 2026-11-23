@@ -138,14 +138,14 @@ python3 tools/multae_cli.py append book.multae photo.jpg --role cover
 python3 -m category_app.app --multae book.multae
 ```
 
-文件页对 `.multae` 显示「打开 .multae」，打开内置标签页。左侧是 packet 列表，右侧按 MIME 显示：
+文件页对 `.multae` 显示「打开 .multae」，打开内置标签页。标签页按 packet 顺序排成文档，不再显示左侧 packet 列表：
 
 - 文本 packet：GtkSourceView 编辑，Ctrl+S/「保存」写回；Markdown 同时显示 WebKit 预览（KaTeX、Pygments 代码高亮、代码复制）；
-- 图片：直接显示；
-- 音频/视频：v0 不在标签页内播放，显示信息并用「用外部程序打开」交给外部播放器；
-- 未知格式：显示信息，外部打开。
+- 图片：直接渲染；
+- 视频：`Gtk.Video` + 媒体控制条，在页面内播放；
+- 音频和其他格式：显示可点击的附件图标，点击用外部程序打开。
 
-外部编辑流程：导出当前 packet 到私有临时文件 → 外部程序修改 → 返回标签页点「应用外部修改」→ 重新读取并原子替换。工具栏「校验」检查全部 CRC；「重新载入」从磁盘重读；「＋ 文本」在末尾添加空 Markdown packet。0 字节文件打开时会自动写成一个合法空容器，之后可直接添加文本。关闭有未保存文本修改的标签页会确认。
+工具栏「＋ 文本 / 图片 / 视频 / 文件」或拖拽、Ctrl+V 粘贴可以追加 packet。外部编辑时，媒体块下方的按钮导出该 packet 到临时文件；v0 不提供全局“应用外部修改”。工具栏「校验」检查全部 CRC；「重新载入」从磁盘重读。0 字节文件打开时会自动写成一个合法空容器，之后可直接添加文本。关闭有未保存文本修改的标签页会确认。
 
 ## v0 限制
 
