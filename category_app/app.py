@@ -2465,6 +2465,8 @@ class Window(Gtk.ApplicationWindow):
             self._open_multae(path)
         elif target == "carpe":
             self._open_editor(path)
+        elif target == "external":
+            self._open_external(path, self._entry_mime(entry))
         else:
             return False
         return True
@@ -4641,7 +4643,7 @@ class Window(Gtk.ApplicationWindow):
         quick_add_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         quick_ext = Gtk.Entry(placeholder_text="扩展名或 MIME，如 md")
         quick_ext.set_hexpand(True)
-        quick_target = Gtk.DropDown.new_from_strings(["Carpe", "Multae"])
+        quick_target = Gtk.DropDown.new_from_strings(["Carpe", "Multae", "外部程序"])
         quick_add_row.append(quick_ext)
         quick_add_row.append(quick_target)
         quick_add = Gtk.Button(label="+ 添加快捷打开")
@@ -4661,9 +4663,13 @@ class Window(Gtk.ApplicationWindow):
                 return
             for index, item in enumerate(entries):
                 row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                target_label = {
+                    "carpe": "Carpe",
+                    "multae": "Multae",
+                    "external": "外部程序",
+                }.get(item.get("builtin"), "Carpe")
                 label = Gtk.Label(
-                    label=f"{item.get('mime', '')} → "
-                    + ("Carpe" if item.get("builtin") == "carpe" else "Multae"),
+                    label=f"{item.get('mime', '')} → {target_label}",
                     xalign=0,
                 )
                 label.set_hexpand(True)
@@ -4691,7 +4697,9 @@ class Window(Gtk.ApplicationWindow):
             if any(item.get("mime") == key for item in entries):
                 self._error(f"已存在快捷打开项：{key}")
                 return
-            builtin = "carpe" if quick_target.get_selected() == 0 else "multae"
+            builtin = ("carpe", "multae", "external")[
+                max(0, min(2, quick_target.get_selected()))
+            ]
             entries.append({"mime": key, "builtin": builtin})
             quick_ext.set_text("")
             rebuild_quick()

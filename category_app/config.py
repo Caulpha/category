@@ -251,7 +251,7 @@ class Config:
             except ValueError:
                 continue
             builtin = item.get("builtin")
-            if builtin not in ("carpe", "multae"):
+            if builtin not in ("carpe", "multae", "external"):
                 continue
             entry = {"mime": key, "builtin": builtin}
             if isinstance(item.get("label"), str) and item["label"].strip():
