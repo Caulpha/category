@@ -80,7 +80,10 @@ class Window(Gtk.ApplicationWindow):
             ".opener-rank { font-size: 0.82em; padding: 1px 6px; border-radius: 6px; border: 1px solid alpha(currentColor, 0.25); background-color: alpha(currentColor, 0.06); }\n"
             ".opener-row { padding: 2px 4px; border-radius: 5px; }\n"
             ".opener-row:hover { background-color: alpha(currentColor, 0.06); }\n"
-            ".opener-add { min-height: 22px; padding: 0; }"
+            ".opener-add { min-height: 22px; padding: 0; }\n"
+            "popover.app-menu { background-color: @theme_bg_color; color: @theme_fg_color; }\n"
+            "popover.app-menu button { color: @theme_fg_color; }\n"
+            "popover.app-menu button:hover { color: @theme_fg_color; }"
         )
         display = Gdk.Display.get_default()
         if display is not None:
@@ -3156,8 +3159,19 @@ class Window(Gtk.ApplicationWindow):
         entry = getattr(row, "entry", None)
         if entry is None:
             return
+        previous = getattr(self, "_context_popover", None)
+        if previous is not None:
+            try:
+                previous.popdown()
+            except Exception:
+                pass
         pop = Gtk.Popover()
+        pop.add_css_class("app-menu")
         pop.set_parent(row)
+        # Keep a reference alive; otherwise the Python wrapper can be collected
+        # while the popover is still mapped.
+        self._context_popover = pop
+        pop.connect("closed", self._on_context_menu_closed)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         box.set_margin_top(6); box.set_margin_bottom(6)
         box.set_margin_start(6); box.set_margin_end(6)
@@ -3224,6 +3238,10 @@ class Window(Gtk.ApplicationWindow):
             box.append(btn)
         pop.set_child(box)
         pop.popup()
+
+    def _on_context_menu_closed(self, pop: Gtk.Popover) -> None:
+        if getattr(self, "_context_popover", None) is pop:
+            self._context_popover = None
 
     def _copy(self, text: str) -> None:
         self.get_clipboard().set(text)
