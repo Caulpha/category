@@ -2980,6 +2980,12 @@ class Window(Gtk.ApplicationWindow):
         target = str(Path(path).expanduser().resolve(strict=False))
         for index, tab in enumerate(self.tabs):
             if tab.get("multae_path") == target:
+                page = tab.get("multae")
+                if page is not None:
+                    try:
+                        page.reload_if_changed(force=True)
+                    except Exception as exc:
+                        self._error(f"重新载入 .multae 失败：{exc}")
                 self._switch_tab(index)
                 return
         try:

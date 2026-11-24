@@ -207,6 +207,7 @@ class MultaeView(Gtk.Box):
         self._text_packet_id: int | None = None
         self._active_text_pid: int | None = None
         self._legacy_migrated = False
+        self._loaded_mtime_ns: int | None = None
         self._vim: VimEngine | None = None
         self._vim_status: Gtk.Label | None = None
 
@@ -302,6 +303,10 @@ class MultaeView(Gtk.Box):
         if old is not None:
             old.close()
         self.reader = multae.MultaeReader(self.path)
+        try:
+            self._loaded_mtime_ns = self.path.stat().st_mtime_ns
+        except OSError:
+            self._loaded_mtime_ns = None
         self._rebuild_document()
 
     def _clear_document(self) -> None:
@@ -1452,6 +1457,26 @@ class MultaeView(Gtk.Box):
             )
             return
         self._reload_from_disk_now()
+
+    def reload_if_changed(self, *, force: bool = False) -> bool:
+        """打开已存在的标签页时，从磁盘重载。
+
+        默认只在 mtime 变化时重载；``force=True`` 用于“再次点击同一文件”，
+        保证旧标签页的预览/编辑器状态不会继续显示。
+        如果当前有未保存修改，不能静默丢弃；返回 False 并保留现状。
+        """
+        try:
+            mtime = self.path.stat().st_mtime_ns
+        except OSError:
+            self.app.status.set_text("文件已不存在，保留当前标签页")
+            return False
+        if not force and mtime == self._loaded_mtime_ns:
+            return False
+        if self.dirty:
+            self.app.status.set_text("文件已在外部修改，当前标签页有未保存修改")
+            return False
+        self._reload_from_disk_now()
+        return True
 
     def _reload_from_disk_now(self) -> None:
         try:

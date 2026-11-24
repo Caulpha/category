@@ -371,6 +371,16 @@ def main() -> int:
                     check(reader.version == 2, "v1 remains version 2")
                     check(reader.read_packet(1).decode().startswith("# V1 edited"), "v1 text saved")
                     check(reader._v1_media[0].meta == "w=260", "v1 media meta saved")
+                time.sleep(0.02)
+                write_v1_document(v1_path, "# external reload\n\n", [])
+                window._open_multae(v1_path)
+                check(v1_tab["multae"] is v1_view, "v1 tab reused")
+                reloaded = v1_view._text_editors[1][0].get_text(
+                    v1_view._text_editors[1][0].get_start_iter(),
+                    v1_view._text_editors[1][0].get_end_iter(),
+                    True,
+                )
+                check(reloaded.startswith("# external reload"), "v1 tab reloads external change")
                 v1_view._select_packet(1)
                 v1_view._active_text_pid = 1
                 v1_before = len(v1_view.reader.packets)
