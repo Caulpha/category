@@ -59,8 +59,8 @@ python3 -m category_app.app --editor path/to/file.md
 `.multae` 是单文件、顺序 packet 的文档容器：文本和媒体按文档顺序保存，viewer/editor 按 MIME 调度。v1 不存持久 packet id 或全局表，正文中的媒体位置用单个 4 字节 PUA 标量表示；格式、Python API 与 CLI 见 [MULTAE.md](MULTAE.md)。
 
 ```bash
-python3 tools/multae_cli.py list book.multae
-python3 tools/multae_cli.py verify book.multae
+python3 -m multae list book.multae
+python3 -m multae verify book.multae
 python3 -m category_app.app --multae book.multae
 ```
 

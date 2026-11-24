@@ -1,6 +1,6 @@
 # `.multae` 文件格式 v1
 
-`.multae` 是单文件、顺序 packet 的文档容器：文本和媒体按文档顺序排列，不存全局表、不存持久 packet id、不存 offset 数组。格式核心在 `category_app/multae.py`，CLI 在 `tools/multae_cli.py`。
+`.multae` 是单文件、顺序 packet 的文档容器：文本和媒体按文档顺序排列，不存全局表、不存持久 packet id、不存 offset 数组。格式核心在可复用的 `multae/core.py`；`category_app/multae.py` 只是兼容导出层。CLI 为 `python3 -m multae`（旧的 `tools/multae_cli.py` 仍可用）。
 
 “v1”是设计叫法，wire 版本号是 **2**；v0 文件（wire 版本 1）仍可只读打开。
 
@@ -82,7 +82,7 @@ CLI、调试和旧文件兼容层仍可能显示 `{{multae:<会话内 id>}}`；�
 ## Python API
 
 ```python
-from category_app.multae import (
+from multae import (
     MediaItem, MultaeReader, token_for_index, write_v1_document,
 )
 
@@ -106,12 +106,13 @@ with MultaeReader("book.multae") as reader:
 ## CLI
 
 ```bash
-python3 tools/multae_cli.py list book.multae
-python3 tools/multae_cli.py list book.multae --json
-python3 tools/multae_cli.py extract book.multae 1 /tmp/body.md
-python3 tools/multae_cli.py verify book.multae
-python3 tools/multae_cli.py replace book.multae 1 new.md
-python3 tools/multae_cli.py append book.multae photo.jpg --role cover
+python3 -m multae list book.multae
+python3 -m multae json book.multae
+python3 -m multae extract book.multae /tmp/out --packet 1
+python3 -m multae text book.multae --output /tmp/body.md
+python3 -m multae verify book.multae
+python3 -m multae replace book.multae 1 new.md --role caption
+python3 -m multae append book.multae photo.jpg --format image/jpeg --role cover
 ```
 
 `extract` 输出的是呈现语法（`{{multae:<id>}}`），方便人读；`replace` 会再把它解析回标量。v1 的 id 只在当次打开会话内有效。
@@ -126,7 +127,7 @@ python3 -m category_app.app --multae book.multae
 
 - 整个文档只有一个正文，GtkSourceView 编辑，始终显示行号；Markdown 右侧 WebKit 预览；开启 Vim 后底部只有一条 Vim 模式/命令提示栏；
 - 正文直接显示可见 token `{{multae:<编号>}}`：合法 token 浓绿色，缺失资源的 token 红色波浪线；悬停合法 token 显示媒体详情/缩略图，悬停非法 token 显示错误；
-- 编辑器下方是横向资源池，列出本次会话的媒体封面、标题、MIME 和会话编号；点击卡片在光标处插入 token，`×` 从资源池移除；
+- 编辑器下方是横向资源池，列出本次会话的媒体封面、标题、MIME 和会话编号；点击卡片在光标处插入 token，`×` 从资源池移除；卡片上的复制按钮创建一个独立副本（可单独调整尺寸，不建立 fork 关系）；
 - 资源池的「＋ 图片 / ＋ 视频 / ＋ 文件」、拖入文件、Ctrl+V 粘贴图片都会先把媒体放进资源池，再插入 token；复制普通文本不会自动复制媒体；
 - 预览按 token 位置渲染图片/视频/文件；图片可拖动右下角调整宽度、悬停工具条左/中/右对齐；媒体块可拖动排序；
 - 编辑区始终是源码，预览区负责渲染，不做 WYSIWYG；预览不直接把 PUA 交给 Markdown/WebKit。

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 import shutil
 import sys
 import threading
@@ -2437,14 +2438,53 @@ class Window(Gtk.ApplicationWindow):
         key = f"{spec.get('kind')}:{spec.get('id', spec.get('path', ''))}"
         self._replace_current(title, key, page, record=False, side=side)
 
-    def open_entry(self, entry: dict[str, Any], new_tab: bool) -> None:
-        if entry["is_dir"]:
-            return
+    def _entry_mime(self, entry: dict[str, Any]) -> str:
+        mime = str(entry.get("mime") or "").strip()
+        if mime:
+            return mime
+        try:
+            return Gio.content_type_guess(str(entry.get("path", "")), None)[0] or ""
+        except Exception:
+            return ""
+
+    def _quick_target_for_entry(self, entry: dict[str, Any]) -> str | None:
+        path = entry.get("path")
+        if not path:
+            return None
+        match = self.config.quick_opener_for(
+            self._entry_mime(entry), Path(str(path)).suffix
+        )
+        return match.get("builtin") if match else None
+
+    def _open_quick_entry(self, entry: dict[str, Any]) -> bool:
+        target = self._quick_target_for_entry(entry)
+        if target is None:
+            return False
+        path = Path(entry["path"])
+        if target == "multae":
+            self._open_multae(path)
+        elif target == "carpe":
+            self._open_editor(path)
+        else:
+            return False
+        return True
+
+    def _open_content_entry(self, entry: dict[str, Any], new_tab: bool) -> None:
         if entry.get("kind") == "vfile" or entry.get("registered"):
             spec: dict[str, Any] = {"kind": "file", "id": entry["file_id"]}
         else:
             spec = {"kind": "unregistered", "path": entry["path"], "title": entry["name"]}
         self._navigate_to(spec, new_tab)
+
+    def open_entry(self, entry: dict[str, Any], new_tab: bool) -> None:
+        if entry["is_dir"]:
+            return
+        # A configured quick opener makes a plain click land in Carpe/Multae
+        # instead of the metadata page.  The context menu keeps the metadata
+        # page and the external-program path reachable.
+        if self._open_quick_entry(entry):
+            return
+        self._open_content_entry(entry, new_tab)
 
     def _plain_page(self, title: str, lines: list[str]) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -2478,23 +2518,14 @@ class Window(Gtk.ApplicationWindow):
         entry.add_controller(ctrl)
         return entry
 
-    def _info_entry(self, text: str, submit) -> Gtk.Entry:
-        entry = Gtk.Entry(text=text or "")
-        entry.set_placeholder_text("备注（可留空）")
-        entry.set_hexpand(True)
-        entry.set_tooltip_text("按回车或 Ctrl+S 保存备注")
-        entry.connect("activate", lambda *_: submit())
-        ctrl = Gtk.EventControllerKey()
+    def _info_entry(self, text: str, submit):
+        # Notes are Markdown prose; use the auto-growing editor instead of a
+        # single-line entry.  The widget also renders a preview below it.
+        from .tag_note import TagNoteEditor
 
-        def on_key(_c, keyval, _code, state):
-            if (state & Gdk.ModifierType.CONTROL_MASK) and keyval in (Gdk.KEY_s, Gdk.KEY_S):
-                submit()
-                return True
-            return False
-
-        ctrl.connect("key-pressed", on_key)
-        entry.add_controller(ctrl)
-        return entry
+        return TagNoteEditor(
+            text, submit, self.file_refs_for_text, lambda file_id: self._open_file(file_id)
+        )
 
     def _tabs_referencing(self, kind: str, entity_id: int) -> int:
         count = 0
@@ -2662,7 +2693,7 @@ class Window(Gtk.ApplicationWindow):
             yes="重命名",
         )
 
-    def _submit_tag_info(self, tag_id: int, entry: Gtk.Entry) -> None:
+    def _submit_tag_info(self, tag_id: int, entry) -> None:
         info = entry.get_text().strip()
         try:
             with db.connect() as conn, conn.transaction():
@@ -2677,6 +2708,36 @@ class Window(Gtk.ApplicationWindow):
         )
         self._refresh_tag_vector(tag_id)
         self._refresh_tab_titles()
+
+    def file_refs_for_text(self, text: str) -> dict[int, tuple[str, str, int]]:
+        """Resolve every ``{{file:N}}`` id in *text* for Markdown previews."""
+        ids = sorted({int(m.group(1)) for m in re.finditer(r"\{\{file:(\d+)\}\}", text or "")})
+        if not ids:
+            return {}
+        refs: dict[int, tuple[str, str, int]] = {}
+        try:
+            with db.connect() as conn:
+                rows = db.rows(
+                    conn,
+                    "select file_id, mime, root_key, rel_path, original_name "
+                    "from category.file where file_id = any(%s)",
+                    (ids,),
+                )
+        except Exception:
+            return {}
+        for row in rows:
+            file_id = int(row["file_id"])
+            path = Path(str(row["root_key"])) / str(row["rel_path"])
+            try:
+                size = path.stat().st_size
+            except OSError:
+                size = 0
+            refs[file_id] = (
+                str(row.get("original_name") or path.name),
+                str(row.get("mime") or "application/octet-stream"),
+                size,
+            )
+        return refs
 
     def _file_page(self, file_id: int) -> Gtk.Widget | tuple[Gtk.Widget, Callable[[], Gtk.Widget]]:
         with db.connect() as conn:
@@ -2973,9 +3034,9 @@ class Window(Gtk.ApplicationWindow):
             if tab.get("editor_path") == target:
                 self._switch_tab(index)
                 return
-        from .editor import MarkdownEditor
+        from .editor import CarpeEditor
 
-        page = MarkdownEditor(self, Path(target))
+        page = CarpeEditor(self, Path(target))
         self._new_tab(page.tab_title(), f"editor:{target}", page)
         if not self.tabs:
             return
@@ -3200,6 +3261,7 @@ class Window(Gtk.ApplicationWindow):
         items: list[tuple[str, Any]] = []
         if entry.get("kind") == "vdir":
             items += [
+                ("查看该标签", lambda: self._open_tag(entry["tag_id"])),
                 ("添加文件…", lambda: self._add_virtual_file(entry["root_id"], entry["tag_id"])),
                 ("添加虚子目录…", lambda: self._add_virtual_child(entry["root_id"], entry["tag_id"])),
                 ("移动到虚目录…", lambda: self._virtual_move_node(entry, False)),
@@ -3224,6 +3286,7 @@ class Window(Gtk.ApplicationWindow):
                 ("移动到虚目录…", lambda: self._virtual_transfer(entry, True)),
                 ("复制到虚目录…", lambda: self._virtual_transfer(entry, False)),
                 ("重命名…", lambda: self._rename(entry)),
+                ("查看内容页", lambda: self._open_content_entry(entry, False)),
                 ("用外部程序打开", lambda: self._open_entry_file(entry)),
                 ("复制路径", lambda: self._copy(entry["path"])),
             ]
@@ -3249,7 +3312,12 @@ class Window(Gtk.ApplicationWindow):
                 ]
             else:
                 items += [("登记…", lambda: self._register(entry))]
-            items += [("删除…", lambda: self._delete(entry)), ("复制路径", lambda: self._copy(entry["path"]))]
+            items += [
+                ("查看内容页", lambda: self._open_content_entry(entry, False)),
+                ("用外部程序打开", lambda: self._open_external(Path(entry["path"]), entry.get("mime"))),
+                ("删除…", lambda: self._delete(entry)),
+                ("复制路径", lambda: self._copy(entry["path"])),
+            ]
         if not items:
             return
         for label, handler in items:
@@ -4562,6 +4630,77 @@ class Window(Gtk.ApplicationWindow):
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         actions.set_halign(Gtk.Align.END)
         box.append(actions)
+
+        quick_head = Gtk.Label(
+            label="快捷打开（单击文件直接进入；未配置的格式仍打开内容页）", xalign=0
+        )
+        quick_head.add_css_class("heading")
+        box.append(quick_head)
+        quick_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.append(quick_list)
+        quick_add_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        quick_ext = Gtk.Entry(placeholder_text="扩展名或 MIME，如 md")
+        quick_ext.set_hexpand(True)
+        quick_target = Gtk.DropDown.new_from_strings(["Carpe", "Multae"])
+        quick_add_row.append(quick_ext)
+        quick_add_row.append(quick_target)
+        quick_add = Gtk.Button(label="+ 添加快捷打开")
+        quick_add.add_css_class("flat")
+        quick_add_row.append(quick_add)
+        box.append(quick_add_row)
+
+        def rebuild_quick() -> None:
+            child = quick_list.get_first_child()
+            while child is not None:
+                nxt = child.get_next_sibling()
+                quick_list.remove(child)
+                child = nxt
+            entries = draft.data.get("quick_openers", [])
+            if not entries:
+                quick_list.append(self._dim("没有快捷打开项"))
+                return
+            for index, item in enumerate(entries):
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                label = Gtk.Label(
+                    label=f"{item.get('mime', '')} → "
+                    + ("Carpe" if item.get("builtin") == "carpe" else "Multae"),
+                    xalign=0,
+                )
+                label.set_hexpand(True)
+                row.append(label)
+                remove = Gtk.Button(label="×")
+                remove.add_css_class("flat")
+                remove.set_tooltip_text("移除")
+                remove.connect(
+                    "clicked",
+                    lambda _b, i=index: (draft.data["quick_openers"].pop(i), rebuild_quick()),
+                )
+                row.append(remove)
+                quick_list.append(row)
+
+        def add_quick(_b=None) -> None:
+            raw = quick_ext.get_text().strip()
+            if not raw:
+                return
+            try:
+                key = cfg.normalize_opener_key(raw)
+            except ValueError as exc:
+                self._error(str(exc))
+                return
+            entries = draft.data.setdefault("quick_openers", [])
+            if any(item.get("mime") == key for item in entries):
+                self._error(f"已存在快捷打开项：{key}")
+                return
+            builtin = "carpe" if quick_target.get_selected() == 0 else "multae"
+            entries.append({"mime": key, "builtin": builtin})
+            quick_ext.set_text("")
+            rebuild_quick()
+
+        quick_add.connect("clicked", add_quick)
+        quick_ext.connect("activate", lambda _e: add_quick())
+        rebuild_quick()
+
+        box.append(Gtk.Separator())
 
         head = Gtk.Label(
             label="opener（按 MIME 分组；展开后拖动 opener 调整优先级）", xalign=0

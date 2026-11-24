@@ -34,7 +34,7 @@ textview.editor-source { font-family: "JetBrains Mono", "DejaVu Sans Mono", mono
 """
 
 
-class MarkdownEditor(Gtk.Box):
+class CarpeEditor(Gtk.Box):
     def __init__(
         self,
         app: Any,
@@ -137,8 +137,10 @@ class MarkdownEditor(Gtk.Box):
         content_manager = self.preview.get_user_content_manager()
         content_manager.register_script_message_handler("copyCode")
         content_manager.register_script_message_handler("openLink")
+        content_manager.register_script_message_handler("openFile")
         content_manager.connect("script-message-received::copyCode", self._on_copy_code)
         content_manager.connect("script-message-received::openLink", self._on_open_link)
+        content_manager.connect("script-message-received::openFile", self._on_open_file)
         self.preview.connect("decide-policy", self._on_decide_policy)
         self.preview.connect("map", self._on_preview_map)
 
@@ -277,11 +279,11 @@ class MarkdownEditor(Gtk.Box):
     # -- 状态 -------------------------------------------------------
     def tab_title(self) -> str:
         mark = "● " if self.dirty else ""
-        return f"{mark}编辑：{self.path.name}"
+        return f"{mark}Carpe：{self.path.name}"
 
     def _update_title(self) -> None:
         if hasattr(self, "title_label"):
-            self.title_label.set_text(str(self.path))
+            self.title_label.set_text(f"Carpe · {self.path}")
         if hasattr(self, "dirty_label"):
             self.dirty_label.set_text("● 未保存" if self.dirty else "")
         if self.on_title_changed is not None:
@@ -335,14 +337,23 @@ class MarkdownEditor(Gtk.Box):
 
     def _update_preview(self) -> bool:
         self._preview_timer = None
+        text = self._text()
         try:
-            html = markdown_render.render_document(self._text())
+            refs = self.app.file_refs_for_text(text)
+            html = markdown_render.render_document(text, file_refs=refs)
         except Exception as exc:
             self.preview.load_html(f"<pre>预览失败：{exc}</pre>", None)
             return False
         base = None
         self.preview.load_html(html, base)
         return False
+
+    def _on_open_file(self, _manager, value) -> None:
+        try:
+            file_id = int(value.to_string().strip())
+        except (AttributeError, TypeError, ValueError):
+            return
+        self.app._open_file(file_id)
 
     # -- 草稿与保存 -------------------------------------------------
     def _save_draft(self) -> bool:
@@ -504,3 +515,7 @@ class MarkdownEditor(Gtk.Box):
                     pass
                 return True
         return False
+
+
+# Backward-compatible import for older plugins/tests.
+MarkdownEditor = CarpeEditor

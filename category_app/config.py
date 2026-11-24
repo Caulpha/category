@@ -60,6 +60,11 @@ def _defaults() -> dict[str, Any]:
             "indexed": False,
             "allow_download": False,
         },
+        "quick_openers": [
+            {"mime": "multae", "builtin": "multae", "label": "Multae"},
+            {"mime": "md", "builtin": "carpe", "label": "Carpe"},
+            {"mime": "txt", "builtin": "carpe", "label": "Carpe"},
+        ],
         "openers": [],
         "opener_groups": [],
         "real_roots": [],
@@ -233,6 +238,26 @@ class Config:
             multae = {}
             self.data["multae"] = multae
         multae["auto_preview"] = bool(multae.get("auto_preview"))
+
+        quick = self.data.setdefault("quick_openers", [])
+        if not isinstance(quick, list):
+            quick = []
+        clean_quick: list[dict[str, str]] = []
+        for item in quick:
+            if not isinstance(item, dict) or not isinstance(item.get("mime"), str):
+                continue
+            try:
+                key = normalize_opener_key(item["mime"])
+            except ValueError:
+                continue
+            builtin = item.get("builtin")
+            if builtin not in ("carpe", "multae"):
+                continue
+            entry = {"mime": key, "builtin": builtin}
+            if isinstance(item.get("label"), str) and item["label"].strip():
+                entry["label"] = item["label"].strip()
+            clean_quick.append(entry)
+        self.data["quick_openers"] = clean_quick
 
         openers = self.data.setdefault("openers", [])
         if not isinstance(openers, list):
@@ -431,6 +456,24 @@ class Config:
             ):
                 matches.append(item)
         return matches
+
+    def quick_opener_for(
+        self, mime: str | None, suffix: str | None = None
+    ) -> dict[str, str] | None:
+        """Return the first configured built-in quick opener for a file."""
+        wanted = (mime or "").strip().lower()
+        ext = (suffix or "").strip().lower().lstrip(".")
+        type_wide = wanted.split("/", 1)[0] + "/*" if "/" in wanted else None
+        for item in self.data.get("quick_openers", []):
+            key = item.get("mime", "")
+            if (
+                (wanted and key == wanted)
+                or (ext and "/" not in key and key == ext)
+                or (type_wide and key == type_wide)
+                or key == "*"
+            ):
+                return item
+        return None
 
     def opener_for(
         self, mime: str | None, suffix: str | None = None

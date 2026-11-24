@@ -1,0 +1,179 @@
+"""Markdown tag-note editor with an inline preview.
+
+The tag page used to expose a single-line ``Gtk.Entry``.  A note is prose and
+often spans several lines, so this widget keeps the editing affordance small
+while growing with the content and showing the rendered Markdown underneath.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Callable
+
+_TYPELIB_DIR = Path(__file__).resolve().parent / "vendor" / "girepository-1.0"
+if _TYPELIB_DIR.is_dir():
+    _old_typelib_path = os.environ.get("GI_TYPELIB_PATH")
+    os.environ["GI_TYPELIB_PATH"] = str(_TYPELIB_DIR) + (
+        os.pathsep + _old_typelib_path if _old_typelib_path else ""
+    )
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("WebKit", "6.0")
+from gi.repository import Gdk, GLib, Gtk, WebKit  # noqa: E402
+
+from . import markdown_render  # noqa: E402
+
+CSS = """
+.tag-note-frame { border: 1px solid alpha(currentColor, 0.18); border-radius: 7px; }
+.tag-note-source { font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; }
+.tag-note-preview { background: #ffffff; border-top: 1px solid alpha(currentColor, 0.12); }
+.tag-note-hint { font-size: 0.82em; opacity: 0.65; }
+"""
+
+
+class TagNoteEditor(Gtk.Box):
+    """Auto-growing Markdown editor followed by its rendered preview."""
+
+    def __init__(
+        self,
+        text: str,
+        submit: Callable[[], None],
+        file_refs: Callable[[str], dict[int, tuple[str, str, int]]] | None = None,
+        open_file: Callable[[int], None] | None = None,
+    ) -> None:
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.submit = submit
+        self.file_refs = file_refs
+        self.open_file = open_file
+        self._timer: int | None = None
+        self._loading = True
+        self._install_css()
+
+        self._last_saved = (text or "").strip()
+        self.buffer = Gtk.TextBuffer()
+        self.buffer.set_text(text or "")
+        self.view = Gtk.TextView(buffer=self.buffer)
+        self.view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.view.set_top_margin(6)
+        self.view.set_bottom_margin(6)
+        self.view.set_left_margin(8)
+        self.view.set_right_margin(8)
+        self.view.add_css_class("tag-note-source")
+        self.scroller = Gtk.ScrolledWindow()
+        self.scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.scroller.set_has_frame(False)
+        self.scroller.set_child(self.view)
+        self.scroller.set_min_content_height(76)
+        self.scroller.add_css_class("tag-note-frame")
+        self.append(self.scroller)
+
+        self.preview = WebKit.WebView()
+        self._content_manager = self.preview.get_user_content_manager()
+        if self.open_file is not None:
+            self._content_manager.register_script_message_handler("openFile")
+            self._content_manager.connect(
+                "script-message-received::openFile", self._on_open_file
+            )
+        self.preview.set_hexpand(True)
+        self.preview.set_size_request(-1, 170)
+        self.preview.set_can_focus(False)
+        self.preview.add_css_class("tag-note-preview")
+        self.append(self.preview)
+
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        hint = Gtk.Label(label="Markdown 备注 · 下方为预览", xalign=0)
+        hint.add_css_class("tag-note-hint")
+        hint.set_hexpand(True)
+        footer.append(hint)
+        save = Gtk.Button(label="保存备注")
+        save.add_css_class("flat")
+        save.set_tooltip_text("Ctrl+S")
+        save.connect("clicked", lambda _b: self._commit())
+        footer.append(save)
+        self.append(footer)
+
+        self.buffer.connect("changed", self._on_changed)
+        controller = Gtk.EventControllerKey()
+        controller.connect("key-pressed", self._on_key)
+        self.view.add_controller(controller)
+        focus = Gtk.EventControllerFocus()
+        focus.connect("leave", lambda *_a: self._flush())
+        self.view.add_controller(focus)
+        self._loading = False
+        self._resize()
+        self._render_preview()
+
+    def _on_open_file(self, _manager, value) -> None:
+        if self.open_file is None:
+            return
+        try:
+            self.open_file(int(value.to_string()))
+        except (TypeError, ValueError):
+            return
+
+    def _install_css(self) -> None:
+        provider = Gtk.CssProvider()
+        provider.load_from_string(CSS)
+        display = Gdk.Display.get_default()
+        if display is not None:
+            Gtk.StyleContext.add_provider_for_display(
+                display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
+
+    def get_text(self) -> str:
+        return self.buffer.get_text(
+            self.buffer.get_start_iter(), self.buffer.get_end_iter(), True
+        ).strip()
+
+    def _on_key(self, _controller, keyval, _code, state) -> bool:
+        if (state & Gdk.ModifierType.CONTROL_MASK) and keyval in (Gdk.KEY_s, Gdk.KEY_S):
+            self._commit()
+            return True
+        if (state & Gdk.ModifierType.CONTROL_MASK) and keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            self._commit()
+            return True
+        return False
+
+    def _on_changed(self, *_args) -> None:
+        if self._loading:
+            return
+        self._resize()
+        if self._timer is not None:
+            GLib.source_remove(self._timer)
+        self._timer = GLib.timeout_add(220, self._render_preview)
+
+    def _resize(self) -> None:
+        text = self.get_text()
+        # A note is usually short.  Grow with lines and rough wrap count, but
+        # cap the editor so a huge note cannot push the tag page off-screen.
+        lines = text.count("\n") + 1 + len(text) // 72
+        rows = max(3, min(10, lines))
+        self.scroller.set_min_content_height(max(76, rows * 22))
+        self.scroller.set_max_content_height(260)
+
+    def _render_preview(self) -> bool:
+        self._timer = None
+        text = self.get_text()
+        refs = self.file_refs(text) if self.file_refs is not None else None
+        html = markdown_render.render_document(text, file_refs=refs)
+        self.preview.load_html(html, None)
+        return False
+
+    def _commit(self) -> None:
+        text = self.get_text()
+        if text == self._last_saved:
+            self._render_preview()
+            return
+        self.submit()
+        self._last_saved = text
+
+    def _flush(self) -> None:
+        if self._timer is not None:
+            GLib.source_remove(self._timer)
+            self._timer = None
+        self._render_preview()
+        if self.get_text() != self._last_saved:
+            self._commit()

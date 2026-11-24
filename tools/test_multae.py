@@ -15,6 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+import multae as standalone  # noqa: E402
+
 from category_app.multae import (  # noqa: E402
     HEADER_CRC_OFFSET,
     HEADER_SIZE,
@@ -465,3 +467,14 @@ with tempfile.TemporaryDirectory() as tmp:
         assert reader.version == 2
         assert len(reader.packets) == 0
         assert reader.verify() == 0
+
+    assert standalone.MultaeReader is MultaeReader
+    cli = subprocess.run(
+        [sys.executable, "-m", "multae", "list", str(v1_empty)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli.returncode == 0, cli.stderr
+    assert "version=2" in cli.stdout

@@ -135,6 +135,8 @@ def main() -> int:
             html = view._render_text()
             check("multae-embed-image" in html, "valid token rendered")
             check("{{multae:1}}" not in html, "token hidden in preview")
+            check("multae-media://media/1" in html, "preview streams media by URI")
+            check("data:image/png;base64" not in html, "preview avoids inline image payload")
             buffer.set_text("{{multae:1}} {{multae:9}}\n")
             valid_tag = buffer.get_tag_table().lookup("multae-token-valid")
             invalid_tag = buffer.get_tag_table().lookup("multae-token-invalid")
@@ -171,6 +173,14 @@ def main() -> int:
                 view._source_buffer.get_start_iter(), view._source_buffer.get_end_iter(), True
             ), "resource token inserted")
             check(view._pool_box.get_first_child() is not None, "pool card visible")
+            view._fork_media_from_pool(1)
+            check(2 in view._pool, "fork added a second pool item")
+            check(view._pool[1].data == view._pool[2].data, "fork keeps media bytes")
+            check(view._pool[1] is not view._pool[2], "fork is an independent item")
+            check(view._source_buffer.get_text(
+                view._source_buffer.get_start_iter(), view._source_buffer.get_end_iter(), True
+            ).count("{{multae:2}}") == 1, "fork token inserted")
+            view._remove_media_from_pool(2)
             view._remove_media_from_pool(1)
             check(1 not in view._pool, "resource removed")
             check(view._source_buffer.get_text(
@@ -202,6 +212,36 @@ def main() -> int:
             check(before != len(view.reader.packets), "external packet count refreshed")
             window._close_tab_now(window.tabs.index(tab))
             check(not window.tabs, "tab closed")
+
+            quick = window.config.quick_opener_for("text/markdown", ".md")
+            check((quick or {}).get("builtin") == "carpe", "md quick opener defaults to Carpe")
+            quick = window.config.quick_opener_for("application/x-multae", ".multae")
+            check((quick or {}).get("builtin") == "multae", "multae quick opener defaults to Multae")
+            sample = root / "sample.md"
+            sample.write_text("# sample\n", encoding="utf-8")
+            entry = {"is_dir": False, "registered": False, "path": str(sample),
+                     "name": sample.name, "mime": "text/markdown"}
+            check(window._quick_target_for_entry(entry) == "carpe", "quick target resolved")
+            window.open_entry(entry, False)
+            check(any(t.get("editor_path") == str(sample.resolve()) for t in window.tabs),
+                  "plain click opens Carpe")
+            for index, tab in list(enumerate(window.tabs)):
+                if tab.get("editor_path") == str(sample.resolve()):
+                    window._close_tab_now(index)
+                    break
+            settings = window._settings_page()
+            check(settings is not None, "settings page builds with quick openers")
+
+            from category_app.markdown_render import render_body
+            html = render_body(
+                "before {{file:7}} after",
+                file_refs={7: ("note.md", "text/markdown", 2048)},
+            )
+            check('class="category-file-card"' in html, "file ref renders card")
+            check("note.md" in html and "2.0 KB" in html, "file ref metadata")
+            missing = render_body("{{file:999}}")
+            check("category-file-missing" in missing and "{{file:999}}" not in missing,
+                  "missing file ref is not raw")
         except Exception:
             import traceback
             traceback.print_exc()

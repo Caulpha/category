@@ -25,7 +25,9 @@ VENDOR = Path(__file__).resolve().parent / "vendor" / "katex"
 _ASSET_CACHE: dict[str, str] = {}
 
 _EMBED_RE = re.compile(r"\{\{multae:(\d+)(?:\|([^{}]*))?\}\}")
+_FILE_REF_RE = re.compile(r"\{\{file:(\d+)\}\}")
 Embed = tuple[str, bytes]
+FileRef = tuple[str, str, int]  # title, mime, size
 
 _MATH_RE = re.compile(
     r"(?<!\\)\$\$(?P<display>.+?)(?<!\\)\$\$"
@@ -133,6 +135,7 @@ def _restore_embeds(
     body: str,
     embeds: Mapping[int, Embed] | None,
     options_by_id: Mapping[int, Mapping[str, str]] | None = None,
+    media_url: Callable[[int, str], str] | None = None,
 ) -> str:
     def repl(match: re.Match[str]) -> str:
         packet_id = int(match.group(1))
@@ -145,7 +148,13 @@ def _restore_embeds(
                 "缺少媒体</span>"
             )
         mime, data = embed
-        encoded = base64.b64encode(data).decode("ascii")
+        # Image previews in the .multae viewer stream bytes through a custom
+        # URI scheme; do not materialise a 50 MB data: URI just to discard it.
+        encoded = (
+            ""
+            if media_url is not None and mime.startswith("image/")
+            else base64.b64encode(data).decode("ascii")
+        )
         safe_mime = html.escape(mime, quote=True)
         align = options.get("align", "left")
         if align not in ("left", "center", "right"):
@@ -183,11 +192,16 @@ def _restore_embeds(
         )
         media_tools = '<span class="multae-media-tools">' + drag_tool + delete_tool + "</span>"
         if mime.startswith("image/"):
-            uri = f"data:{safe_mime};base64,{encoded}"
+            uri = (
+                media_url(packet_id, mime)
+                if media_url is not None
+                else f"data:{safe_mime};base64,{encoded}"
+            )
             return (
                 f'<span {figure_attrs} data-kind="image">'
                 '<span class="multae-image-frame">'
-                f'<img class="multae-embed-image" src="{uri}" alt="媒体" draggable="false"{style}>'
+                f'<img class="multae-embed-image" src="{uri}" alt="媒体" draggable="false" '
+                f'loading="lazy" decoding="async"{style}>'
                 f'<span class="multae-resize-handle" data-resize="{packet_id}" title="拖动调整大小"></span>'
                 "</span>"
                 f"{image_tools}</span>"
@@ -220,16 +234,49 @@ def _restore_embeds(
 
     return _EMBED_RE.sub(repl, body)
 
+def _restore_file_refs(
+    body: str, file_refs: Mapping[int, FileRef] | None
+) -> str:
+    def repl(match: re.Match[str]) -> str:
+        file_id = int(match.group(1))
+        ref = (file_refs or {}).get(file_id)
+        if ref is None:
+            return (
+                '<span class="category-file-missing">'
+                "缺少文件</span>"
+            )
+        title, mime, size = ref
+        title = html.escape(title or f"文件 #{file_id}", quote=False)
+        mime = html.escape(mime or "application/octet-stream", quote=False)
+        if size >= 1024 * 1024:
+            size_text = f"{size / (1024 * 1024):.1f} MB"
+        elif size >= 1024:
+            size_text = f"{size / 1024:.1f} KB"
+        else:
+            size_text = f"{size} B"
+        return (
+            f'<span class="category-file-card" data-file-id="{file_id}" '
+            f'role="link" tabindex="0" title="打开 {title}">'
+            '<span class="category-file-icon">📄</span>'
+            '<span class="category-file-main">'
+            f'<span class="category-file-title">{title}</span>'
+            f'<span class="category-file-meta">{mime} · {size_text}</span>'
+            "</span></span>"
+        )
+    return _FILE_REF_RE.sub(repl, body)
+
+
 def render_body(
     text: str,
     embeds: Mapping[int, Embed] | None = None,
     options_by_id: Mapping[int, Mapping[str, str]] | None = None,
+    file_refs: Mapping[int, FileRef] | None = None,
+    media_url: Callable[[int, str], str] | None = None,
 ) -> str:
     protected, maths = _extract_math(text)
     body = _MD.render(protected)
-    return _restore_embeds(
-        _restore_math(body, maths), embeds, options_by_id
-    )
+    body = _restore_embeds(_restore_math(body, maths), embeds, options_by_id, media_url)
+    return _restore_file_refs(body, file_refs)
 
 
 def _inline_katex_css() -> str:
@@ -386,8 +433,10 @@ def render_document(
     text: str,
     embeds: Mapping[int, Embed] | None = None,
     options_by_id: Mapping[int, Mapping[str, str]] | None = None,
+    file_refs: Mapping[int, FileRef] | None = None,
+    media_url: Callable[[int, str], str] | None = None,
 ) -> str:
-    body = render_body(text, embeds, options_by_id)
+    body = render_body(text, embeds, options_by_id, file_refs, media_url)
     return f"""<!doctype html>
 <html><head><meta charset="utf-8">
 <style>{_inline_katex_css()}</style>
@@ -396,6 +445,7 @@ def render_document(
 body {{ margin: 0; padding: 22px 28px; font-family: system-ui, "Noto Sans CJK SC", sans-serif;
         font-size: 15px; line-height: 1.65; color: #1d1d1d; background: #ffffff; }}
 article {{ max-width: 860px; margin: 0 auto; }}
+article > * {{ content-visibility: auto; contain-intrinsic-size: auto 140px; }}
 h1, h2, h3, h4 {{ line-height: 1.25; margin: 1.2em 0 0.55em; }}
 h1 {{ font-size: 1.75em; border-bottom: 1px solid #dcdcdc; padding-bottom: .25em; }}
 h2 {{ font-size: 1.4em; }}
@@ -417,7 +467,7 @@ pre code {{ background: transparent; padding: 0; }}
               color: #737373; }}
 table {{ border-collapse: collapse; }}
 th, td {{ border: 1px solid #d5d5d5; padding: 4px 9px; }}
-img {{ max-width: 100%; }}
+img {{ max-width: 100%; content-visibility: auto; }}
 .multae-embed-figure {{ display: block; position: relative; margin: 0.9em 0; max-width: 100%; user-select: none; }}
 .multae-embed-figure.align-left {{ text-align: left; }}
 .multae-embed-figure.align-center {{ text-align: center; }}
@@ -455,6 +505,17 @@ img {{ max-width: 100%; }}
                     background: #f2f2f2; border-radius: 5px; text-decoration: none; }}
 .multae-embed-missing {{ color: #b03030; background: #fff0f0; padding: 0.1em 0.3em; }}
 a {{ color: #2767b1; }}
+.category-file-card {{ display: inline-flex; align-items: center; gap: 8px; max-width: 100%;
+    margin: 0.25em 0; padding: 6px 9px; border: 1px solid #d8d8d8; border-radius: 7px;
+    background: #fafafa; cursor: pointer; vertical-align: middle; }}
+.category-file-card:hover {{ background: #f0f5fb; border-color: #a9c4e0; }}
+.category-file-card:focus {{ outline: 2px solid #7aa7d8; outline-offset: 1px; }}
+.category-file-icon {{ font-size: 18px; line-height: 1; }}
+.category-file-main {{ display: flex; flex-direction: column; min-width: 0; }}
+.category-file-title {{ font-weight: 600; color: #222; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; max-width: 520px; }}
+.category-file-meta {{ color: #777; font-size: 12px; line-height: 1.35; }}
+.category-file-missing {{ color: #b03030; background: #fff0f0; padding: 0.1em 0.3em; }}
 .math-display {{ display: block; margin: 0.7em 0; overflow-x: auto; }}
 .math-inline {{ display: inline-block; }}
 {_pygments_css()}
@@ -506,4 +567,23 @@ a {{ color: #2767b1; }}
   }});
 }})();
 </script>
-<script>{_EMBED_SCRIPT}</script></body></html>"""
+<script>{_EMBED_SCRIPT}</script>
+<script>
+(function () {{
+  document.querySelectorAll('.category-file-card').forEach(function (card) {{
+    function open(event) {{
+      event.preventDefault();
+      var id = Number(card.getAttribute('data-file-id'));
+      try {{
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.openFile) {{
+          window.webkit.messageHandlers.openFile.postMessage(id);
+        }}
+      }} catch (e) {{}}
+    }}
+    card.addEventListener('click', open);
+    card.addEventListener('keydown', function (event) {{
+      if (event.key === 'Enter' || event.key === ' ') open(event);
+    }});
+  }});
+}})();
+</script></body></html>"""

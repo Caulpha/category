@@ -205,6 +205,8 @@ class MultaeView(Gtk.Box):
         self._preview_timer: int | None = None
         self._preview_text = ""
         self._preview: WebKit.WebView | None = None
+        self._web_context = WebKit.WebContext()
+        self._web_context.register_uri_scheme("multae-media", self._on_media_uri)
         self._preview_container: Gtk.Box | None = None
         self._paned: Gtk.Paned | None = None
         self._recent_tag: Gtk.TextTag | None = None
@@ -852,6 +854,27 @@ class MultaeView(Gtk.Box):
             self._text_view.grab_focus()
         self._set_status(f"已插入资源 #{media_id}")
 
+    def _fork_media_from_pool(self, media_id: int) -> None:
+        """Create an independent copy of a pool item (same bytes, own layout)."""
+        item = self._pool.get(media_id)
+        if item is None:
+            return
+        new_id = self._next_media_id
+        self._next_media_id += 1
+        self._pool[new_id] = _PoolItem(
+            new_id,
+            item.data,
+            item.mime,
+            item.title,
+            item.role,
+            item.meta,
+        )
+        self._rebuild_pool()
+        self._insert_media_token(new_id)
+        self._update_dirty()
+        self._schedule_preview()
+        self._set_status(f"已创建独立副本 #{new_id}；可分别调整尺寸")
+
     def _remove_media_from_pool(self, media_id: int) -> None:
         if media_id not in self._pool:
             return
@@ -900,6 +923,11 @@ class MultaeView(Gtk.Box):
         box.append(labels)
         insert.set_child(box)
         card.append(insert)
+        fork = Gtk.Button(icon_name="edit-copy-symbolic")
+        fork.add_css_class("flat")
+        fork.set_tooltip_text("创建独立副本（可单独调整尺寸）")
+        fork.connect("clicked", lambda _b, mid=item.media_id: self._fork_media_from_pool(mid))
+        card.append(fork)
         remove = Gtk.Button(label="×")
         remove.add_css_class("multae-pool-remove")
         remove.set_tooltip_text("从资源池移除")
@@ -954,15 +982,32 @@ class MultaeView(Gtk.Box):
             self._append_gio_file(file)
 
     # -- preview ------------------------------------------------------
+    def _on_media_uri(self, request) -> None:
+        match = re.search(r"/(\d+)$", request.get_uri() or "")
+        item = self._pool.get(int(match.group(1))) if match else None
+        if item is None:
+            request.finish_error(
+                GLib.Error.new_literal(
+                    Gio.io_error_quark(), "media not found", Gio.IOErrorEnum.NOT_FOUND
+                )
+            )
+            return
+        stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(item.data))
+        request.finish(stream, len(item.data), item.mime)
+
+    def _preview_media_url(self, media_id: int, _mime: str) -> str:
+        return f"multae-media://media/{media_id}"
+
     def _make_preview(self) -> WebKit.WebView:
-        preview = WebKit.WebView()
+        preview = WebKit.WebView(web_context=self._web_context)
         preview.set_hexpand(True)
         preview.set_vexpand(True)
         manager = preview.get_user_content_manager()
-        for name in ("copyCode", "openLink", "multae"):
+        for name in ("copyCode", "openLink", "openFile", "multae"):
             manager.register_script_message_handler(name)
         manager.connect("script-message-received::copyCode", self._on_copy_code)
         manager.connect("script-message-received::openLink", self._on_open_link)
+        manager.connect("script-message-received::openFile", self._on_open_file)
         manager.connect("script-message-received::multae", self._on_multae_message)
         preview.connect("decide-policy", self._on_decide_policy)
         return preview
@@ -989,7 +1034,10 @@ class MultaeView(Gtk.Box):
                 True,
             )
         embeds, options = self._embeds(text)
-        return render_document(text, embeds, options)
+        refs = self.app.file_refs_for_text(text)
+        return render_document(
+            text, embeds, options, refs, self._preview_media_url
+        )
 
     def _schedule_preview(self) -> None:
         if self._preview is None:
@@ -1187,6 +1235,13 @@ class MultaeView(Gtk.Box):
         self._update_dirty()
         self._schedule_preview()
         self._set_status("已更新媒体布局")
+
+    def _on_open_file(self, _manager, value) -> None:
+        try:
+            file_id = int(value.to_string().strip())
+        except (AttributeError, TypeError, ValueError):
+            return
+        self.app._open_file(file_id)
 
     def _on_multae_message(self, _manager, value) -> None:
         try:
