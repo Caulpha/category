@@ -208,6 +208,13 @@ class MultaeView(Gtk.Box):
         self._active_text_pid: int | None = None
         self._legacy_migrated = False
         self._loaded_mtime_ns: int | None = None
+        try:
+            self._auto_preview = bool(
+                self.app.config.data.get("multae", {}).get("auto_preview", False)
+            )
+        except Exception:
+            self._auto_preview = False
+        self._preview_stale: set[int] = set()
         self._vim: VimEngine | None = None
         self._vim_status: Gtk.Label | None = None
 
@@ -243,6 +250,20 @@ class MultaeView(Gtk.Box):
         self.reload_btn.connect("clicked", lambda _b: self._reload_from_disk())
         bar.append(self.reload_btn)
 
+        self.auto_preview_btn = Gtk.CheckButton(label="自动预览")
+        self.auto_preview_btn.set_active(self._auto_preview)
+        self.auto_preview_btn.set_tooltip_text(
+            "打开后每次修改都刷新右侧预览；关闭后只在点击「刷新预览」或保存时更新"
+        )
+        self.auto_preview_btn.connect("toggled", self._on_auto_preview_toggled)
+        bar.append(self.auto_preview_btn)
+
+        self.refresh_preview_btn = Gtk.Button(label="刷新预览")
+        self.refresh_preview_btn.set_tooltip_text("按当前编辑内容刷新右侧预览")
+        self.refresh_preview_btn.connect("clicked", lambda _b: self._refresh_all_previews())
+        self.refresh_preview_btn.set_sensitive(False)
+        bar.append(self.refresh_preview_btn)
+
         self.add_text_btn = Gtk.Button(label="＋ 文本")
         self.add_text_btn.set_tooltip_text("在文档末尾添加一个 Markdown packet")
         self.add_text_btn.connect("clicked", lambda _b: self._add_text_packet())
@@ -264,6 +285,43 @@ class MultaeView(Gtk.Box):
         bar.append(self.add_file_btn)
 
         self.append(bar)
+
+    def _on_auto_preview_toggled(self, button: Gtk.CheckButton) -> None:
+        self._auto_preview = bool(button.get_active())
+        try:
+            self.app.config.data.setdefault("multae", {})["auto_preview"] = self._auto_preview
+            self.app.config.save()
+        except Exception:
+            pass
+        if self._auto_preview:
+            self._refresh_all_previews()
+            self.app.status.set_text("已开启自动预览")
+        else:
+            for packet_id, timer in list(self._preview_timers.items()):
+                GLib.source_remove(timer)
+                self._preview_stale.add(packet_id)
+            self._preview_timers.clear()
+            self._update_preview_controls()
+            self.app.status.set_text("已关闭自动预览；修改后点「刷新预览」")
+
+    def _update_preview_controls(self) -> None:
+        stale = bool(self._preview_stale)
+        self.refresh_preview_btn.set_sensitive(stale)
+        if stale:
+            self.refresh_preview_btn.add_css_class("suggested-action")
+        else:
+            self.refresh_preview_btn.remove_css_class("suggested-action")
+
+    def _refresh_all_previews(self) -> None:
+        packet_ids = list(self._preview_texts)
+        if not packet_ids:
+            self.app.status.set_text("当前没有可刷新的预览")
+            return
+        for packet_id in packet_ids:
+            self._preview_stale.discard(packet_id)
+            self._flush_preview(packet_id)
+        self._update_preview_controls()
+        self.app.status.set_text("已刷新预览")
 
     def _build_body(self) -> None:
         self.stack = Gtk.Stack()
@@ -314,6 +372,7 @@ class MultaeView(Gtk.Box):
             GLib.source_remove(timer)
         self._preview_timers.clear()
         self._preview_texts.clear()
+        self._preview_stale.clear()
         self._apply_buttons.clear()
         self._text_previews.clear()
         self._text_editors.clear()
@@ -335,6 +394,7 @@ class MultaeView(Gtk.Box):
         while child is not None:
             self.doc_box.remove(child)
             child = self.doc_box.get_first_child()
+        self._update_preview_controls()
 
     def _rebuild_document(self) -> None:
         assert self.reader is not None
@@ -388,7 +448,8 @@ class MultaeView(Gtk.Box):
     def _refresh_previews(self) -> bool:
         for packet_id in list(self._preview_texts):
             if packet_id in self._text_previews:
-                self._flush_preview(packet_id)
+                if self._auto_preview or packet_id not in self._preview_stale:
+                    self._flush_preview(packet_id)
         return False
 
     def _auto_embed_unreferenced(self, text_packets: list[multae.PacketInfo]) -> None:
@@ -856,6 +917,10 @@ class MultaeView(Gtk.Box):
 
     def _schedule_preview(self, text: str, packet_id: int) -> None:
         self._preview_texts[packet_id] = text
+        if not self._auto_preview:
+            self._preview_stale.add(packet_id)
+            self._update_preview_controls()
+            return
         timer = self._preview_timers.pop(packet_id, None)
         if timer is not None:
             GLib.source_remove(timer)
@@ -887,6 +952,8 @@ class MultaeView(Gtk.Box):
 
     def _flush_preview(self, packet_id: int) -> bool:
         self._preview_timers.pop(packet_id, None)
+        self._preview_stale.discard(packet_id)
+        self._update_preview_controls()
         preview = self._text_previews.get(packet_id)
         text = self._preview_texts.get(packet_id)
         if preview is None or text is None:
@@ -909,6 +976,8 @@ class MultaeView(Gtk.Box):
         timer = self._preview_timers.pop(packet_id, None)
         if timer is not None:
             GLib.source_remove(timer)
+        if not self._auto_preview and packet_id in self._preview_stale:
+            return
         self._load_preview_html(packet_id)
 
     def _render_text(self, text: str) -> str:

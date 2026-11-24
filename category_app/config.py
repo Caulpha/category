@@ -47,6 +47,7 @@ def _defaults() -> dict[str, Any]:
     return {
         "version": 1,
         "editor": {"vim_mode": False},
+        "multae": {"auto_preview": False},
         "history": {
             "max_versions": HISTORY_VERSIONS_DEFAULT,
             "max_days": HISTORY_DAYS_DEFAULT,
@@ -57,6 +58,7 @@ def _defaults() -> dict[str, Any]:
             "model": "bge-small-zh-v1.5",
             "top_k": TOP_K_DEFAULT,
             "indexed": False,
+            "allow_download": False,
         },
         "openers": [],
         "opener_groups": [],
@@ -224,6 +226,13 @@ class Config:
             semantic["model"] = "bge-small-zh-v1.5"
         semantic["top_k"] = _clamp_top_k(semantic.get("top_k"))
         semantic["enabled"] = bool(semantic.get("enabled"))
+        semantic["allow_download"] = bool(semantic.get("allow_download"))
+
+        multae = self.data.setdefault("multae", {})
+        if not isinstance(multae, dict):
+            multae = {}
+            self.data["multae"] = multae
+        multae["auto_preview"] = bool(multae.get("auto_preview"))
 
         openers = self.data.setdefault("openers", [])
         if not isinstance(openers, list):

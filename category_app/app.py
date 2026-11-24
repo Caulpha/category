@@ -11,6 +11,7 @@ import os
 import shutil
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -1534,6 +1535,8 @@ class Window(Gtk.ApplicationWindow):
             return
         if not semantic.status(self.config)["available"]:
             return
+        if time.monotonic() < getattr(self, "_semantic_backoff_until", 0.0):
+            return
         self._sem_pending = True
         GLib.timeout_add(800, self._semantic_tick)
 
@@ -1565,12 +1568,16 @@ class Window(Gtk.ApplicationWindow):
         self._semantic_backfill()
         return False
 
-    def _semantic_backfill(self) -> None:
+    def _semantic_backfill(self, *, force: bool = False) -> None:
         st = semantic.status(self.config)
         if not st["available"]:
             self.status.set_text(f"语义搜索不可用：{st['reason']}")
             return
         if getattr(self, "_backfill_running", False):
+            return
+        if not force and time.monotonic() < getattr(self, "_semantic_backoff_until", 0.0):
+            if not getattr(self, "_semantic_last_error", ""):
+                self.status.set_text("语义索引上次失败，稍后再试")
             return
         self._backfill_running = True
         self.status.set_text("正在回填语义索引…")
@@ -1594,8 +1601,13 @@ class Window(Gtk.ApplicationWindow):
     def _semantic_backfill_done(self, tag_count: int, file_count: int, error: str | None) -> bool:
         self._backfill_running = False
         if error:
-            self.status.set_text(error)
+            self._semantic_last_error = error
+            self._semantic_backoff_until = time.monotonic() + 300
+            self.status.set_text(f"{error}（5 分钟内不再自动重试）")
+            self._refresh_semantic_state()
             return False
+        self._semantic_last_error = ""
+        self._semantic_backoff_until = 0.0
         self.config.data.setdefault("semantic", {})["indexed"] = True
         try:
             self.config.save()
@@ -1613,9 +1625,13 @@ class Window(Gtk.ApplicationWindow):
     def _refresh_semantic_state(self) -> None:
         st = semantic.status(self.config)
         self.semantic_star.set_sensitive(bool(st["available"]))
-        self.semantic_star.set_tooltip_text(
-            "语义搜索" if st["available"] else f"语义搜索不可用：{st['reason']}"
-        )
+        error = getattr(self, "_semantic_last_error", "")
+        if error:
+            self.semantic_star.set_tooltip_text(f"语义搜索：{error}")
+        else:
+            self.semantic_star.set_tooltip_text(
+                "语义搜索" if st["available"] else f"语义搜索不可用：{st['reason']}"
+            )
         if not st["available"] and self.semantic_star.get_active():
             self.semantic_star.set_active(False)
 
@@ -4470,6 +4486,16 @@ class Window(Gtk.ApplicationWindow):
         switch.set_halign(Gtk.Align.START)
         srow.append(switch)
         box.append(srow)
+
+        drow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        download = Gtk.CheckButton(label="模型缺失时允许联网下载")
+        download.set_active(bool(draft.semantic.get("allow_download")))
+        download.set_tooltip_text(
+            "关闭时只使用已缓存的 fastembed 模型，缺失会立即报错，不会卡在联网重试"
+        )
+        drow.append(download)
+        box.append(drow)
+
         status_label = Gtk.Label(xalign=0)
         status_label.add_css_class("dim-label")
         status_label.set_wrap(True)
@@ -4478,6 +4504,7 @@ class Window(Gtk.ApplicationWindow):
         def refresh_semantic_status(*_args):
             preview = dict(draft.semantic)
             preview["enabled"] = switch.get_active()
+            preview["allow_download"] = download.get_active()
             st = semantic.status(preview)
             status_label.set_text(
                 "语义搜索可用" if st["available"] else "语义搜索不可用：" + st["reason"]
@@ -4782,6 +4809,7 @@ class Window(Gtk.ApplicationWindow):
                 return
             draft.top_k = int(spin.get_value())
             draft.semantic["enabled"] = switch.get_active()
+            draft.semantic["allow_download"] = download.get_active()
             draft.vim_mode = vim_switch.get_active()
             draft.history_max_versions = int(hist_versions.get_value())
             draft.history_max_days = int(hist_days.get_value())
@@ -4792,6 +4820,8 @@ class Window(Gtk.ApplicationWindow):
                 return
             self.config.data = draft.data
             self.config._validate()
+            self._semantic_backoff_until = 0.0
+            self._semantic_last_error = ""
             self._refresh_semantic_state()
             removed = 0
             try:
@@ -4807,7 +4837,7 @@ class Window(Gtk.ApplicationWindow):
                 )
             self._close_settings_tab()
             if switch.get_active():
-                self._semantic_backfill()
+                self._semantic_backfill(force=True)
         save.connect("clicked", do_save)
         actions.append(cancel)
         actions.append(save)
@@ -5087,7 +5117,7 @@ class App(Gtk.Application):
                     self.window._activate_kinds([key.strip()])
                 self.window.search_gear.set_active(True)
         if "--reindex" in sys.argv:
-            self.window._semantic_backfill()
+            self.window._semantic_backfill(force=True)
         if "--semantic" in sys.argv:
             self.window.semantic_star.set_active(True)
         if self.demo_search:
@@ -5123,6 +5153,8 @@ class App(Gtk.Application):
 
     def _auto_backfill(self) -> bool:
         assert self.window is not None
+        if time.monotonic() < getattr(self.window, "_semantic_backoff_until", 0.0):
+            return False
         cfg = self.window.config
         state = semantic.status(cfg)
         enabled = bool(cfg.data.get("semantic", {}).get("enabled"))

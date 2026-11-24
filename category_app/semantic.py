@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -57,11 +58,32 @@ def _require(config: Config) -> None:
 
 MODEL_ALIASES = {"bge-small-zh-v1.5": "BAAI/bge-small-zh-v1.5"}
 
+_EMBEDDER_CACHE: dict[tuple[str, bool], Any] = {}
+_EMBEDDER_LOCK = threading.Lock()
 
-def _embed_local(texts: list[str], model: str) -> list[list[float]]:
+
+def _embed_local(texts: list[str], model: str, allow_download: bool = False) -> list[list[float]]:
     from fastembed import TextEmbedding
 
-    embedder = TextEmbedding(model_name=MODEL_ALIASES.get(model, model))
+    model_name = MODEL_ALIASES.get(model, model)
+    local_only = not allow_download
+    key = (model_name, local_only)
+    with _EMBEDDER_LOCK:
+        embedder = _EMBEDDER_CACHE.get(key)
+        if embedder is None:
+            try:
+                embedder = TextEmbedding(
+                    model_name=model_name,
+                    local_files_only=local_only,
+                )
+            except Exception as exc:
+                if local_only:
+                    raise SemanticUnavailable(
+                        "本地语义模型未缓存；如需下载，设置 semantic.allow_download=true "
+                        "或环境变量 CATEGORY_SEMANTIC_ALLOW_DOWNLOAD=1 后重试"
+                    ) from exc
+                raise SemanticUnavailable(f"本地语义模型加载失败：{exc}") from exc
+            _EMBEDDER_CACHE[key] = embedder
     return [list(map(float, vec)) for vec in embedder.embed(texts)]
 
 
@@ -85,7 +107,14 @@ def embed(config: Config, texts: list[str]) -> list[list[float]]:
     sem = config.semantic
     if sem.get("backend") == "remote":
         return _embed_remote(texts, sem)
-    return _embed_local(texts, sem.get("model") or "bge-small-zh-v1.5")
+    allow_download = bool(sem.get("allow_download")) or os.environ.get(
+        "CATEGORY_SEMANTIC_ALLOW_DOWNLOAD", ""
+    ).strip().lower() in {"1", "true", "yes", "on"}
+    return _embed_local(
+        texts,
+        sem.get("model") or "bge-small-zh-v1.5",
+        allow_download=allow_download,
+    )
 
 
 def _open_table(config: Config):
