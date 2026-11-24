@@ -1,8 +1,8 @@
-"""内置 ``.multae`` 查看/编辑标签页。
+"""内置 ``.multae`` 编辑标签页。
 
-这一层只依赖 ``multae`` 核心和 GTK，不依赖 category 的数据库。页面按 packet
-顺序排成文档：文本 packet 可编辑，图片直接显示，视频在页面内播放，其余格式
-显示为可点击的附件图标。图片/视频/附件可以通过工具栏、拖拽或剪贴板加入。
+磁盘上只有顺序的 TEXT/MEDIA packet。界面把整个文档呈现为一个正文编辑区：
+媒体在正文里显示为可见的 ``{{multae:N}}`` token，下方资源池保存本会话的
+媒体。``N`` 只是会话编号，保存时按正文中第一次出现的顺序重新编号。
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import mimetypes
 import os
 import re
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -28,7 +29,7 @@ if _TYPELIB_DIR.is_dir():
 gi.require_version("Gtk", "4.0")
 gi.require_version("GtkSource", "5")
 gi.require_version("WebKit", "6.0")
-from gi.repository import Gdk, Gio, GLib, GObject, Graphene, Gtk, GtkSource, Pango, WebKit  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource, Pango, WebKit  # noqa: E402
 
 from . import multae  # noqa: E402
 from .markdown_render import render_document  # noqa: E402
@@ -39,25 +40,31 @@ _CSS = """
 .multae-toolbar { border-bottom: 1px solid alpha(currentColor, 0.16); }
 .multae-title { font-weight: 700; font-size: 1.05em; }
 .multae-sub { opacity: 0.65; font-size: 0.9em; }
-.multae-badge { border-radius: 999px; padding: 0 7px; font-size: 0.82em; background: alpha(currentColor, 0.08); }
-.multae-content { padding: 0; }
-.multae-block { border: 1px solid alpha(currentColor, 0.10); border-radius: 10px; padding: 10px; }
-.multae-source-chip { background: alpha(currentColor, 0.055); border: 1px solid alpha(currentColor, 0.16); border-radius: 8px; padding: 4px 6px; margin: 2px 0; }
-.multae-source-chip.dragging { opacity: 0.45; }
-.multae-source-thumb { border-radius: 5px; }
-.multae-source-label { font-size: 0.9em; font-weight: 600; }
-.multae-source-meta { opacity: 0.6; font-size: 0.82em; }
-.multae-source-remove { min-width: 22px; min-height: 22px; padding: 0; }
+.multae-panel { padding: 0; }
+.multae-editor-head { padding: 7px 10px 4px 10px; }
+.multae-hint { opacity: 0.66; font-size: 0.88em; }
+.multae-pool { border-top: 1px solid alpha(currentColor, 0.14); padding: 6px 8px; }
+.multae-pool-items { padding: 2px; }
+.multae-pool-card { border: 1px solid alpha(currentColor, 0.14); border-radius: 9px; padding: 4px; margin: 2px; }
+.multae-pool-card:hover { background: alpha(currentColor, 0.06); }
+.multae-pool-insert { padding: 4px; border-radius: 7px; }
+.multae-pool-thumb { border-radius: 5px; }
+.multae-pool-title { font-weight: 600; font-size: 0.9em; }
+.multae-pool-meta { opacity: 0.6; font-size: 0.8em; }
+.multae-pool-id { color: #1b6b32; font-family: monospace; font-weight: 700; }
+.multae-pool-remove { min-width: 22px; min-height: 22px; padding: 0; }
+.multae-token-valid { color: #176b32; font-weight: 700; }
+.multae-token-invalid { color: #b3261e; font-weight: 700; }
+.multae-recent { background-color: rgba(126, 190, 255, 0.30); }
 .multae-vim-status { border-top: 1px solid alpha(currentColor, 0.14); padding: 4px 6px; font-family: monospace; font-size: 0.92em; }
-.multae-packet-head { border-bottom: 1px solid alpha(currentColor, 0.12); padding-bottom: 6px; }
-.multae-placeholder { padding: 32px; }
-.multae-attachment { padding: 4px; }
 """
 
-_IMAGE_PREFIXES = ("image/",)
-_VIDEO_PREFIXES = ("video/",)
-_AUDIO_PREFIXES = ("audio/",)
-_EMBED_RE = re.compile(r"\{\{multae:(\d+)(?:\|([^{}]*))?\}\}")
+_TOKEN_RE = re.compile(r"\{\{multae:(\d+)(?:\|([^{}]*))?\}\}")
+_MEDIA_PREFIXES = {
+    "image": ("image/",),
+    "video": ("video/",),
+    "audio": ("audio/",),
+}
 _TEXT_EXTRA = (
     "application/json",
     "application/xml",
@@ -81,46 +88,42 @@ def _install_css() -> None:
     _CSS_INSTALLED = True
 
 
-class _MediaAwareLineNumbers(GtkSource.GutterRenderer):
-    """行号 renderer：媒体独占行不画行号，空白行仍然编号。
+def _is_text(fmt: str) -> bool:
+    return fmt.startswith("text/") or fmt in _TEXT_EXTRA
 
-    GtkSourceView 自带行号会为每个 buffer 行编号，包括只放媒体锚点的行。
-    这里用自定义 gutter 跳过“去掉 token 后为空”的行，同时保留真实行号，
-    这样 Vim 的 `:N` 命令和显示号码仍然对应同一个 buffer 行。
-    """
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.set_size_request(46, -1)
-        self.set_visible(True)
+def _is_markdown(fmt: str) -> bool:
+    return fmt in ("text/markdown", "text/x-markdown")
 
-    def do_snapshot_line(self, snapshot, lines, line: int) -> None:
-        buffer = lines.get_buffer()
-        start = buffer.get_iter_at_line(line)
-        end = buffer.get_iter_at_line(line)
-        if isinstance(start, tuple):
-            start = start[1]
-        if isinstance(end, tuple):
-            end = end[1]
-        if start is None or end is None:
-            return
-        end.forward_to_line_end()
-        text = buffer.get_text(start, end, True)
-        stripped = _EMBED_RE.sub("", text).strip()
-        if text.strip() and not stripped:
-            return
-        y, _height = lines.get_line_yrange(
-            line, GtkSource.GutterRendererAlignmentMode.FIRST
-        )
-        layout = self.get_view().create_pango_layout(str(line + 1))
-        width, _height = layout.get_pixel_size()
-        x = max(2, self.get_width() - width - 6)
-        color = Gdk.RGBA()
-        color.parse("#777777" if not lines.is_cursor(line) else "#333333")
-        snapshot.save()
-        snapshot.translate(Graphene.Point().init(x, y + 1))
-        snapshot.append_layout(layout, color)
-        snapshot.restore()
+
+def _kind(mime: str) -> str:
+    if mime.startswith("image/"):
+        return "image"
+    if mime.startswith("video/"):
+        return "video"
+    if mime.startswith("audio/"):
+        return "audio"
+    return "file"
+
+
+def _kind_label(mime: str) -> str:
+    return {
+        "image": "图片",
+        "video": "视频",
+        "audio": "音频",
+        "file": "文件",
+    }[_kind(mime)]
+
+
+def _suffix_for(fmt: str, fallback: str = ".bin") -> str:
+    suffix = mimetypes.guess_extension(fmt or "", strict=False)
+    return suffix or {
+        "text/markdown": ".md",
+        "image/jpeg": ".jpg",
+        "image/svg+xml": ".svg",
+        "video/mp4": ".mp4",
+        "audio/mpeg": ".mp3",
+    }.get(fmt, fallback)
 
 
 def _human_size(value: int) -> str:
@@ -132,44 +135,40 @@ def _human_size(value: int) -> str:
     return f"{value} B"
 
 
-def _role_label(role: str) -> str:
-    return {
-        "body": "正文",
-        "caption": "说明",
-        "cover": "封面",
-        "attachment": "附件",
-        "diagram": "图表",
-        "transcript": "转写",
-        "unknown": "未知",
-    }.get(role, role)
+def _meta_options(meta: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for part in (meta or "").split("|"):
+        if "=" in part:
+            key, value = part.split("=", 1)
+            if key.strip():
+                out[key.strip()] = value.strip()
+    return out
 
 
-def _is_text(fmt: str) -> bool:
-    return fmt.startswith("text/") or fmt in _TEXT_EXTRA
+def _options_meta(options: dict[str, str]) -> str:
+    return "|".join(f"{key}={value}" for key, value in options.items() if value)
 
 
-def _is_markdown(fmt: str) -> bool:
-    return fmt in ("text/markdown", "text/x-markdown")
+@dataclass
+class _PoolItem:
+    media_id: int
+    data: bytes
+    mime: str
+    title: str = ""
+    role: str = "cover"
+    meta: str = ""
 
+    @property
+    def kind(self) -> str:
+        return _kind(self.mime)
 
-def _suffix_for(fmt: str, fallback: str = ".bin") -> str:
-    suffix = mimetypes.guess_extension(fmt or "", strict=False)
-    if suffix:
-        return suffix
-    return {
-        "text/markdown": ".md",
-        "text/x-markdown": ".md",
-        "text/plain": ".txt",
-        "application/json": ".json",
-        "image/jpeg": ".jpg",
-        "image/svg+xml": ".svg",
-        "video/mp4": ".mp4",
-        "audio/mpeg": ".mp3",
-    }.get(fmt, fallback)
+    @property
+    def display_title(self) -> str:
+        return self.title or _kind_label(self.mime)
 
 
 class MultaeView(Gtk.Box):
-    """一个 ``.multae`` 文件对应一个实例。"""
+    """One ``.multae`` document: one body editor plus its media pool."""
 
     def __init__(
         self,
@@ -185,41 +184,45 @@ class MultaeView(Gtk.Box):
         self.on_title_changed = on_title_changed
         self.reader: multae.MultaeReader | None = None
         self.dirty = False
-        self._drafts: dict[int, str] = {}
-        self._pending_external: tuple[int, Path] | None = None
-        self._apply_buttons: dict[int, Gtk.Button] = {}
-        self._tmpdir = Path(tempfile.mkdtemp(prefix="category-multae-"))
-        self._text_editors: dict[int, tuple[GtkSource.Buffer, GtkSource.View]] = {}
-        self._source_chips: dict[int, list[Gtk.Widget]] = {}
-        self._source_tags: dict[int, Gtk.TextTag] = {}
-        self._line_number_renderers: dict[int, GtkSource.GutterRenderer] = {}
-        self._text_previews: dict[int, WebKit.WebView] = {}
-        self._preview_timers: dict[int, int] = {}
-        self._preview_texts: dict[int, str] = {}
-        self._vim_engines: dict[int, VimEngine] = {}
-        self._vim_statuses: dict[int, Gtk.Label] = {}
-        self._media_players: list[tuple[Gtk.Video, Gtk.MediaControls, Gtk.MediaFile]] = []
-        self._blocks: dict[int, Gtk.Widget] = {}
-        self._selected_id: int | None = None
-        self._current_page: Gtk.Widget | None = None
-        self._source_view: GtkSource.View | None = None
-        self._source_buffer: GtkSource.Buffer | None = None
-        self._text_packet_id: int | None = None
-        self._active_text_pid: int | None = None
-        self._legacy_migrated = False
+        self._pool: dict[int, _PoolItem] = {}
+        self._next_media_id = 1
+        self._saved_text = ""
+        self._saved_pool_sig: tuple = ()
+        self._body_format = "text/markdown"
+        self._loading = False
+        self._saving = False
         self._loaded_mtime_ns: int | None = None
+        self._error_text = ""
+        self._tmpdir = Path(tempfile.mkdtemp(prefix="category-multae-"))
+        self._auto_preview = False
         try:
             self._auto_preview = bool(
                 self.app.config.data.get("multae", {}).get("auto_preview", False)
             )
         except Exception:
-            self._auto_preview = False
-        self._preview_stale: set[int] = set()
+            pass
+        self._preview_stale = False
+        self._preview_timer: int | None = None
+        self._preview_text = ""
+        self._preview: WebKit.WebView | None = None
+        self._preview_container: Gtk.Box | None = None
+        self._paned: Gtk.Paned | None = None
+        self._recent_tag: Gtk.TextTag | None = None
+        self._recent_generation = 0
         self._vim: VimEngine | None = None
         self._vim_status: Gtk.Label | None = None
+        self._monitor: Gio.FileMonitor | None = None
+        self._monitor_timer: int | None = None
+        self._format_label: Gtk.Label | None = None
+        self._save_button: Gtk.Button | None = None
+        self._refresh_button: Gtk.Button | None = None
+        self._auto_check: Gtk.CheckButton | None = None
+        self._preview_hint: Gtk.Label | None = None
+        self._pool_box: Gtk.Box | None = None
+        self._status: Gtk.Label | None = None
+        self._text_view: GtkSource.View | None = None
+        self._source_buffer: GtkSource.Buffer | None = None
 
-        # 0 字节文件是用户新建的常见情况：写成一个合法的空容器，而不是报
-        # “file is shorter than the header”。
         if self.path.is_file() and self.path.stat().st_size == 0:
             try:
                 multae.write_v1_document(self.path, "", [], allow_empty=True)
@@ -229,9 +232,10 @@ class MultaeView(Gtk.Box):
         self._build_toolbar()
         self._build_body()
         self._load_reader()
+        self._watch_file()
         self.connect("destroy", self._on_destroy)
 
-    # -- 界面 ---------------------------------------------------------
+    # -- construction -------------------------------------------------
     def _build_toolbar(self) -> None:
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         bar.add_css_class("multae-toolbar")
@@ -239,910 +243,709 @@ class MultaeView(Gtk.Box):
         bar.set_margin_end(8)
         bar.set_margin_top(6)
         bar.set_margin_bottom(6)
-
-        self.verify_btn = Gtk.Button(label="校验")
-        self.verify_btn.set_tooltip_text("校验文件头、表结构和每个 packet 的 CRC")
-        self.verify_btn.connect("clicked", lambda _b: self._verify())
-        bar.append(self.verify_btn)
-
-        self.reload_btn = Gtk.Button(label="重新载入")
-        self.reload_btn.set_tooltip_text("丢弃未保存草稿并从磁盘重读")
-        self.reload_btn.connect("clicked", lambda _b: self._reload_from_disk())
-        bar.append(self.reload_btn)
-
-        self.auto_preview_btn = Gtk.CheckButton(label="自动预览")
-        self.auto_preview_btn.set_active(self._auto_preview)
-        self.auto_preview_btn.set_tooltip_text(
-            "打开后每次修改都刷新右侧预览；关闭后只在点击「刷新预览」或保存时更新"
+        verify = Gtk.Button(label="校验")
+        verify.connect("clicked", lambda _b: self._verify())
+        bar.append(verify)
+        reload_btn = Gtk.Button(label="重新载入")
+        reload_btn.connect("clicked", lambda _b: self.reload_if_changed(force=True))
+        bar.append(reload_btn)
+        self._auto_check = Gtk.CheckButton(label="自动预览")
+        self._auto_check.set_active(self._auto_preview)
+        self._auto_check.set_tooltip_text(
+            "关闭时编辑只更新草稿；点击“刷新预览”或保存后再渲染"
         )
-        self.auto_preview_btn.connect("toggled", self._on_auto_preview_toggled)
-        bar.append(self.auto_preview_btn)
-
-        self.refresh_preview_btn = Gtk.Button(label="刷新预览")
-        self.refresh_preview_btn.set_tooltip_text("按当前编辑内容刷新右侧预览")
-        self.refresh_preview_btn.connect("clicked", lambda _b: self._refresh_all_previews())
-        self.refresh_preview_btn.set_sensitive(False)
-        bar.append(self.refresh_preview_btn)
-
-        self.add_text_btn = Gtk.Button(label="＋ 文本")
-        self.add_text_btn.set_tooltip_text("在文档末尾添加一个 Markdown packet")
-        self.add_text_btn.connect("clicked", lambda _b: self._add_text_packet())
-        bar.append(self.add_text_btn)
-
-        self.add_image_btn = Gtk.Button(label="＋ 图片")
-        self.add_image_btn.set_tooltip_text("选择图片并插入文档")
-        self.add_image_btn.connect("clicked", lambda _b: self._choose_media("image"))
-        bar.append(self.add_image_btn)
-
-        self.add_video_btn = Gtk.Button(label="＋ 视频")
-        self.add_video_btn.set_tooltip_text("选择视频并插入文档，视频可以在页面内播放")
-        self.add_video_btn.connect("clicked", lambda _b: self._choose_media("video"))
-        bar.append(self.add_video_btn)
-
-        self.add_file_btn = Gtk.Button(label="＋ 文件")
-        self.add_file_btn.set_tooltip_text("选择任意文件作为附件插入")
-        self.add_file_btn.connect("clicked", lambda _b: self._choose_media("file"))
-        bar.append(self.add_file_btn)
-
+        self._auto_check.connect("toggled", self._on_auto_preview_toggled)
+        bar.append(self._auto_check)
+        self._refresh_button = Gtk.Button(label="刷新预览")
+        self._refresh_button.connect("clicked", lambda _b: self._refresh_all_previews())
+        bar.append(self._refresh_button)
+        self._status = Gtk.Label(xalign=1)
+        self._status.add_css_class("multae-sub")
+        self._status.set_hexpand(True)
+        self._status.set_ellipsize(Pango.EllipsizeMode.END)
+        bar.append(self._status)
         self.append(bar)
 
-    def _on_auto_preview_toggled(self, button: Gtk.CheckButton) -> None:
-        self._auto_preview = bool(button.get_active())
-        try:
-            self.app.config.data.setdefault("multae", {})["auto_preview"] = self._auto_preview
-            self.app.config.save()
-        except Exception:
-            pass
-        if self._auto_preview:
-            self._refresh_all_previews()
-            self.app.status.set_text("已开启自动预览")
-        else:
-            for packet_id, timer in list(self._preview_timers.items()):
-                GLib.source_remove(timer)
-                self._preview_stale.add(packet_id)
-            self._preview_timers.clear()
-            self._update_preview_controls()
-            self.app.status.set_text("已关闭自动预览；修改后点「刷新预览」")
-
-    def _update_preview_controls(self) -> None:
-        stale = bool(self._preview_stale)
-        self.refresh_preview_btn.set_sensitive(stale)
-        if stale:
-            self.refresh_preview_btn.add_css_class("suggested-action")
-        else:
-            self.refresh_preview_btn.remove_css_class("suggested-action")
-
-    def _refresh_all_previews(self) -> None:
-        packet_ids = list(self._preview_texts)
-        if not packet_ids:
-            self.app.status.set_text("当前没有可刷新的预览")
-            return
-        for packet_id in packet_ids:
-            self._preview_stale.discard(packet_id)
-            self._flush_preview(packet_id)
-        self._update_preview_controls()
-        self.app.status.set_text("已刷新预览")
-
     def _build_body(self) -> None:
-        self.stack = Gtk.Stack()
-        self.stack.set_vexpand(True)
-        self.stack.set_hexpand(True)
+        paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        paned.set_wide_handle(True)
+        paned.set_vexpand(True)
+        paned.set_start_child(self._build_editor_panel())
+        paned.set_end_child(self._build_preview_panel())
+        paned.set_position(380)
+        self._paned = paned
+        self.append(paned)
+        self.append(self._build_pool_panel())
+        self._vim_status = Gtk.Label(label="-- NORMAL --", xalign=0)
+        self._vim_status.add_css_class("multae-vim-status")
+        self._vim_status.set_selectable(True)
+        self._vim_status.set_visible(False)
+        self.append(self._vim_status)
+        if getattr(self.app.config, "vim_mode", False):
+            self._vim_status.set_visible(True)
+        self._update_vim_status()
 
-        placeholder = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        placeholder.add_css_class("multae-placeholder")
-        placeholder.set_valign(Gtk.Align.CENTER)
-        placeholder.set_halign(Gtk.Align.CENTER)
-        title = Gtk.Label(label="文档是空的")
-        title.add_css_class("title-2")
-        hint = Gtk.Label(label="用工具栏「＋ 文本 / 图片 / 视频 / 文件」开始")
-        hint.add_css_class("dim-label")
-        hint.set_wrap(True)
-        placeholder.append(title)
-        placeholder.append(hint)
-        self.stack.add_named(placeholder, "empty")
-
-        self.doc_scroller = Gtk.ScrolledWindow()
-        self.doc_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        self.doc_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        self.doc_box.set_margin_start(12)
-        self.doc_box.set_margin_end(12)
-        self.doc_box.set_margin_top(12)
-        self.doc_box.set_margin_bottom(16)
-        self.doc_scroller.set_child(self.doc_box)
-        self.stack.add_named(self.doc_scroller, "doc")
-        self.append(self.stack)
-
-        self._setup_drop(self)
-        self._setup_paste(self)
-
-    # -- 读写与重建 ---------------------------------------------------
-    def _load_reader(self) -> None:
-        old = self.reader
-        if old is not None:
-            old.close()
-        self.reader = multae.MultaeReader(self.path)
-        try:
-            self._loaded_mtime_ns = self.path.stat().st_mtime_ns
-        except OSError:
-            self._loaded_mtime_ns = None
-        self._rebuild_document()
-
-    def _clear_document(self) -> None:
-        for timer in self._preview_timers.values():
-            GLib.source_remove(timer)
-        self._preview_timers.clear()
-        self._preview_texts.clear()
-        self._preview_stale.clear()
-        self._apply_buttons.clear()
-        self._text_previews.clear()
-        self._text_editors.clear()
-        self._vim_engines.clear()
-        self._vim_statuses.clear()
-        self._dispose_media_players()
-        self._blocks.clear()
-        self._current_page = None
-        self._source_view = None
-        self._source_buffer = None
-        self._text_packet_id = None
-        self._active_text_pid = None
-        self._source_chips.clear()
-        self._source_tags.clear()
-        self._line_number_renderers.clear()
-        self._vim = None
-        self._vim_status = None
-        child = self.doc_box.get_first_child()
-        while child is not None:
-            self.doc_box.remove(child)
-            child = self.doc_box.get_first_child()
-        self._update_preview_controls()
-
-    def _rebuild_document(self) -> None:
-        assert self.reader is not None
-        self._clear_document()
-        packets = list(self.reader.packets)
-        if not packets:
-            self.stack.set_visible_child_name("empty")
-            self._update_dirty()
-            return
-        text_packets = [
-            packet for packet in packets if _is_text(self.reader.format_of(packet))
-        ]
-        self.stack.set_visible_child_name("doc")
-        if not text_packets:
-            label = Gtk.Label(
-                label="文档里只有媒体 packet；先添加文本，媒体会插入到文本光标处。",
-                xalign=0,
-            )
-            label.set_wrap(True)
-            label.add_css_class("dim-label")
-            label.set_margin_top(24)
-            label.set_margin_start(24)
-            self.doc_box.append(label)
-            self._update_dirty()
-            return
-        for index, packet in enumerate(text_packets):
-            if index:
-                sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
-                sep.set_margin_top(2)
-                sep.set_margin_bottom(2)
-                self.doc_box.append(sep)
-            block = self._build_packet_block(packet)
-            self.doc_box.append(block)
-            self._blocks[packet.packet_id] = block
-        if not self._legacy_migrated:
-            self._auto_embed_unreferenced(text_packets)
-            self._legacy_migrated = True
-        self._update_dirty()
-        # A WebView that has just been reparented may still have its old
-        # document until the next frame.  Refresh once after the new widgets
-        # have been mapped, not only from the one-shot ``map`` callback.
-        GLib.timeout_add(80, self._refresh_previews)
-        if self._selected_id in self._blocks:
-            self._select_packet(self._selected_id)
-        else:
-            # Make the first text packet the active save target even before
-            # the user clicks into it; otherwise the toolbar save button is a
-            # no-op on a freshly opened document.
-            self._select_packet(text_packets[0].packet_id)
-
-    def _refresh_previews(self) -> bool:
-        for packet_id in list(self._preview_texts):
-            if packet_id in self._text_previews:
-                if self._auto_preview or packet_id not in self._preview_stale:
-                    self._flush_preview(packet_id)
-        return False
-
-    def _auto_embed_unreferenced(self, text_packets: list[multae.PacketInfo]) -> None:
-        """把旧容器里尚未写进正文的媒体放到最后一个文本块末尾。
-
-        v0 早期版本把媒体显示成独立块，没有位置信息。现在媒体只通过
-        ``{{multae:<id>}}`` 引用出现在正文中，所以这里在内存里补上引用；
-        用户保存文本 packet 后才会写回文件。
-        """
-        if self.reader is None or not text_packets:
-            return
-        referenced: set[int] = set()
-        for packet in text_packets:
-            pair = self._text_editors.get(packet.packet_id)
-            if pair is None:
-                continue
-            buffer, _view = pair
-            text = buffer.get_text(
-                buffer.get_start_iter(), buffer.get_end_iter(), True
-            )
-            referenced.update(int(m.group(1)) for m in _EMBED_RE.finditer(text))
-        unreferenced = [
-            packet
-            for packet in self.reader.packets
-            if not _is_text(self.reader.format_of(packet))
-            and packet.packet_id not in referenced
-        ]
-        if not unreferenced:
-            return
-        markdown_packets = [
-            packet
-            for packet in text_packets
-            if _is_markdown(self.reader.format_of(packet))
-        ]
-        target = (markdown_packets or text_packets)[-1]
-        pair = self._text_editors.get(target.packet_id)
-        if pair is None:
-            return
-        buffer, _view = pair
-        text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-        tokens = [
-            f"{{{{multae:{packet.packet_id}}}}}"
-            for packet in unreferenced
-            if f"{{{{multae:{packet.packet_id}}}}}" not in text
-        ]
-        if not tokens:
-            return
-        new_text = text.rstrip() + "\n\n" + "\n\n".join(tokens) + "\n"
-        buffer.set_text(new_text)
-        self._drafts[target.packet_id] = new_text
-        self._update_dirty()
-        if target.packet_id in self._text_previews:
-            self._schedule_preview(new_text, target.packet_id)
-        self.app.status.set_text("发现未嵌入媒体，已放到正文末尾；保存后写入")
-
-    def _build_packet_block(self, packet: multae.PacketInfo) -> Gtk.Widget:
-        assert self.reader is not None
-        fmt = self.reader.format_of(packet)
-        role = self.reader.role_of(packet)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        box.add_css_class("multae-block")
-        box.append(self._packet_header(packet, fmt, role))
-        if _is_text(fmt):
-            box.append(self._build_text_editor(packet, fmt))
-        elif fmt.startswith(_IMAGE_PREFIXES):
-            box.append(self._build_image_block(packet, fmt))
-        elif fmt.startswith(_VIDEO_PREFIXES):
-            box.append(self._build_video_block(packet, fmt))
-        else:
-            box.append(self._build_attachment_block(packet, fmt))
-        return box
-
-    # -- 文本 packet ---------------------------------------------------
-    def _build_text_editor(self, packet: multae.PacketInfo, fmt: str) -> Gtk.Widget:
-        pid = packet.packet_id
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-
-        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        save = Gtk.Button(label="保存")
-        save.add_css_class("suggested-action")
-        save.connect("clicked", lambda _b, packet_id=pid: self._save_text(packet_id))
-        actions.append(save)
-        hint = Gtk.Label(label="Ctrl+S 保存到容器；也可以直接拖入图片/视频，或按 Ctrl+V 粘贴截图")
-        hint.add_css_class("multae-sub")
-        hint.set_hexpand(True)
-        hint.set_wrap(True)
-        actions.append(hint)
-        box.append(actions)
+    def _build_editor_panel(self) -> Gtk.Widget:
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        panel.add_css_class("multae-panel")
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        head.add_css_class("multae-editor-head")
+        title = Gtk.Label(label="正文", xalign=0)
+        title.add_css_class("multae-title")
+        head.append(title)
+        self._format_label = Gtk.Label(xalign=1)
+        self._format_label.add_css_class("multae-sub")
+        self._format_label.set_hexpand(True)
+        head.append(self._format_label)
+        self._save_button = Gtk.Button(label="保存")
+        self._save_button.add_css_class("suggested-action")
+        self._save_button.connect("clicked", lambda _b: self._save_text())
+        head.append(self._save_button)
+        panel.append(head)
+        hint = Gtk.Label(
+            label="Ctrl+S 保存；在正文中输入 {{multae:N}}，或点击下方资源池插入",
+            xalign=0,
+        )
+        hint.add_css_class("multae-hint")
+        hint.set_margin_start(10)
+        hint.set_margin_end(10)
+        hint.set_margin_bottom(4)
+        panel.append(hint)
 
         buffer = GtkSource.Buffer()
-        manager = GtkSource.LanguageManager.get_default()
-        if manager is not None:
-            language = manager.get_language("markdown" if _is_markdown(fmt) else "plaintext")
-            if language is not None:
-                buffer.set_language(language)
-        scheme_manager = GtkSource.StyleSchemeManager.get_default()
-        scheme = scheme_manager.get_scheme("Adwaita") if scheme_manager else None
-        if scheme is None and scheme_manager is not None:
-            scheme = scheme_manager.get_scheme("classic")
-        if scheme is not None:
-            buffer.set_style_scheme(scheme)
-
-        text = self._drafts.get(pid)
-        if text is None:
-            text = self._original_text(packet)
-        buffer.set_text(text)
-        buffer.set_modified(False)
+        language = GtkSource.LanguageManager.get_default().get_language("markdown")
+        if language is not None:
+            buffer.set_language(language)
+            buffer.set_highlight_syntax(True)
+        self._recent_tag = buffer.create_tag("multae-recent")
+        self._recent_tag.set_property("background", "rgba(126,190,255,0.30)")
+        valid = buffer.create_tag("multae-token-valid")
+        valid.set_property("foreground", "#176b32")
+        valid.set_property("weight", Pango.Weight.BOLD)
+        invalid = buffer.create_tag("multae-token-invalid")
+        invalid.set_property("foreground", "#b3261e")
+        invalid.set_property("weight", Pango.Weight.BOLD)
+        try:
+            invalid.set_property("underline", Pango.Underline.ERROR)
+        except Exception:
+            invalid.set_property("underline", Pango.Underline.SINGLE)
 
         view = GtkSource.View(buffer=buffer)
-        view.add_css_class("editor-source")
-        view.set_monospace(True)
-        view.set_show_line_numbers(False)
-        gutter = view.get_gutter(Gtk.TextWindowType.LEFT)
-        renderer = _MediaAwareLineNumbers()
-        gutter.insert(renderer, 0)
-        self._line_number_renderers[pid] = renderer
-        buffer.connect("changed", lambda _b, g=gutter: g.queue_draw())
-        view.set_highlight_current_line(True)
-        view.set_auto_indent(True)
-        view.set_indent_width(4)
-        view.set_tab_width(4)
-        view.set_insert_spaces_instead_of_tabs(True)
         view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        view.set_show_line_numbers(True)
         view.set_left_margin(8)
         view.set_right_margin(12)
         view.set_top_margin(6)
         view.set_bottom_margin(8)
+        view.set_hexpand(True)
+        view.set_vexpand(True)
+        view.set_has_tooltip(True)
+        view.connect("query-tooltip", self._on_query_tooltip)
+        self._text_view = view
+        self._source_buffer = buffer
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         scroller.set_child(view)
-        scroller.set_hexpand(True)
         scroller.set_vexpand(True)
-        scroller.set_min_content_width(240)
-        scroller.set_min_content_height(320)
+        scroller.set_min_content_width(360)
+        panel.append(scroller)
 
-        self._text_editors[pid] = (buffer, view)
-        view.connect("map", lambda _v, packet_id=pid: self._sync_source_chips(packet_id))
-        buffer.connect("changed", lambda b, packet_id=pid: self._on_text_changed(b, packet_id))
-
-        focus = Gtk.EventControllerFocus()
-        focus.connect("enter", lambda _c, packet_id=pid: self._on_text_focus(packet_id))
-        view.add_controller(focus)
-
+        buffer.connect("changed", self._on_body_changed)
+        buffer.connect("insert-text", self._on_insert_text)
         key = Gtk.EventControllerKey()
-        key.connect(
-            "key-pressed",
-            lambda c, k, code, state, packet_id=pid: self._on_text_key(
-                c, k, code, state, packet_id
-            ),
-        )
+        key.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        key.connect("key-pressed", self._on_key)
         view.add_controller(key)
-        self._setup_drop(view)
-        self._setup_paste(view)
-
-        if _is_markdown(fmt):
-            preview = self._make_preview(pid)
-            self._text_previews[pid] = preview
-            self._preview_texts[pid] = text
-            # ``map`` normally loads the first document, but a rebuild can
-            # happen while the preview is already mapped.  Always schedule a
-            # fresh load as well so a saved/reloaded text packet cannot leave
-            # stale HTML from the previous draft on screen.
-            GLib.idle_add(self._flush_preview, pid)
-
-            preview_scroller = Gtk.ScrolledWindow()
-            preview_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-            preview_scroller.set_child(preview)
-            preview_scroller.set_hexpand(True)
-            preview_scroller.set_vexpand(True)
-            preview_scroller.set_min_content_width(240)
-            preview_scroller.set_min_content_height(320)
-
-            split = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
-            split.set_homogeneous(True)
-            split.append(scroller)
-            split.append(preview_scroller)
-            box.append(split)
-        else:
-            box.append(scroller)
-
+        target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+        target.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        target.connect("drop", self._on_drop_files)
+        view.add_controller(target)
         if getattr(self.app.config, "vim_mode", False):
-            status = Gtk.Label(label="-- NORMAL --", xalign=0)
-            status.add_css_class("multae-vim-status")
-            status.set_hexpand(True)
-            status.set_selectable(True)
-            status.set_wrap(False)
-            status.set_tooltip_text("Vim 命令")
-            box.append(status)
-            self._vim_statuses[pid] = status
-            self._vim_engines[pid] = VimEngine(
+            self._vim = VimEngine(
                 view,
-                on_status=lambda packet_id=pid: self._update_vim_status(packet_id),
-                on_save=lambda packet_id=pid: self._save_text(packet_id),
+                on_status=self._update_vim_status,
+                on_save=self._save_text,
                 on_quit=self._request_close,
                 on_force_quit=self._force_close,
-                on_reload=lambda force=False, packet_id=pid: self._reload_text_packet(
-                    packet_id, force
-                ),
+                on_reload=lambda force=False: self.reload_if_changed(force=force),
             )
+            self._update_vim_status()
+        return panel
 
-        return box
+    def _build_preview_panel(self) -> Gtk.Widget:
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        panel.add_css_class("multae-panel")
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        head.add_css_class("multae-editor-head")
+        title = Gtk.Label(label="预览", xalign=0)
+        title.add_css_class("multae-title")
+        head.append(title)
+        self._preview_hint = Gtk.Label(xalign=1)
+        self._preview_hint.add_css_class("multae-sub")
+        self._preview_hint.set_hexpand(True)
+        head.append(self._preview_hint)
+        panel.append(head)
+        self._preview_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self._preview_container.set_hexpand(True)
+        self._preview_container.set_vexpand(True)
+        self._preview = self._make_preview()
+        self._preview_container.append(self._preview)
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_child(self._preview_container)
+        scroller.set_hexpand(True)
+        scroller.set_vexpand(True)
+        scroller.set_min_content_width(320)
+        panel.append(scroller)
+        return panel
 
-    def _on_text_focus(self, packet_id: int) -> None:
-        self._active_text_pid = packet_id
-        self._text_packet_id = packet_id
-        pair = self._text_editors.get(packet_id)
-        if pair is not None:
-            self._source_buffer, self._source_view = pair
-        self._vim = self._vim_engines.get(packet_id)
-        self._vim_status = self._vim_statuses.get(packet_id)
+    def _build_pool_panel(self) -> Gtk.Widget:
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        panel.add_css_class("multae-pool")
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        label = Gtk.Label(label="资源池", xalign=0)
+        label.add_css_class("multae-title")
+        head.append(label)
+        head.append(self._dim("点击媒体插入 token"))
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        head.append(spacer)
+        for kind, text in (("image", "+ 图片"), ("video", "+ 视频"), ("file", "+ 文件")):
+            button = Gtk.Button(label=text)
+            button.connect("clicked", lambda _b, k=kind: self._choose_media(k))
+            head.append(button)
+        panel.append(head)
+        self._pool_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self._pool_box.add_css_class("multae-pool-items")
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        scroller.set_child(self._pool_box)
+        scroller.set_min_content_height(92)
+        panel.append(scroller)
+        return panel
 
-    def _sync_source_chips(self, packet_id: int) -> None:
-        """把源码里的 ``{{multae:N}}`` 锚点变成紧凑的媒体块。
+    @staticmethod
+    def _dim(text: str) -> Gtk.Label:
+        label = Gtk.Label(label=text, xalign=0)
+        label.add_css_class("multae-sub")
+        return label
 
-        文本本身仍保留锚点；用 invisible tag 隐藏它，并在同一位置放一个
-        Gtk.TextChildAnchor 子控件。这样源码依然是可编辑的纯文本，只是
-        媒体位置显示成缩略图/占位块，渲染仍由右侧预览负责。
-        """
-        pair = self._text_editors.get(packet_id)
-        if pair is None or self.reader is None:
-            return
-        buffer, view = pair
-        tag = self._source_tags.get(packet_id)
-        if tag is None:
-            tag = buffer.create_tag("multae-embed-anchor", invisible=True)
-            self._source_tags[packet_id] = tag
-        text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-        for match in _EMBED_RE.finditer(text):
-            media_id = int(match.group(1))
-            # A token whose media packet is gone must stay visible: hiding it
-            # would turn it into an undeletable invisible anchor.
-            if self._packet(media_id) is None:
-                continue
-            start = buffer.get_iter_at_offset(match.start())
-            end = buffer.get_iter_at_offset(match.end())
-            if start.has_tag(tag):
-                continue
-            buffer.apply_tag(tag, start, end)
-            anchor = buffer.create_child_anchor(start)
-            chip = self._build_source_chip(
-                packet_id, int(match.group(1)), match.group(2) or ""
-            )
-            view.add_child_at_anchor(chip, anchor)
-            self._source_chips.setdefault(packet_id, []).append(chip)
-        buffer.set_modified(False)
-
-    def _media_title(self, media_id: int) -> str:
-        """Return a human title for a media packet, without exposing ids.
-
-        The wire format deliberately has no media ids.  The number used while
-        editing is a session-only presentation id; it must never leak into the
-        chip, status bar or preview.
-        """
-        packet = self._packet(media_id)
-        if self.reader is not None and getattr(self.reader, "version", 0) == multae.VERSION_V1:
-            index = media_id - 2
-            if 0 <= index < len(getattr(self.reader, "_v1_media", ())):
-                title = (self.reader._v1_media[index].title or "").strip()
-                if title:
-                    return title
-        fmt = self.reader.format_of(packet) if packet is not None else ""
-        if fmt.startswith("image/"):
-            return "图片"
-        if fmt.startswith("video/"):
-            return "视频"
-        if fmt.startswith("audio/"):
-            return "音频"
-        return "文件"
-
-    def _build_source_chip(self, packet_id: int, media_id: int, meta: str) -> Gtk.Widget:
-        assert self.reader is not None
-        packet = self._packet(media_id)
-        fmt = self.reader.format_of(packet) if packet is not None else ""
-        chip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
-        chip.add_css_class("multae-source-chip")
-        chip.set_can_focus(False)
-        chip.set_size_request(220, -1)
-        if fmt.startswith(_IMAGE_PREFIXES) and packet is not None:
-            try:
-                texture = Gdk.Texture.new_from_bytes(
-                    GLib.Bytes.new(self.reader.read_packet(media_id))
-                )
-                picture = Gtk.Picture.new_for_paintable(texture)
-                picture.set_size_request(72, 48)
-                picture.set_content_fit(Gtk.ContentFit.COVER)
-                picture.add_css_class("multae-source-thumb")
-                chip.append(picture)
-            except Exception:
-                chip.append(Gtk.Image.new_from_icon_name("image-x-generic-symbolic"))
-            label = "图片"
-        elif fmt.startswith(_VIDEO_PREFIXES):
-            icon = Gtk.Image.new_from_icon_name("video-x-generic-symbolic")
-            icon.set_pixel_size(28)
-            chip.append(icon)
-            label = "视频"
-        elif fmt.startswith(_AUDIO_PREFIXES):
-            icon = Gtk.Image.new_from_icon_name("audio-x-generic-symbolic")
-            icon.set_pixel_size(28)
-            chip.append(icon)
-            label = "音频"
-        else:
-            icon = Gtk.Image.new_from_icon_name("text-x-generic-symbolic")
-            icon.set_pixel_size(28)
-            chip.append(icon)
-            label = "文件"
-        text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        text_box.set_hexpand(True)
-        name = Gtk.Label(label=self._media_title(media_id), xalign=0)
-        name.add_css_class("multae-source-label")
-        text_box.append(name)
-        detail = fmt or "未知类型"
-        if meta:
-            detail += f" · {meta}"
-        meta_label = Gtk.Label(label=detail, xalign=0)
-        meta_label.add_css_class("multae-source-meta")
-        meta_label.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
-        meta_label.set_max_width_chars(24)
-        text_box.append(meta_label)
-        chip.append(text_box)
-        chip.set_tooltip_text("拖动调整媒体顺序")
-        drag_source = Gtk.DragSource.new()
-        drag_source.set_actions(Gdk.DragAction.MOVE)
-        drag_source.connect(
-            "prepare",
-            lambda _source, _x, _y, m=media_id: self._source_chip_content(m),
-        )
-        drag_source.connect(
-            "drag-begin",
-            lambda _source, _drag, c=chip: c.add_css_class("dragging"),
-        )
-        drag_source.connect(
-            "drag-end",
-            lambda _source, _drag, _delete, c=chip: c.remove_css_class("dragging"),
-        )
-        chip.add_controller(drag_source)
-        drop_target = Gtk.DropTarget.new(GObject.TYPE_INT, Gdk.DragAction.MOVE)
-        drop_target.connect(
-            "drop",
-            lambda _target, value, _x, _y, p=packet_id, m=media_id: self._on_source_chip_drop(
-                p, m, value
-            ),
-        )
-        chip.add_controller(drop_target)
-
-        remove = Gtk.Button(label="×")
-        remove.add_css_class("flat")
-        remove.add_css_class("multae-source-remove")
-        remove.set_tooltip_text("从正文移除这个媒体块")
-        remove.connect(
-            "clicked",
-            lambda _b, p=packet_id, m=media_id: self._delete_embed_token(p, m),
-        )
-        chip.append(remove)
-        return chip
-
-    def _source_chip_content(self, media_id: int):
-        # Deliberately not text/plain: GtkSourceView has its own text drop
-        # target, and a string payload would be inserted as the bare id.
-        value = GObject.Value()
-        value.init(GObject.TYPE_INT)
-        value.set_int(int(media_id))
-        return Gdk.ContentProvider.new_for_value(value)
-
-    def _on_source_chip_drop(self, packet_id: int, media_id: int, value) -> bool:
+    # -- document -----------------------------------------------------
+    def _load_reader(self) -> None:
+        if self.reader is not None:
+            self.reader.close()
+            self.reader = None
         try:
-            source_id = int(value)
-        except (TypeError, ValueError):
+            reader = multae.MultaeReader(self.path)
+        except Exception as exc:
+            self._error_text = str(exc)
+            self._set_status(f"无法读取：{exc}")
+            return
+        self.reader = reader
+        self._error_text = ""
+        try:
+            is_v1 = getattr(reader, "version", 0) == multae.VERSION_V1
+            text_packets = []
+            media_packets = []
+            for packet in reader.packets:
+                fmt = reader.format_of(packet)
+                if is_v1:
+                    # Wire v1 stores the single body as packet 1.  A text/*
+                    # attachment is a MEDIA packet, not part of the body.
+                    is_body = packet.packet_id == 1
+                else:
+                    # v0 has no kind tag: a text packet is body only when it
+                    # is not explicitly an attachment/media role.
+                    role = reader.role_of(packet)
+                    is_body = _is_text(fmt) and role not in ("attachment", "media")
+                (text_packets if is_body else media_packets).append(packet)
+            parts: list[str] = []
+            for packet in text_packets:
+                parts.append(reader.read_packet(packet.packet_id).decode("utf-8"))
+            raw_text = "".join(parts)
+            if text_packets:
+                self._body_format = reader.format_of(text_packets[0])
+            else:
+                self._body_format = "text/markdown"
+            old_to_item: dict[int, _PoolItem] = {}
+            v1_media = tuple(getattr(reader, "_v1_media", ()))
+            for packet in media_packets:
+                mime = reader.format_of(packet)
+                title = ""
+                role = reader.role_of(packet)
+                meta = ""
+                if getattr(reader, "version", 0) == multae.VERSION_V1:
+                    record = v1_media[packet.packet_id - 2] if packet.packet_id >= 2 else None
+                    if record is not None:
+                        title = record.title
+                        role = record.role or role
+                        meta = record.meta
+                old_to_item[packet.packet_id] = _PoolItem(
+                    0,
+                    reader.read_packet(packet.packet_id),
+                    mime,
+                    title or _kind_label(mime),
+                    role,
+                    meta,
+                )
+            referenced: list[int] = []
+            seen: set[int] = set()
+            for match in _TOKEN_RE.finditer(raw_text):
+                packet_id = int(match.group(1))
+                if packet_id in old_to_item and packet_id not in seen:
+                    seen.add(packet_id)
+                    referenced.append(packet_id)
+            order = referenced + [
+                packet.packet_id
+                for packet in media_packets
+                if packet.packet_id not in seen
+            ]
+            old_to_new = {old: new for new, old in enumerate(order, 1)}
+            pool: dict[int, _PoolItem] = {}
+            for old, new in old_to_new.items():
+                item = old_to_item[old]
+                item.media_id = new
+                pool[new] = item
+
+            def repl(match: re.Match[str]) -> str:
+                packet_id = int(match.group(1))
+                new = old_to_new.get(packet_id)
+                if new is None:
+                    return match.group(0)
+                item = pool[new]
+                if match.group(2) and not item.meta:
+                    item.meta = match.group(2)
+                return "{{multae:" + str(new) + "}}"
+
+            text = _TOKEN_RE.sub(repl, raw_text)
+            self._pool = pool
+            self._next_media_id = (max(pool) + 1) if pool else 1
+            self._set_body_text(text)
+            self._saved_text = text
+            self._saved_pool_sig = self._pool_signature()
+            self._loaded_mtime_ns = self._mtime()
+            self.dirty = False
+            self._rebuild_pool()
+            self._refresh_highlights()
+            self._update_dirty()
+            self._preview_text = text
+            self._preview_stale = False
+            self._load_preview_html()
+            self._set_status(
+                f"{len(reader.packets)} 个 packet · {len(pool)} 个媒体"
+            )
+        except Exception as exc:
+            self._error_text = str(exc)
+            self._set_status(f"读取文档失败：{exc}")
+
+    def _set_body_text(self, text: str) -> None:
+        if self._source_buffer is None:
+            return
+        self._loading = True
+        try:
+            self._source_buffer.set_text(text)
+            self._source_buffer.place_cursor(self._source_buffer.get_start_iter())
+        finally:
+            self._loading = False
+        if self._format_label is not None:
+            self._format_label.set_text(
+                f"{self._body_format} · {_human_size(len(text.encode('utf-8')))}"
+            )
+
+    def _mtime(self) -> int | None:
+        try:
+            return self.path.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def _watch_file(self) -> None:
+        try:
+            monitor = Gio.File.new_for_path(str(self.path)).monitor_file(
+                Gio.FileMonitorFlags.NONE, None
+            )
+        except Exception:
+            return
+        self._monitor = monitor
+        monitor.connect("changed", self._on_file_changed)
+
+    def _on_file_changed(self, *_args) -> None:
+        if self._saving or self._monitor_timer is not None:
+            return
+        self._monitor_timer = GLib.timeout_add(250, self._reload_if_clean)
+
+    def _reload_if_clean(self) -> bool:
+        self._monitor_timer = None
+        if not self.dirty:
+            self.reload_if_changed()
+        return False
+
+    def reload_if_changed(self, *, force: bool = False) -> bool:
+        if self.dirty:
+            self._set_status("有未保存修改，未重新载入")
             return False
-        if source_id == media_id:
+        mtime = self._mtime()
+        if not force and mtime is not None and mtime == self._loaded_mtime_ns:
             return False
-        self._reorder_embed_tokens(source_id, media_id)
+        self._load_reader()
         return True
 
-    def _delete_embed_token(self, packet_id: int, media_id: int) -> None:
-        self._remove_embed(media_id)
-
-    def _remove_embed(self, media_id: int) -> None:
-        """Remove every inline reference and delete the media packet itself."""
-        if not media_id:
-            return
-        packet = self._packet(media_id)
-        if packet is not None and _is_text(self.reader.format_of(media_id)):
-            return
-
-        target_id = self._text_packet_id
-        token_re = re.compile(r"\{\{multae:%d(?:\|[^{}]*)?\}\}" % media_id)
-        raw_texts: dict[int, str] = {}
-        texts: dict[int, str] = {}
-        changed = False
-        for text_packet in self.reader.packets:
-            pid = text_packet.packet_id
-            if not _is_text(self.reader.format_of(pid)):
-                continue
-            pair = self._text_editors.get(pid)
-            if pair is not None:
-                buffer, _view = pair
-                text = buffer.get_text(
-                    buffer.get_start_iter(), buffer.get_end_iter(), True
-                )
-            else:
-                text = self._original_text(text_packet)
-            raw_texts[pid] = text
-            new_text = token_re.sub("", text)
-            changed = changed or new_text != text
-            texts[pid] = new_text
-
-        if packet is None and not changed:
-            self.app.status.set_text("找不到媒体")
-            return
-
-        try:
-            # Persist unsaved text before deleting from disk.  Otherwise the
-            # delete rewrites the container from the old text packet and the
-            # user's last keystrokes disappear.
-            for pid, text in raw_texts.items():
-                current = self._packet(pid)
-                if current is not None and text != self._original_text(current):
-                    multae.replace_packet(self.path, pid, data=text.encode("utf-8"))
-            if packet is None or getattr(self.reader, "version", 0) != multae.VERSION_V1:
-                # v0 delete_packet keeps the remaining packets verbatim and
-                # has no notion of inline anchors, so strip the token first.
-                # A missing packet also needs the same cleanup in both versions.
-                for pid, text in texts.items():
-                    current = self._packet(pid)
-                    if current is not None and text != self._original_text(current):
-                        multae.replace_packet(self.path, pid, data=text.encode("utf-8"))
-            if packet is not None:
-                # v1 delete_packet removes the media and its anchors; it is
-                # also safe for v0 now that the token has been stripped.
-                multae.delete_packet(self.path, media_id)
-        except Exception as exc:
-            self.app._error(f"删除媒体失败：{exc}")
-            return
-
-        self._pending_external = None
-        self._load_reader()
-        if target_id is not None:
-            text_packets = [
-                item
-                for item in self.reader.packets
-                if _is_text(self.reader.format_of(item))
-            ]
-            if text_packets:
-                self._select_packet(text_packets[0].packet_id)
-        self._update_dirty()
-        self.app.status.set_text("已移除媒体")
-
-    def _on_text_changed(self, _buffer, packet_id: int) -> None:
-        pair = self._text_editors.get(packet_id)
-        if pair is None or self.reader is None:
-            return
-        buffer, _view = pair
-        packet = self._packet(packet_id)
-        if packet is None:
-            return
-        text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-        original = self._original_text(packet)
-        if text == original:
-            self._drafts.pop(packet_id, None)
-        else:
-            self._drafts[packet_id] = text
-        self._update_dirty()
-        if packet_id in self._text_previews:
-            self._schedule_preview(text, packet_id)
-
-    def _schedule_preview(self, text: str, packet_id: int) -> None:
-        self._preview_texts[packet_id] = text
-        if not self._auto_preview:
-            self._preview_stale.add(packet_id)
-            self._update_preview_controls()
-            return
-        timer = self._preview_timers.pop(packet_id, None)
-        if timer is not None:
-            GLib.source_remove(timer)
-        self._preview_timers[packet_id] = GLib.timeout_add(
-            280, lambda: self._flush_preview(packet_id)
+    def _pool_signature(self) -> tuple:
+        return tuple(
+            (item.media_id, item.mime, item.title, item.role, item.meta, len(item.data))
+            for item in sorted(self._pool.values(), key=lambda value: value.media_id)
         )
 
-    def _make_preview(self, packet_id: int) -> WebKit.WebView:
-        preview = WebKit.WebView()
-        preview.set_hexpand(True)
-        preview.set_vexpand(True)
-        manager = preview.get_user_content_manager()
-        manager.register_script_message_handler("copyCode")
-        manager.register_script_message_handler("openLink")
-        manager.register_script_message_handler("multae")
-        manager.connect("script-message-received::copyCode", self._on_copy_code)
-        manager.connect("script-message-received::openLink", self._on_open_link)
-        manager.connect("script-message-received::multae", self._on_multae_message)
-        preview.connect("map", lambda _w, pid=packet_id: self._on_preview_map(pid))
-        preview.connect("decide-policy", self._on_decide_policy)
-        return preview
+    def _on_body_changed(self, _buffer) -> None:
+        if self._loading:
+            return
+        self._refresh_highlights()
+        self._update_dirty()
+        self._schedule_preview()
 
-    def _load_preview_html(self, packet_id: int) -> bool:
-        preview = self._text_previews.get(packet_id)
-        text = self._preview_texts.get(packet_id)
-        if preview is not None and text is not None:
-            preview.load_html(self._render_text(text), None)
-        return False
-
-    def _flush_preview(self, packet_id: int) -> bool:
-        self._preview_timers.pop(packet_id, None)
-        self._preview_stale.discard(packet_id)
+    def _update_dirty(self) -> None:
+        if self._source_buffer is None:
+            return
+        text = self._source_buffer.get_text(
+            self._source_buffer.get_start_iter(),
+            self._source_buffer.get_end_iter(),
+            True,
+        )
+        self.dirty = text != self._saved_text or self._pool_signature() != self._saved_pool_sig
+        if self._save_button is not None:
+            self._save_button.set_sensitive(self.reader is not None)
+        if self.on_title_changed is not None:
+            self.on_title_changed(self.tab_title())
         self._update_preview_controls()
-        preview = self._text_previews.get(packet_id)
-        text = self._preview_texts.get(packet_id)
-        if preview is None or text is None:
+
+    # -- tokens and editing -------------------------------------------
+    def _tokens(self, text: str):
+        for match in _TOKEN_RE.finditer(text):
+            yield match, int(match.group(1)), match.group(2)
+
+    def _token_at_offset(self, offset: int) -> tuple[int, str, bool] | None:
+        if self._source_buffer is None:
+            return None
+        text = self._source_buffer.get_text(
+            self._source_buffer.get_start_iter(),
+            self._source_buffer.get_end_iter(),
+            True,
+        )
+        for match, media_id, suffix in self._tokens(text):
+            if match.start() <= offset < match.end():
+                return media_id, match.group(0), suffix is None and media_id in self._pool
+        return None
+
+    def _refresh_highlights(self, *_args) -> None:
+        if self._source_buffer is None:
+            return
+        buffer = self._source_buffer
+        start, end = buffer.get_bounds()
+        buffer.remove_tag_by_name("multae-token-valid", start, end)
+        buffer.remove_tag_by_name("multae-token-invalid", start, end)
+        text = buffer.get_text(start, end, True)
+        for match, media_id, suffix in self._tokens(text):
+            tag = (
+                "multae-token-valid"
+                if suffix is None and media_id in self._pool
+                else "multae-token-invalid"
+            )
+            buffer.apply_tag_by_name(
+                tag,
+                buffer.get_iter_at_offset(match.start()),
+                buffer.get_iter_at_offset(match.end()),
+            )
+
+    def _on_query_tooltip(self, _view, x, y, _keyboard, tooltip) -> bool:
+        if self._text_view is None or self._source_buffer is None:
             return False
-        # WebKitGTK sometimes keeps displaying the previous document after a
-        # rapid edit/undo sequence, even though load_html() was called on the
-        # same view.  Replacing the view guarantees that the old document (and
-        # its stale tokens) cannot survive the refresh.
-        parent = preview.get_parent()
-        if parent is not None:
-            replacement = self._make_preview(packet_id)
-            parent.set_child(replacement)
-            self._text_previews[packet_id] = replacement
-            GLib.idle_add(self._load_preview_html, packet_id)
-        else:
-            self._load_preview_html(packet_id)
-        return False
-
-    def _on_preview_map(self, packet_id: int) -> None:
-        timer = self._preview_timers.pop(packet_id, None)
-        if timer is not None:
-            GLib.source_remove(timer)
-        if not self._auto_preview and packet_id in self._preview_stale:
-            return
-        self._load_preview_html(packet_id)
-
-    def _render_text(self, text: str) -> str:
-        embeds: dict[int, tuple[str, bytes]] = {}
-        if self.reader is not None:
-            for match in _EMBED_RE.finditer(text):
-                packet_id = int(match.group(1))
-                if packet_id in embeds:
-                    continue
-                packet = self._packet(packet_id)
-                if packet is None:
-                    continue
+        location = self._text_view.get_iter_at_location(x, y)
+        if isinstance(location, tuple):
+            location = location[1]
+        if location is None:
+            return False
+        found = self._token_at_offset(location.get_offset())
+        if found is None:
+            return False
+        media_id, token, valid = found
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        if valid:
+            item = self._pool[media_id]
+            box.append(self._dim(f"资源 #{media_id} · {item.display_title}"))
+            box.append(self._dim(f"{item.mime} · {_human_size(len(item.data))}"))
+            if item.kind == "image":
                 try:
-                    embeds[packet_id] = (
-                        self.reader.format_of(packet),
-                        self.reader.read_packet(packet_id),
+                    picture = Gtk.Picture.new_for_paintable(
+                        Gdk.Texture.new_from_bytes(GLib.Bytes.new(item.data))
                     )
+                    picture.set_size_request(180, 120)
+                    picture.set_can_shrink(True)
+                    box.append(picture)
                 except Exception:
-                    continue
-        return render_document(text, embeds)
+                    pass
+            elif item.kind == "video":
+                box.append(self._dim("视频将在预览中内嵌播放"))
+        else:
+            label = Gtk.Label(label=f"非法 token：{token}（资源池中没有这个编号）", xalign=0)
+            label.set_wrap(True)
+            label.add_css_class("multae-token-invalid")
+            box.append(label)
+        tooltip.set_custom(box)
+        return True
 
-    def _on_text_key(self, _controller, keyval, _keycode, state, packet_id: int) -> bool:
-        if keyval == Gdk.KEY_s and (state & Gdk.ModifierType.CONTROL_MASK):
-            self._save_text(packet_id)
-            return True
+    def _on_insert_text(self, _buffer, location, text, _length) -> None:
+        if self._loading or not text:
+            return
+        start = location.get_offset()
+        end = start + len(text)
+        generation = self._recent_generation + 1
+        self._recent_generation = generation
+
+        def apply() -> bool:
+            if (
+                generation != self._recent_generation
+                or self._source_buffer is None
+                or self._recent_tag is None
+            ):
+                return False
+            buffer = self._source_buffer
+            buffer.remove_tag(self._recent_tag, buffer.get_start_iter(), buffer.get_end_iter())
+            buffer.apply_tag(
+                self._recent_tag,
+                buffer.get_iter_at_offset(max(0, start)),
+                buffer.get_iter_at_offset(max(0, end)),
+            )
+            GLib.timeout_add(1200, lambda: self._clear_recent(generation))
+            return False
+
+        GLib.idle_add(apply)
+
+    def _clear_recent(self, generation: int) -> bool:
+        if generation != self._recent_generation or self._source_buffer is None:
+            return False
+        if self._recent_tag is not None:
+            buffer = self._source_buffer
+            buffer.remove_tag(
+                self._recent_tag, buffer.get_start_iter(), buffer.get_end_iter()
+            )
         return False
 
-    # -- 图片 / 视频 / 附件 -------------------------------------------
-    def _build_image_block(self, packet: multae.PacketInfo, fmt: str) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        try:
-            data = self.reader.read_packet(packet.packet_id)
-            texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
-            picture = Gtk.Picture.new_for_paintable(texture)
-            picture.set_can_shrink(True)
-            picture.set_size_request(-1, 320)
-            box.append(picture)
-        except Exception as exc:
-            box.append(self._dim(f"无法预览图片：{exc}"))
-        box.append(self._media_actions(packet, fmt))
-        return box
-
-    def _build_video_block(self, packet: multae.PacketInfo, fmt: str) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        target = self._tmpdir / f"video-{packet.packet_id}{_suffix_for(fmt)}"
-        try:
-            self.reader.extract(packet.packet_id, target)
-            media = Gtk.MediaFile.new_for_filename(str(target))
-            video = Gtk.Video.new_for_media_stream(media)
-            video.set_autoplay(False)
-            video.set_loop(False)
-            video.set_size_request(-1, 280)
-            video.set_hexpand(True)
-            controls = Gtk.MediaControls(media_stream=media)
-            controls.set_hexpand(True)
-            box.append(video)
-            box.append(controls)
-            self._media_players.append((video, controls, media))
-        except Exception as exc:
-            box.append(self._dim(f"无法播放视频：{exc}"))
-        box.append(self._media_actions(packet, fmt))
-        return box
-
-    def _build_attachment_block(self, packet: multae.PacketInfo, fmt: str) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        if fmt.startswith(_AUDIO_PREFIXES):
-            icon_name = "audio-x-generic-symbolic"
-        elif fmt.startswith(_IMAGE_PREFIXES):
-            icon_name = "image-x-generic-symbolic"
+    def _on_key(self, _controller, keyval, _keycode, state) -> bool:
+        ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+        alt = bool(state & Gdk.ModifierType.ALT_MASK)
+        name = Gdk.keyval_name(keyval) or ""
+        if ctrl and name.lower() == "s":
+            self._save_text()
+            return True
+        if ctrl and name.lower() == "v" and not alt:
+            self._paste_clipboard()
+            return True
+        if self._vim is None:
+            return False
+        if name in ("Escape", "Return", "BackSpace", "Delete", "Tab"):
+            key = name
         else:
-            icon_name = "text-x-generic-symbolic"
-        button = Gtk.Button()
-        button.add_css_class("flat")
-        button.add_css_class("multae-attachment")
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        image = Gtk.Image.new_from_icon_name(icon_name)
-        image.set_pixel_size(42)
-        row.append(image)
-        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        text.append(Gtk.Label(label=f"{fmt} · {_human_size(packet.length)}", xalign=0))
-        hint = Gtk.Label(label="点击用外部程序打开", xalign=0)
-        hint.add_css_class("multae-sub")
-        text.append(hint)
-        row.append(text)
-        button.set_child(row)
-        button.connect("clicked", lambda _b, p=packet: self._open_packet_external(p))
-        box.append(button)
-        return box
+            code = Gdk.keyval_to_unicode(keyval)
+            key = chr(code) if code else name
+        handled = self._vim.handle_key(key, ctrl=ctrl, alt=alt)
+        if handled:
+            self._update_vim_status()
+        return handled
 
-    def _media_actions(self, packet: multae.PacketInfo, fmt: str) -> Gtk.Widget:
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        button = Gtk.Button(label="用外部程序打开")
-        button.connect("clicked", lambda _b, p=packet: self._open_packet_external(p))
-        row.append(button)
-        apply_button = Gtk.Button(label="应用外部修改")
-        apply_button.set_tooltip_text("把外部程序修改后的临时文件写回这个 packet")
-        apply_button.set_sensitive(False)
-        apply_button.connect("clicked", lambda _b: self._apply_external())
-        row.append(apply_button)
-        self._apply_buttons[packet.packet_id] = apply_button
-        hint = Gtk.Label(label=f"{fmt} · {_human_size(packet.length)}", xalign=1)
-        hint.add_css_class("multae-sub")
-        hint.set_hexpand(True)
-        row.append(hint)
-        return row
+    def _update_vim_status(self) -> None:
+        if self._vim_status is not None and self._vim is not None:
+            self._vim_status.set_text(self._vim.status_text())
 
-    # -- 添加内容 -----------------------------------------------------
-    def _add_text_packet(self) -> None:
+    def _paste_clipboard(self) -> None:
+        clipboard = self._text_view.get_clipboard() if self._text_view else None
+        if clipboard is None:
+            return
+        formats = clipboard.get_formats()
+        if formats.contain_gtype(Gdk.FileList):
+            clipboard.read_value_async(
+                Gdk.FileList, GLib.PRIORITY_DEFAULT, None, self._on_paste_files
+            )
+            return
+        clipboard.read_texture_async(None, self._on_paste_texture)
+
+    def _on_paste_texture(self, clipboard, result) -> None:
+        texture = None
         try:
-            if self.reader is None or not self.reader.packets:
-                # An empty v1 document has no TEXT packet to append to.  Write
-                # one minimal text packet directly instead of relying on the
-                # empty-payload append path, which intentionally writes zero
-                # packets for an empty container.
-                multae.write_v1_document(self.path, "\n", [], atomic=True)
-            else:
-                multae.append_packet(
-                    self.path, data=b"", format="text/markdown", role="body"
+            texture = clipboard.read_texture_finish(result)
+        except Exception:
+            texture = None
+        if texture is not None:
+            target = self._tmpdir / f"paste-{self._next_media_id}.png"
+            try:
+                texture.save_to_png(str(target))
+                self._add_media_from_bytes(
+                    target.read_bytes(), "image/png", "粘贴的图片"
                 )
+            except Exception as exc:
+                self._set_status(f"粘贴图片失败：{exc}")
+            return
+        clipboard.read_text_async(None, self._on_paste_text)
+
+    def _on_paste_text(self, clipboard, result) -> None:
+        try:
+            text = clipboard.read_text_finish(result)
+        except Exception:
+            text = None
+        if text and self._source_buffer is not None:
+            self._source_buffer.insert_at_cursor(text)
+            self._text_view.grab_focus() if self._text_view else None
+
+    def _on_paste_files(self, clipboard, result) -> None:
+        try:
+            values = clipboard.read_value_finish(result)
+            files = values.get_files()
+        except Exception:
+            return
+        for file in files:
+            self._append_gio_file(file)
+
+    def _on_drop_files(self, _target, value, _x: float, _y: float) -> bool:
+        try:
+            files = value.get_files()
+        except Exception:
+            return False
+        for file in files:
+            self._append_gio_file(file)
+        return bool(files)
+
+    def _append_gio_file(self, file: Gio.File) -> int | None:
+        path = file.get_path()
+        if not path:
+            return None
+        try:
+            data = Path(path).read_bytes()
         except Exception as exc:
-            self.app._error(f"添加文本 packet 失败：{exc}")
+            self._set_status(f"读取文件失败：{exc}")
+            return None
+        mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        return self._add_media_from_bytes(data, mime, Path(path).name)
+
+    def _append_media(self, data: bytes, mime: str, title: str = "") -> int | None:
+        return self._add_media_from_bytes(data, mime, title)
+
+    def _add_media_from_bytes(self, data: bytes, mime: str, title: str = "") -> int | None:
+        if self._source_buffer is None:
+            return None
+        if not data:
+            self._set_status("媒体为空")
+            return None
+        media_id = self._next_media_id
+        self._next_media_id += 1
+        self._pool[media_id] = _PoolItem(
+            media_id, data, mime, title or _kind_label(mime), "cover"
+        )
+        self._rebuild_pool()
+        self._insert_media_token(media_id)
+        self._update_dirty()
+        self._schedule_preview()
+        return media_id
+
+    def _insert_media_token(self, media_id: int) -> None:
+        if self._source_buffer is None or media_id not in self._pool:
             return
-        self._load_reader()
-        if self.reader is None or not self.reader.packets:
+        self._source_buffer.insert_at_cursor("{{multae:" + str(media_id) + "}}")
+        if self._text_view is not None:
+            self._text_view.grab_focus()
+        self._set_status(f"已插入资源 #{media_id}")
+
+    def _remove_media_from_pool(self, media_id: int) -> None:
+        if media_id not in self._pool:
             return
-        text_packets = [
-            packet
-            for packet in self.reader.packets
-            if _is_text(self.reader.format_of(packet))
-        ]
-        if not text_packets:
+        del self._pool[media_id]
+        self._rebuild_pool()
+        self._refresh_highlights()
+        self._update_dirty()
+        self._schedule_preview()
+        self._set_status(f"已从资源池移除 #{media_id}；正文 token 现在为非法")
+
+    # -- resource pool ------------------------------------------------
+    def _rebuild_pool(self) -> None:
+        if self._pool_box is None:
             return
-        packet_id = text_packets[-1].packet_id
-        self._select_packet(packet_id)
-        view = self._source_view
-        if view is not None:
-            view.grab_focus()
-        self.app.status.set_text("已添加正文")
+        while (child := self._pool_box.get_first_child()) is not None:
+            self._pool_box.remove(child)
+        if not self._pool:
+            self._pool_box.append(self._dim("还没有媒体"))
+            return
+        for media_id in sorted(self._pool):
+            self._pool_box.append(self._build_pool_card(self._pool[media_id]))
+
+    def _build_pool_card(self, item: _PoolItem) -> Gtk.Widget:
+        card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        card.add_css_class("multae-pool-card")
+        insert = Gtk.Button()
+        insert.add_css_class("multae-pool-insert")
+        insert.set_tooltip_text(f"在光标处插入 {{{{multae:{item.media_id}}}}}")
+        insert.connect("clicked", lambda _b, mid=item.media_id: self._insert_media_token(mid))
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        box.append(self._pool_preview(item))
+        labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        title = Gtk.Label(label=item.display_title, xalign=0)
+        title.add_css_class("multae-pool-title")
+        title.set_ellipsize(Pango.EllipsizeMode.END)
+        title.set_max_width_chars(18)
+        labels.append(title)
+        meta = Gtk.Label(
+            label=f"{_kind_label(item.mime)} · {_human_size(len(item.data))}", xalign=0
+        )
+        meta.add_css_class("multae-pool-meta")
+        labels.append(meta)
+        ident = Gtk.Label(label=f"{{{{multae:{item.media_id}}}}}", xalign=0)
+        ident.add_css_class("multae-pool-id")
+        labels.append(ident)
+        box.append(labels)
+        insert.set_child(box)
+        card.append(insert)
+        remove = Gtk.Button(label="×")
+        remove.add_css_class("multae-pool-remove")
+        remove.set_tooltip_text("从资源池移除")
+        remove.connect(
+            "clicked", lambda _b, mid=item.media_id: self._remove_media_from_pool(mid)
+        )
+        card.append(remove)
+        return card
+
+    def _pool_preview(self, item: _PoolItem) -> Gtk.Widget:
+        if item.kind == "image":
+            try:
+                picture = Gtk.Picture.new_for_paintable(
+                    Gdk.Texture.new_from_bytes(GLib.Bytes.new(item.data))
+                )
+                picture.add_css_class("multae-pool-thumb")
+                picture.set_size_request(86, 58)
+                picture.set_can_shrink(True)
+                return picture
+            except Exception:
+                pass
+        icon = {"video": "video-x-generic-symbolic", "audio": "audio-x-generic-symbolic"}.get(
+            item.kind, "text-x-generic-symbolic"
+        )
+        image = Gtk.Image.new_from_icon_name(icon)
+        image.set_pixel_size(36)
+        image.set_size_request(86, 58)
+        return image
 
     def _choose_media(self, kind: str) -> None:
-        dialog = Gtk.FileDialog()
-        dialog.set_modal(True)
+        kind_label = {"image": "图片", "video": "视频", "file": "文件"}.get(kind, "文件")
+        dialog = Gtk.FileDialog(title=f"选择{kind_label}")
+        filt = Gtk.FileFilter()
+        filt.set_name("媒体文件")
         if kind == "image":
-            dialog.set_title("选择图片")
-            file_filter = Gtk.FileFilter()
-            file_filter.set_name("图片")
-            file_filter.add_mime_type("image/*")
-            dialog.set_default_filter(file_filter)
-            filters = Gio.ListStore.new(Gtk.FileFilter)
-            filters.append(file_filter)
-            dialog.set_filters(filters)
+            filt.add_mime_type("image/*")
         elif kind == "video":
-            dialog.set_title("选择视频")
-            file_filter = Gtk.FileFilter()
-            file_filter.set_name("视频")
-            file_filter.add_mime_type("video/*")
-            dialog.set_default_filter(file_filter)
-            filters = Gio.ListStore.new(Gtk.FileFilter)
-            filters.append(file_filter)
-            dialog.set_filters(filters)
+            filt.add_mime_type("video/*")
         else:
-            dialog.set_title("选择文件")
-        dialog.open(self.get_root(), None, lambda d, result: self._on_file_chosen(d, result))
+            filt.add_pattern("*")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(filt)
+        dialog.set_filters(filters)
+        dialog.open(self.get_root(), None, self._on_media_chosen, kind)
 
-    def _on_file_chosen(self, dialog: Gtk.FileDialog, result) -> None:
+    def _on_media_chosen(self, dialog, result, kind: str) -> None:
         try:
             file = dialog.open_finish(result)
         except GLib.Error:
@@ -1150,474 +953,240 @@ class MultaeView(Gtk.Box):
         if file is not None:
             self._append_gio_file(file)
 
-    def _append_gio_file(self, file: Gio.File) -> None:
-        try:
-            path = file.get_path()
-            if path is not None:
-                data = Path(path).read_bytes()
-                name = Path(path).name
-            else:
-                ok, contents, _etag = file.load_contents(None)
-                if not ok:
-                    raise OSError("无法读取文件")
-                data = bytes(contents)
-                name = file.get_basename() or "file"
-            fmt = mimetypes.guess_type(name)[0]
-            if not fmt:
-                info = file.query_info(
-                    "standard::content-type", Gio.FileQueryInfoFlags.NONE, None
-                )
-                fmt = info.get_content_type()
-            if not fmt:
-                fmt = "application/octet-stream"
-        except Exception as exc:
-            self.app._error(f"读取文件失败：{exc}")
-            return
-        self._append_media(data, fmt)
+    # -- preview ------------------------------------------------------
+    def _make_preview(self) -> WebKit.WebView:
+        preview = WebKit.WebView()
+        preview.set_hexpand(True)
+        preview.set_vexpand(True)
+        manager = preview.get_user_content_manager()
+        for name in ("copyCode", "openLink", "multae"):
+            manager.register_script_message_handler(name)
+        manager.connect("script-message-received::copyCode", self._on_copy_code)
+        manager.connect("script-message-received::openLink", self._on_open_link)
+        manager.connect("script-message-received::multae", self._on_multae_message)
+        preview.connect("decide-policy", self._on_decide_policy)
+        return preview
 
-    def _append_media(self, data: bytes, fmt: str) -> None:
-        self._insert_media_at_cursor(data, fmt or "application/octet-stream")
+    def _embeds(self, text: str | None = None) -> tuple[dict[int, tuple[str, bytes]], dict[int, dict[str, str]]]:
+        embeds: dict[int, tuple[str, bytes]] = {}
+        options: dict[int, dict[str, str]] = {}
+        for media_id, item in self._pool.items():
+            if text is not None and not re.search(
+                r"\{\{multae:" + str(media_id) + r"\}\}", text
+            ):
+                continue
+            embeds[media_id] = (item.mime, item.data)
+            options[media_id] = _meta_options(item.meta)
+        return embeds, options
 
-    def _target_text_packet(self) -> int | None:
-        """返回当前应接收内联媒体的文本 packet。"""
-        if self._active_text_pid in self._text_editors:
-            return self._active_text_pid
-        if self._text_packet_id in self._text_editors:
-            return self._text_packet_id
-        if self._text_editors:
-            return next(reversed(self._text_editors))
-        # 空容器或只有媒体：先建一个文本 packet 作为正文。
-        try:
-            multae.append_packet(
-                self.path, data=b"", format="text/markdown", role="body"
+    def _render_text(self, text: str | None = None) -> str:
+        if text is None:
+            if self._source_buffer is None:
+                return render_document("")
+            text = self._source_buffer.get_text(
+                self._source_buffer.get_start_iter(),
+                self._source_buffer.get_end_iter(),
+                True,
             )
-        except Exception as exc:
-            self.app._error(f"添加文本 packet 失败：{exc}")
-            return None
-        self._load_reader()
-        text_packets = [
-            packet
-            for packet in (self.reader.packets if self.reader else [])
-            if _is_text(self.reader.format_of(packet))
-        ]
-        if not text_packets:
-            return None
-        packet_id = text_packets[-1].packet_id
-        self._select_packet(packet_id)
-        return packet_id
+        embeds, options = self._embeds(text)
+        return render_document(text, embeds, options)
 
-    def _insert_media_at_cursor(self, data: bytes, fmt: str) -> None:
-        packet_id = self._target_text_packet()
-        if packet_id is None:
+    def _schedule_preview(self) -> None:
+        if self._preview is None:
             return
-        pair = self._text_editors.get(packet_id)
-        if pair is None:
+        self._preview_stale = True
+        if not self._auto_preview:
+            self._update_preview_controls()
             return
-        buffer, view = pair
-        text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-        if packet_id == self._active_text_pid or packet_id == self._text_packet_id:
-            offset = buffer.get_iter_at_mark(buffer.get_insert()).get_offset()
-        else:
-            offset = len(text)
-        offset = max(0, min(offset, len(text)))
+        if self._preview_timer is not None:
+            GLib.source_remove(self._preview_timer)
+        self._preview_timer = GLib.timeout_add(280, self._flush_preview)
 
-        try:
-            multae.append_packet(
-                self.path, data=data, format=fmt, role="attachment"
-            )
-        except Exception as exc:
-            self.app._error(f"插入 {fmt or '文件'} 失败：{exc}")
-            return
-        try:
-            probe = multae.MultaeReader(self.path)
-            media_id = probe.packets[-1].packet_id if probe.packets else None
-            probe.close()
-        except Exception as exc:
-            self.app._error(f"读取新媒体 packet 失败：{exc}")
-            return
-        if media_id is None:
-            return
-
-        token = f"{{{{multae:{media_id}}}}}"
-        before, after = text[:offset], text[offset:]
-        prefix = ""
-        if before and not before.endswith("\n\n"):
-            prefix = "\n" if before.endswith("\n") else "\n\n"
-        suffix = ""
-        if after and not after.startswith("\n\n"):
-            suffix = "\n" if after.startswith("\n") else "\n\n"
-        insertion = prefix + token + suffix
-        new_text = before + insertion + after
-        cursor_offset = offset + len(prefix) + len(token)
-        buffer.set_text(new_text)
-
-        try:
-            multae.replace_packet(self.path, packet_id, data=new_text.encode("utf-8"))
-        except Exception as exc:
-            self.app._error(f"写入文本 packet 失败：{exc}")
-            return
-        self._drafts.pop(packet_id, None)
-        self._load_reader()
-        self._select_packet(packet_id)
-        pair = self._text_editors.get(packet_id)
-        if pair is not None:
-            new_buffer, new_view = pair
-            new_buffer.place_cursor(
-                new_buffer.get_iter_at_offset(min(cursor_offset, len(new_text)))
-            )
-            new_view.grab_focus()
-        self.app.status.set_text(
-            f"已插入 {fmt or '文件'} 到光标处（{self._media_title(media_id)}）"
+    def _flush_preview(self) -> bool:
+        self._preview_timer = None
+        self._preview_stale = False
+        self._update_preview_controls()
+        if self._preview_container is None or self._source_buffer is None:
+            return False
+        self._preview_text = self._source_buffer.get_text(
+            self._source_buffer.get_start_iter(),
+            self._source_buffer.get_end_iter(),
+            True,
         )
-
-    # -- 拖拽 / 粘贴 ---------------------------------------------------
-    def _setup_drop(self, widget: Gtk.Widget) -> None:
-        target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
-        target.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        target.connect("drop", self._on_drop_files)
-        widget.add_controller(target)
-
-    def _on_drop_files(self, _target, value, _x: float, _y: float) -> bool:
-        files = value.get_files()
-        if not files:
-            return False
-        for file in files:
-            self._append_gio_file(file)
-        return True
-
-    def _setup_paste(self, widget: Gtk.Widget) -> None:
-        controller = Gtk.EventControllerKey()
-        controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        controller.connect("key-pressed", self._on_paste_key)
-        widget.add_controller(controller)
-
-    def _on_paste_key(self, controller, keyval, _keycode, state) -> bool:
-        if keyval != Gdk.KEY_v or not (state & Gdk.ModifierType.CONTROL_MASK):
-            return False
-        widget = controller.get_widget()
-        if widget is None:
-            return False
-        clipboard = widget.get_clipboard()
-        formats = clipboard.get_formats()
-        if formats.contain_gtype(Gdk.FileList):
-            clipboard.read_value_async(
-                Gdk.FileList, GLib.PRIORITY_DEFAULT, None, self._on_paste_file_list
-            )
-            return True
-        if formats.contain_mime_type("text/uri-list") and not formats.contain_mime_type(
-            "text/plain"
-        ):
-            clipboard.read_text_async(None, self._on_paste_uri_list)
-            return True
-        if formats.contain_gtype(Gdk.Texture):
-            clipboard.read_texture_async(None, self._on_paste_texture)
-            return True
-        if formats.contain_mime_type("text/plain"):
-            clipboard.read_text_async(None, self._on_paste_text)
-            return True
+        old = self._preview
+        replacement = self._make_preview()
+        self._preview = replacement
+        if old is not None:
+            self._preview_container.remove(old)
+        self._preview_container.append(replacement)
+        GLib.idle_add(self._load_preview_html)
         return False
 
-    def _paste_buffer(self) -> tuple[int, Gtk.SourceBuffer] | None:
-        packet_id = self._active_text_pid or self._text_packet_id
-        if packet_id is None:
-            packet_id = self._target_text_packet()
-        if packet_id is None:
-            return None
-        pair = self._text_editors.get(packet_id)
-        if pair is None:
-            return None
-        return packet_id, pair[0]
+    def _load_preview_html(self) -> bool:
+        if self._preview is None:
+            return False
+        self._preview.load_html(self._render_text(self._preview_text), None)
+        return False
 
-    def _on_paste_text(self, clipboard: Gdk.Clipboard, result) -> None:
+    def _refresh_all_previews(self) -> None:
+        if self._preview_timer is not None:
+            GLib.source_remove(self._preview_timer)
+            self._preview_timer = None
+        self._preview_stale = False
+        self._flush_preview()
+
+    def _on_auto_preview_toggled(self, button) -> None:
+        self._auto_preview = bool(button.get_active())
         try:
-            text = clipboard.read_text_finish(result)
-        except GLib.Error:
-            return
-        if not text:
-            return
-        target = self._paste_buffer()
-        if target is None:
-            return
-        packet_id, buffer = target
-        matches = list(_EMBED_RE.finditer(text))
-        if not matches:
-            if buffer.get_has_selection():
-                buffer.delete_selection(True, True)
-            buffer.insert_at_cursor(text)
-            return
-
-        if self.reader is None:
-            return
-        mapping: dict[int, int] = {}
-        for match in matches:
-            old_id = int(match.group(1))
-            if old_id in mapping:
-                continue
-            packet = self._packet(old_id)
-            if packet is None or _is_text(self.reader.format_of(packet)):
-                continue
-            try:
-                data = self.reader.read_packet(old_id)
-                multae.append_packet(
-                    self.path,
-                    data=data,
-                    format=self.reader.format_of(packet),
-                    role=self.reader.role_of(packet),
-                )
-                probe = multae.MultaeReader(self.path)
-                new_id = probe.packets[-1].packet_id if probe.packets else None
-                probe.close()
-            except Exception as exc:
-                self.app._error(f"复制媒体失败：{exc}")
-                return
-            if new_id is not None:
-                mapping[old_id] = new_id
-        if not mapping:
-            self.app.status.set_text("剪贴板里的媒体引用已失效")
-            return
-        self._load_reader()
-
-        def replace(match: re.Match[str]) -> str:
-            old_id = int(match.group(1))
-            new_id = mapping.get(old_id)
-            if new_id is None:
-                return ""
-            meta = match.group(2)
-            return f"{{{{multae:{new_id}{'|' + meta if meta else ''}}}}}"
-
-        new_text = _EMBED_RE.sub(replace, text)
-        target = self._paste_buffer()
-        if target is None:
-            return
-        packet_id, buffer = target
-        if buffer.get_has_selection():
-            buffer.delete_selection(True, True)
-        buffer.insert_at_cursor(new_text)
-        self._save_text(packet_id)
-        self.app.status.set_text("已粘贴媒体并复制为独立媒体")
-
-    def _on_paste_texture(self, clipboard: Gdk.Clipboard, result, _data=None) -> None:
-        try:
-            texture = clipboard.read_texture_finish(result)
-        except GLib.Error:
-            return
-        if texture is None:
-            return
-        try:
-            data = bytes(texture.save_to_png_bytes().get_data())
-        except Exception as exc:
-            self.app._error(f"读取剪贴板图片失败：{exc}")
-            return
-        self._append_media(data, "image/png")
-
-    def _on_paste_file_list(self, clipboard: Gdk.Clipboard, result, _data=None) -> None:
-        try:
-            value = clipboard.read_value_finish(result)
-        except GLib.Error:
-            return
-        if isinstance(value, Gdk.FileList):
-            for file in value.get_files():
-                self._append_gio_file(file)
-
-    def _on_paste_uri_list(self, clipboard: Gdk.Clipboard, result, _data=None) -> None:
-        try:
-            text = clipboard.read_text_finish(result)
-        except GLib.Error:
-            return
-        for line in (text or "").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            file = Gio.File.new_for_uri(line)
-            if file is not None:
-                self._append_gio_file(file)
-
-    # -- 选中/定位（保留给 Vim 与测试） -------------------------------
-    def _select_packet(self, packet_id: int | None) -> None:
-        if packet_id is None:
-            return
-        block = self._blocks.get(packet_id)
-        if block is None:
-            return
-        self._selected_id = packet_id
-        self._current_page = block
-        pair = self._text_editors.get(packet_id)
-        if pair is not None:
-            self._source_buffer, self._source_view = pair
-            self._text_packet_id = packet_id
-            self._vim = self._vim_engines.get(packet_id)
-            self._vim_status = self._vim_statuses.get(packet_id)
-        else:
-            self._source_buffer = None
-            self._source_view = None
-            self._text_packet_id = None
-            self._vim = None
-            self._vim_status = None
-        GLib.idle_add(self._scroll_to, block)
-
-    def _scroll_to(self, block: Gtk.Widget) -> bool:
-        try:
-            adjustment = self.doc_scroller.get_vadjustment()
-            allocation = block.get_allocation()
-            adjustment.set_value(max(0, allocation.y - 8))
+            config = self.app.config.data.setdefault("multae", {})
+            config["auto_preview"] = self._auto_preview
+            self.app.config.save()
         except Exception:
             pass
-        return False
-
-    def _packet(self, packet_id: int) -> multae.PacketInfo | None:
-        if self.reader is None:
-            return None
-        return next((p for p in self.reader.packets if p.packet_id == packet_id), None)
-
-    def _original_text(self, packet: multae.PacketInfo) -> str:
-        assert self.reader is not None
-        data = self.reader.read_packet(packet.packet_id)
-        try:
-            return data.decode("utf-8")
-        except UnicodeDecodeError:
-            return data.decode("utf-8", "replace")
-
-    # -- 保存 / 重载 / 外部编辑 --------------------------------------
-    def _save_text(self, packet_id: int | None = None) -> None:
-        if packet_id is None:
-            packet_id = self._text_packet_id or self._selected_id
-        if packet_id is None:
-            return
-        pair = self._text_editors.get(packet_id)
-        packet = self._packet(packet_id)
-        if pair is None or packet is None:
-            return
-        buffer, _view = pair
-        text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-        try:
-            multae.replace_packet(self.path, packet_id, data=text.encode("utf-8"))
-        except Exception as exc:
-            self.app._error(f"保存 packet 失败：{exc}")
-            return
-        self._drafts.pop(packet_id, None)
-        self._pending_external = None
-        self._reload_after_write(packet_id)
-        self.app.status.set_text("已保存正文")
-
-    def _reload_text_packet(self, packet_id: int | None = None, force: bool = False) -> None:
-        if packet_id is None:
-            packet_id = self._text_packet_id
-        if packet_id is None:
-            return
-        if self._drafts.get(packet_id) is not None and not force:
-            self.app.status.set_text("有未保存修改；用 :e! 放弃并重新加载")
-            return
-        self._drafts.pop(packet_id, None)
-        self._pending_external = None
-        self._reload_after_write(packet_id)
-
-    def _reload_after_write(self, packet_id: int) -> None:
-        self._load_reader()
-        self._select_packet(packet_id)
-        self._update_dirty()
-
-    def _reload_from_disk(self) -> None:
-        if self.dirty:
-            self.app._confirm(
-                "未保存的修改",
-                "重新载入会丢弃当前所有未保存的 packet 修改。",
-                self._reload_from_disk_now,
-                yes="放弃并重载",
-            )
-            return
-        self._reload_from_disk_now()
-
-    def reload_if_changed(self, *, force: bool = False) -> bool:
-        """打开已存在的标签页时，从磁盘重载。
-
-        默认只在 mtime 变化时重载；``force=True`` 用于“再次点击同一文件”，
-        保证旧标签页的预览/编辑器状态不会继续显示。
-        如果当前有未保存修改，不能静默丢弃；返回 False 并保留现状。
-        """
-        try:
-            mtime = self.path.stat().st_mtime_ns
-        except OSError:
-            self.app.status.set_text("文件已不存在，保留当前标签页")
-            return False
-        if not force and mtime == self._loaded_mtime_ns:
-            return False
-        if self.dirty:
-            self.app.status.set_text("文件已在外部修改，当前标签页有未保存修改")
-            return False
-        self._reload_from_disk_now()
-        return True
-
-    def _reload_from_disk_now(self) -> None:
-        try:
-            self._drafts.clear()
-            self._load_reader()
-        except Exception as exc:
-            self.app._error(f"重新载入失败：{exc}")
-            return
-        self._update_dirty()
-        self.app.status.set_text("已重新载入")
-
-    def _open_external_selected(self) -> None:
-        if self._selected_id is None or self.reader is None:
-            return
-        packet = self._packet(self._selected_id)
-        if packet is not None:
-            self._open_packet_external(packet)
-
-    def _open_packet_external(self, packet: multae.PacketInfo) -> None:
-        if self.reader is None:
-            return
-        fmt = self.reader.format_of(packet)
-        target = self._tmpdir / f"packet-{packet.packet_id}{_suffix_for(fmt)}"
-        try:
-            draft = self._drafts.get(packet.packet_id)
-            if draft is not None:
-                target.write_text(draft, encoding="utf-8")
+        if self._auto_preview:
+            self._refresh_all_previews()
+        else:
+            if self._preview_timer is not None:
+                GLib.source_remove(self._preview_timer)
+                self._preview_timer = None
+            if self._source_buffer is not None:
+                text = self._source_buffer.get_text(
+                    self._source_buffer.get_start_iter(),
+                    self._source_buffer.get_end_iter(),
+                    True,
+                )
+                self._preview_stale = text != self._preview_text
             else:
-                self.reader.extract(packet.packet_id, target)
-        except Exception as exc:
-            self.app._error(f"导出 packet 失败：{exc}")
-            return
-        self._pending_external = (packet.packet_id, target)
-        apply_button = self._apply_buttons.get(packet.packet_id)
-        if apply_button is not None:
-            apply_button.set_sensitive(True)
-        self.app._open_external(target, fmt)
-        self.app.status.set_text(f"已导出{self._media_title(packet.packet_id)}")
+                self._preview_stale = False
+        self._update_preview_controls()
 
-    def _apply_external(self) -> None:
-        if self._pending_external is None:
-            return
-        packet_id, target = self._pending_external
-        if not target.exists():
-            self.app._error(f"外部文件不存在：{target}")
-            return
-        try:
-            data = target.read_bytes()
-            multae.replace_packet(self.path, packet_id, data=data)
-        except Exception as exc:
-            self.app._error(f"应用外部修改失败：{exc}")
-            return
-        self._pending_external = None
-        self._drafts.pop(packet_id, None)
-        self._reload_after_write(packet_id)
-        self.app.status.set_text(f"已应用外部修改到{self._media_title(packet_id)}")
-
-    # -- 预览交互 -----------------------------------------------------
-    def _on_copy_code(self, _manager, value) -> None:
-        try:
-            text = value.to_string()
-        except Exception:
-            return
-        display = Gdk.Display.get_default()
-        if display is None:
-            return
-        display.get_clipboard().set_content(
-            Gdk.ContentProvider.new_for_bytes(
-                "text/plain;charset=utf-8", GLib.Bytes.new(text.encode("utf-8"))
+    def _update_preview_controls(self) -> None:
+        if self._refresh_button is not None:
+            self._refresh_button.set_sensitive(self._preview_stale)
+            if self._preview_stale:
+                self._refresh_button.add_css_class("suggested-action")
+            else:
+                self._refresh_button.remove_css_class("suggested-action")
+        if self._preview_hint is not None:
+            self._preview_hint.set_text(
+                "内容已变更，点击刷新" if self._preview_stale else "已同步"
             )
-        )
-        self.app.status.set_text("代码已复制")
+
+    # -- save ---------------------------------------------------------
+    def _canonicalize(self, text: str) -> tuple[str, dict[int, _PoolItem]]:
+        order: list[int] = []
+        seen: set[int] = set()
+        for match, media_id, suffix in self._tokens(text):
+            if suffix is None and media_id in self._pool and media_id not in seen:
+                seen.add(media_id)
+                order.append(media_id)
+        remap = {old: new for new, old in enumerate(order, 1)}
+        out: list[str] = []
+        last = 0
+        for match, media_id, suffix in self._tokens(text):
+            if suffix is None and media_id in remap:
+                out.append(text[last:match.start()])
+                out.append("{{multae:" + str(remap[media_id]) + "}}")
+                last = match.end()
+        out.append(text[last:])
+        pool: dict[int, _PoolItem] = {}
+        for old, new in remap.items():
+            item = self._pool[old]
+            item.media_id = new
+            pool[new] = item
+        return "".join(out), pool
+
+    def _body_to_pua(self, text: str) -> tuple[str, dict[int, int]]:
+        mapping = {media_id: index for index, media_id in enumerate(sorted(self._pool))}
+        out: list[str] = []
+        cursor = 0
+        for match, media_id, suffix in self._tokens(text):
+            if suffix is not None or media_id not in mapping:
+                continue
+            out.append(text[cursor:match.start()])
+            out.append(multae.token_for_index(mapping[media_id]))
+            cursor = match.end()
+        out.append(text[cursor:])
+        return "".join(out), mapping
+
+    def _save_text(self) -> None:
+        if self.reader is None or self._source_buffer is None or self._saving:
+            return
+        self._saving = True
+        try:
+            text = self._source_buffer.get_text(
+                self._source_buffer.get_start_iter(),
+                self._source_buffer.get_end_iter(),
+                True,
+            )
+            canonical, pool = self._canonicalize(text)
+            if canonical != text:
+                cursor = self._source_buffer.get_iter_at_mark(
+                    self._source_buffer.get_insert()
+                ).get_offset()
+                self._loading = True
+                try:
+                    self._source_buffer.set_text(canonical)
+                    self._source_buffer.place_cursor(
+                        self._source_buffer.get_iter_at_offset(min(cursor, len(canonical)))
+                    )
+                finally:
+                    self._loading = False
+            self._pool = pool
+            self._next_media_id = (max(pool) + 1) if pool else 1
+            pua_body, _mapping = self._body_to_pua(canonical)
+            items = [
+                multae.MediaItem(
+                    data=item.data,
+                    mime=item.mime,
+                    title=item.title,
+                    role=item.role,
+                    meta=item.meta,
+                )
+                for _media_id, item in sorted(pool.items())
+            ]
+            multae.write_v1_document(
+                self.path,
+                pua_body,
+                items,
+                text_format=self._body_format or "text/markdown",
+                allow_empty=not pua_body and not items,
+            )
+            self.reader.close()
+            self.reader = None
+            self.reader = multae.MultaeReader(self.path)
+            self._saved_text = canonical
+            self._saved_pool_sig = self._pool_signature()
+            self._loaded_mtime_ns = self._mtime()
+            self.dirty = False
+            self._rebuild_pool()
+            self._refresh_highlights()
+            self._preview_text = canonical
+            self._refresh_all_previews()
+            self._update_dirty()
+            self._set_status("已保存")
+        except Exception as exc:
+            self.app._error(f"保存 .multae 失败：{exc}")
+            self._set_status(f"保存失败：{exc}")
+        finally:
+            self._saving = False
+
+    # -- embed interactions -------------------------------------------
+    def _update_embed_metadata(
+        self, media_id: int, *, width: int | None = None, align: str | None = None
+    ) -> None:
+        item = self._pool.get(media_id)
+        if item is None:
+            return
+        options = _meta_options(item.meta)
+        if width is not None:
+            options["w"] = str(max(80, min(1600, width)))
+        if align in ("left", "center", "right"):
+            options["align"] = align
+        item.meta = _options_meta(options)
+        self._update_dirty()
+        self._schedule_preview()
+        self._set_status("已更新媒体布局")
 
     def _on_multae_message(self, _manager, value) -> None:
         try:
@@ -1636,98 +1205,74 @@ class MultaeView(Gtk.Box):
                 int(payload.get("id", 0)), align=str(payload.get("align", ""))
             )
         elif action == "delete":
-            self._delete_embed_any(int(payload.get("id", 0)))
+            self._remove_media_from_pool(int(payload.get("id", 0)))
         elif action == "reorder":
-            self._reorder_embed_tokens(
+            self._reorder_tokens(
                 int(payload.get("from", 0)), int(payload.get("to", 0))
             )
 
-    def _update_embed_metadata(
-        self, media_id: int, *, width: int | None = None, align: str | None = None
-    ) -> None:
-        if not media_id:
+    def _reorder_tokens(self, source_id: int, target_id: int) -> None:
+        if self._source_buffer is None or source_id == target_id:
             return
-        for packet_id, (buffer, _view) in list(self._text_editors.items()):
-            text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-            for match in _EMBED_RE.finditer(text):
-                if int(match.group(1)) != media_id:
-                    continue
-                options: dict[str, str] = {}
-                for part in (match.group(2) or "").split("|"):
-                    if "=" in part:
-                        key, val = part.split("=", 1)
-                        if key.strip():
-                            options[key.strip()] = val.strip()
-                if width is not None:
-                    options["w"] = str(max(80, min(1600, width)))
-                if align in ("left", "center", "right"):
-                    options["align"] = align
-                suffix = "|" + "|".join(f"{k}={v}" for k, v in options.items())
-                token = "{{multae:" + str(media_id) + suffix + "}}"
-                new_text = text[: match.start()] + token + text[match.end() :]
-                if new_text == text:
-                    return
-                buffer.set_text(new_text)
-                self._save_text(packet_id)
-                return
-        self.app.status.set_text("找不到媒体的锚点")
-
-    def _delete_embed_any(self, media_id: int) -> None:
-        self._remove_embed(media_id)
-
-    def _reorder_embed_tokens(self, source_id: int, target_id: int) -> None:
-        if not source_id or not target_id or source_id == target_id:
+        text = self._source_buffer.get_text(
+            self._source_buffer.get_start_iter(),
+            self._source_buffer.get_end_iter(),
+            True,
+        )
+        matches = list(_TOKEN_RE.finditer(text))
+        tokens = [match.group(0) for match in matches]
+        ids = [int(match.group(1)) for match in matches]
+        if source_id not in ids or target_id not in ids:
             return
-        for packet_id, (buffer, _view) in list(self._text_editors.items()):
-            text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-            matches = list(_EMBED_RE.finditer(text))
-            ids = [int(match.group(1)) for match in matches]
-            if source_id not in ids or target_id not in ids:
-                continue
-            tokens = [match.group(0) for match in matches]
-            source_pos = ids.index(source_id)
-            target_pos = ids.index(target_id)
-            token = tokens.pop(source_pos)
-            if source_pos < target_pos:
-                target_pos -= 1
-            tokens.insert(target_pos, token)
-            parts: list[str] = []
-            last = 0
-            for match, new_token in zip(matches, tokens):
-                parts.append(text[last : match.start()])
-                parts.append(new_token)
-                last = match.end()
-            parts.append(text[last:])
-            buffer.set_text("".join(parts))
-            self._save_text(packet_id)
-            self.app.status.set_text("已调整媒体顺序")
-            return
-        self.app.status.set_text("媒体锚点不在同一个文本 packet 中")
+        source_pos = ids.index(source_id)
+        target_pos = ids.index(target_id)
+        tokens.pop(source_pos)
+        if source_pos < target_pos:
+            target_pos -= 1
+        tokens.insert(target_pos, "{{multae:" + str(source_id) + "}}")
+        parts: list[str] = []
+        last = 0
+        for match, token in zip(matches, tokens):
+            parts.append(text[last : match.start()])
+            parts.append(token)
+            last = match.end()
+        parts.append(text[last:])
+        self._source_buffer.set_text("".join(parts))
+        self._set_status("已调整媒体顺序")
 
+    def _on_copy_code(self, _manager, value) -> None:
         try:
             text = value.to_string()
         except Exception:
             return
         display = Gdk.Display.get_default()
-        if display is None:
-            return
-        display.get_clipboard().set_content(
-            Gdk.ContentProvider.new_for_bytes(
-                "text/plain;charset=utf-8", GLib.Bytes.new(text.encode("utf-8"))
+        if display is not None:
+            display.get_clipboard().set_content(
+                Gdk.ContentProvider.new_for_bytes(
+                    "text/plain;charset=utf-8", GLib.Bytes.new(text.encode("utf-8"))
+                )
             )
-        )
-        self.app.status.set_text("代码已复制")
+        self._set_status("代码已复制")
+
+    def _open_media(self, media_id: int) -> None:
+        item = self._pool.get(media_id)
+        if item is None:
+            return
+        target = self._tmpdir / f"media-{media_id}{_suffix_for(item.mime)}"
+        try:
+            target.write_bytes(item.data)
+            Gio.AppInfo.launch_default_for_uri(target.as_uri(), None)
+        except Exception as exc:
+            self._set_status(f"无法打开媒体：{exc}")
 
     def _open_embed_uri(self, uri: str) -> bool:
         if not uri.startswith("multae-external:"):
             return False
         try:
-            packet_id = int(uri.split(":", 1)[1])
+            media_id = int(uri.split(":", 1)[1])
         except ValueError:
             return False
-        packet = self._packet(packet_id)
-        if packet is not None:
-            self._open_packet_external(packet)
+        self._open_media(media_id)
         return True
 
     def _on_open_link(self, _manager, value) -> None:
@@ -1740,7 +1285,7 @@ class MultaeView(Gtk.Box):
         try:
             Gio.AppInfo.launch_default_for_uri(uri, None)
         except Exception:
-            self.app.status.set_text(f"无法打开链接：{uri}")
+            self._set_status(f"无法打开链接：{uri}")
 
     def _on_decide_policy(self, _view, decision, decision_type, *_args) -> bool:
         if decision_type == WebKit.PolicyDecisionType.NAVIGATION_ACTION:
@@ -1758,33 +1303,7 @@ class MultaeView(Gtk.Box):
                 return True
         return False
 
-    # -- 公共辅助 -----------------------------------------------------
-    def _packet_header(self, packet: multae.PacketInfo, fmt: str, role: str) -> Gtk.Box:
-        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        head.add_css_class("multae-packet-head")
-        if _is_text(fmt):
-            header_text = "正文" if role == "body" else f"正文 · {_role_label(role)}"
-        else:
-            header_text = f"{_kind_label(fmt)} · {_role_label(role)}"
-        title = Gtk.Label(label=header_text, xalign=0)
-        title.add_css_class("multae-title")
-        head.append(title)
-        spacer = Gtk.Box()
-        spacer.set_hexpand(True)
-        head.append(spacer)
-        meta = Gtk.Label(label=f"{fmt} · {_human_size(packet.length)}", xalign=1)
-        meta.add_css_class("multae-sub")
-        meta.set_ellipsize(Pango.EllipsizeMode.END)
-        head.append(meta)
-        return head
-
-    @staticmethod
-    def _dim(text: str) -> Gtk.Label:
-        label = Gtk.Label(label=text, xalign=0)
-        label.add_css_class("dim-label")
-        label.set_wrap(True)
-        return label
-
+    # -- misc ---------------------------------------------------------
     def _verify(self) -> None:
         if self.reader is None:
             return
@@ -1793,25 +1312,14 @@ class MultaeView(Gtk.Box):
         except Exception as exc:
             self.app._error(f"校验失败：{exc}")
             return
-        self.app.status.set_text(f"校验通过：{count} 个 packet")
+        self._set_status(f"校验通过：{count} 个 packet")
 
-    def _update_dirty(self) -> None:
-        dirty = bool(self._drafts)
-        self.dirty = dirty
-        self._notify_title()
-
-    def _notify_title(self) -> None:
-        if self.on_title_changed is not None:
-            self.on_title_changed(self.tab_title())
+    def _set_status(self, text: str) -> None:
+        if self._status is not None:
+            self._status.set_text(text)
 
     def tab_title(self) -> str:
         return f"{self.path.name} ●" if self.dirty else self.path.name
-
-    def _update_vim_status(self, packet_id: int) -> None:
-        vim = self._vim_engines.get(packet_id)
-        label = self._vim_statuses.get(packet_id)
-        if vim is not None and label is not None:
-            label.set_text(vim.status_text())
 
     def _force_close(self) -> None:
         close = getattr(self.app, "_force_close_multae", None)
@@ -1823,26 +1331,17 @@ class MultaeView(Gtk.Box):
         if close is not None:
             close(self.path)
 
-    def _dispose_media_players(self) -> None:
-        for video, controls, _media in self._media_players:
-            try:
-                controls.set_media_stream(None)
-            except Exception:
-                pass
-            try:
-                video.set_media_stream(None)
-            except Exception:
-                pass
-        self._media_players.clear()
-
     def _on_destroy(self, _widget) -> None:
-        self._dispose_media_players()
+        if self._monitor_timer is not None:
+            GLib.source_remove(self._monitor_timer)
+        if self._preview_timer is not None:
+            GLib.source_remove(self._preview_timer)
+        if self._monitor is not None:
+            self._monitor.cancel()
+            self._monitor = None
         if self.reader is not None:
             self.reader.close()
             self.reader = None
-        for timer in self._preview_timers.values():
-            GLib.source_remove(timer)
-        self._preview_timers.clear()
         try:
             for child in self._tmpdir.iterdir():
                 child.unlink(missing_ok=True)

@@ -129,10 +129,15 @@ def _parse_embed_options(raw: str | None) -> dict[str, str]:
     return options
 
 
-def _restore_embeds(body: str, embeds: Mapping[int, Embed] | None) -> str:
+def _restore_embeds(
+    body: str,
+    embeds: Mapping[int, Embed] | None,
+    options_by_id: Mapping[int, Mapping[str, str]] | None = None,
+) -> str:
     def repl(match: re.Match[str]) -> str:
         packet_id = int(match.group(1))
-        options = _parse_embed_options(match.group(2))
+        options = dict((options_by_id or {}).get(packet_id) or {})
+        options.update(_parse_embed_options(match.group(2)))
         embed = (embeds or {}).get(packet_id)
         if embed is None:
             return (
@@ -215,10 +220,16 @@ def _restore_embeds(body: str, embeds: Mapping[int, Embed] | None) -> str:
 
     return _EMBED_RE.sub(repl, body)
 
-def render_body(text: str, embeds: Mapping[int, Embed] | None = None) -> str:
+def render_body(
+    text: str,
+    embeds: Mapping[int, Embed] | None = None,
+    options_by_id: Mapping[int, Mapping[str, str]] | None = None,
+) -> str:
     protected, maths = _extract_math(text)
     body = _MD.render(protected)
-    return _restore_embeds(_restore_math(body, maths), embeds)
+    return _restore_embeds(
+        _restore_math(body, maths), embeds, options_by_id
+    )
 
 
 def _inline_katex_css() -> str:
@@ -371,8 +382,12 @@ _EMBED_SCRIPT = r"""
 })();
 """
 
-def render_document(text: str, embeds: Mapping[int, Embed] | None = None) -> str:
-    body = render_body(text, embeds)
+def render_document(
+    text: str,
+    embeds: Mapping[int, Embed] | None = None,
+    options_by_id: Mapping[int, Mapping[str, str]] | None = None,
+) -> str:
+    body = render_body(text, embeds, options_by_id)
     return f"""<!doctype html>
 <html><head><meta charset="utf-8">
 <style>{_inline_katex_css()}</style>

@@ -2354,7 +2354,7 @@ class Window(Gtk.ApplicationWindow):
         if page is not None and getattr(page, "dirty", False):
             name = getattr(page, "path", "文件")
             if tab.get("multae") is not None:
-                message = f"{name} 还有未保存的 packet 修改。关闭会丢弃这些修改。"
+                message = f"{name} 还有未保存的正文或资源池修改。关闭会丢弃这些修改。"
             else:
                 message = f"{name} 还有未保存的修改。关闭会丢弃这些修改（草稿仍可恢复）。"
             self._confirm(

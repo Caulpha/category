@@ -403,7 +403,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert reader.format_of(2) == "image/png"
         assert reader.read_packet(2) == png
         assert reader.read_packet(3) == other
-        assert "{{multae:2|w=240|align=center}}" in reader.read_packet(1).decode()
+        assert "{{multae:2}}" in reader.read_packet(1).decode()
+        assert reader._v1_media[0].meta == "w=240|align=center"
         assert reader.verify() == 3
 
     replace_packet(v1, 1, data=("# edited\n\n" + token_for_index(0) + "\n").encode())
@@ -441,6 +442,22 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "{{multae:2}}" in mid_text
         assert "{{multae:3}}" in mid_text
         assert "{{multae:4" not in mid_text
+
+    v1_dup = tmp / "v1-dup.multae"
+    write_v1_document(
+        v1_dup,
+        "A" + token_for_index(1) + "B" + token_for_index(0) + "C" + token_for_index(1) + "D",
+        [
+            MediaItem(data=b"zero", mime="image/png", title="zero", role="attachment"),
+            MediaItem(data=b"one", mime="image/png", title="one", role="attachment"),
+        ],
+    )
+    with MultaeReader(v1_dup) as reader:
+        assert [p.packet_id for p in reader.packets] == [1, 2, 3]
+        assert reader.read_packet(2) == b"one"  # first token wins canonical order
+        assert reader.read_packet(3) == b"zero"
+        dup_text = reader.read_packet(1).decode()
+        assert dup_text == "A{{multae:2}}B{{multae:3}}C{{multae:2}}D"
 
     v1_empty = tmp / "v1-empty.multae"
     write_v1_document(v1_empty, "", [], allow_empty=True)

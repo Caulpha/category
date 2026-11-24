@@ -551,11 +551,9 @@ class MultaeReader:
 
         raw_text = "".join(text_parts)
         media_ids = [index + 2 for index in range(len(media))]
-        metas = [str(record["meta"]) for record in media]
-        try:
-            presentation = tokens_to_presentation(raw_text, media_ids, metas)
-        except MultaeFormatError:
-            raise
+        # A media packet's layout metadata lives on the MEDIA record, not in
+        # the editable token.  The viewer exposes plain ``{{multae:N}}``.
+        presentation = tokens_to_presentation(raw_text, media_ids)
         text_info = PacketInfo(
             packet_id=1,
             offset=0,
@@ -1331,8 +1329,14 @@ def _v1_specs(
             continue
         if index >= len(media):
             raise MultaeFormatError(f"media anchor {index} has no media item")
+        # The same media may be referenced more than once.  Emit its MEDIA
+        # packet only on the first occurrence; later occurrences stay as the
+        # same PUA scalar in a TEXT packet.
+        duplicate = index in used
         used.add(index)
         pending.append(chunk)
+        if duplicate:
+            continue
         if pending:
             raw = "".join(pending).encode("utf-8")
             specs.append(
@@ -1388,6 +1392,48 @@ def _v1_specs(
     return specs
 
 
+def _v1_canonical_document(
+    text: str,
+    media: Sequence[MediaItem],
+    *,
+    include_orphans: bool,
+) -> tuple[str, list[MediaItem]]:
+    """Renumber PUA tokens to match the MEDIA packets that will be written.
+
+    A document may reference the same media several times.  The canonical
+    order is the first appearance of each media in the text, followed by
+    unreferenced pool items when ``include_orphans`` is set.  Since the wire
+    format stores no per-media ids, the PUA scalar must index this canonical
+    order rather than the caller's original media list.
+    """
+    order: list[int] = []
+    seen: set[int] = set()
+    for chunk in iter_token_text(text):
+        index = index_for_token(chunk)
+        if index is None:
+            continue
+        if index >= len(media):
+            raise MultaeFormatError(f"media anchor {index} has no media item")
+        if index not in seen:
+            seen.add(index)
+            order.append(index)
+    if include_orphans:
+        order.extend(index for index in range(len(media)) if index not in seen)
+    remap = {old: new for new, old in enumerate(order)}
+    if len(remap) == len(media) and all(remap[i] == i for i in range(len(media))):
+        rewritten = text
+    else:
+        out: list[str] = []
+        for chunk in iter_token_text(text):
+            index = index_for_token(chunk)
+            if index is None:
+                out.append(chunk)
+            else:
+                out.append(token_for_index(remap[index]))
+        rewritten = "".join(out)
+    return rewritten, [media[index] for index in order]
+
+
 def write_v1_document(
     path: str | os.PathLike[str],
     text: str,
@@ -1398,13 +1444,16 @@ def write_v1_document(
     include_orphans: bool = False,
     allow_empty: bool = False,
 ) -> Path:
-    """Write a v1 document: text with PUA tokens and media in token order.
+    """Write a v1 document: text with PUA tokens and media in canonical order.
 
-    Unreferenced media is intentionally allowed here; the viewer needs a
-    temporary orphan between appending a media packet and inserting its token.
-    The normal editor save drops orphans before calling this function.
+    Repeated token scalars reference one MEDIA packet.  Unreferenced media is
+    only written when ``include_orphans`` is true (the resource-pool editor
+    keeps such items).  The normal compact save should leave it false.
     """
     destination = Path(path)
+    text, media = _v1_canonical_document(
+        text, media, include_orphans=include_orphans
+    )
     specs = _v1_specs(
         text,
         media,
