@@ -775,6 +775,19 @@ class MultaeView(Gtk.Box):
         self._recent_marks.clear()
         self._recent_generation += 1
 
+    def apply_recent_settings(self) -> None:
+        """Pick up count/mode changes from the settings page immediately."""
+        try:
+            recent = self.app.config.data.get("multae", {})
+            self._recent_count = max(
+                0, min(50, int(recent.get("recent_highlight_count", 5)))
+            )
+            self._recent_persistent = recent.get("recent_highlight_mode") == "persistent"
+        except Exception:
+            return
+        while len(self._recent_marks) > self._recent_count:
+            self._remove_recent(self._recent_marks[0])
+
     def _on_key(self, _controller, keyval, _keycode, state) -> bool:
         ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
         alt = bool(state & Gdk.ModifierType.ALT_MASK)

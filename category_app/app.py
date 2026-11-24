@@ -4983,6 +4983,10 @@ class Window(Gtk.ApplicationWindow):
             multae_cfg["recent_highlight_mode"] = (
                 "persistent" if recent_mode.get_selected() == 1 else "timed"
             )
+            for tab in self.tabs:
+                view = tab.get("multae")
+                if view is not None:
+                    view.apply_recent_settings()
             draft.history_max_versions = int(hist_versions.get_value())
             draft.history_max_days = int(hist_days.get_value())
             try:
