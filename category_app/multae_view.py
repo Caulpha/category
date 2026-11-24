@@ -374,6 +374,11 @@ class MultaeView(Gtk.Box):
         GLib.timeout_add(80, self._refresh_previews)
         if self._selected_id in self._blocks:
             self._select_packet(self._selected_id)
+        else:
+            # Make the first text packet the active save target even before
+            # the user clicks into it; otherwise the toolbar save button is a
+            # no-op on a freshly opened document.
+            self._select_packet(text_packets[0].packet_id)
 
     def _refresh_previews(self) -> bool:
         for packet_id in list(self._preview_texts):
@@ -534,23 +539,7 @@ class MultaeView(Gtk.Box):
         self._setup_paste(view)
 
         if _is_markdown(fmt):
-            preview = WebKit.WebView()
-            preview.set_hexpand(True)
-            preview.set_vexpand(True)
-            preview.get_user_content_manager().register_script_message_handler("copyCode")
-            preview.get_user_content_manager().register_script_message_handler("openLink")
-            preview.get_user_content_manager().register_script_message_handler("multae")
-            preview.get_user_content_manager().connect(
-                "script-message-received::copyCode", self._on_copy_code
-            )
-            preview.get_user_content_manager().connect(
-                "script-message-received::openLink", self._on_open_link
-            )
-            preview.get_user_content_manager().connect(
-                "script-message-received::multae", self._on_multae_message
-            )
-            preview.connect("map", lambda _w, packet_id=pid: self._on_preview_map(packet_id))
-            preview.connect("decide-policy", self._on_decide_policy)
+            preview = self._make_preview(pid)
             self._text_previews[pid] = preview
             self._preview_texts[pid] = text
             # ``map`` normally loads the first document, but a rebuild can
@@ -623,6 +612,11 @@ class MultaeView(Gtk.Box):
             self._source_tags[packet_id] = tag
         text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
         for match in _EMBED_RE.finditer(text):
+            media_id = int(match.group(1))
+            # A token whose media packet is gone must stay visible: hiding it
+            # would turn it into an undeletable invisible anchor.
+            if self._packet(media_id) is None:
+                continue
             start = buffer.get_iter_at_offset(match.start())
             end = buffer.get_iter_at_offset(match.end())
             if start.has_tag(tag):
@@ -725,7 +719,7 @@ class MultaeView(Gtk.Box):
             lambda _source, _drag, _delete, c=chip: c.remove_css_class("dragging"),
         )
         chip.add_controller(drag_source)
-        drop_target = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+        drop_target = Gtk.DropTarget.new(GObject.TYPE_INT, Gdk.DragAction.MOVE)
         drop_target.connect(
             "drop",
             lambda _target, value, _x, _y, p=packet_id, m=media_id: self._on_source_chip_drop(
@@ -746,9 +740,11 @@ class MultaeView(Gtk.Box):
         return chip
 
     def _source_chip_content(self, media_id: int):
+        # Deliberately not text/plain: GtkSourceView has its own text drop
+        # target, and a string payload would be inserted as the bare id.
         value = GObject.Value()
-        value.init(GObject.TYPE_STRING)
-        value.set_string(str(media_id))
+        value.init(GObject.TYPE_INT)
+        value.set_int(int(media_id))
         return Gdk.ContentProvider.new_for_value(value)
 
     def _on_source_chip_drop(self, packet_id: int, media_id: int, value) -> bool:
@@ -769,31 +765,71 @@ class MultaeView(Gtk.Box):
         if not media_id:
             return
         packet = self._packet(media_id)
-        if packet is None:
+        if packet is not None and _is_text(self.reader.format_of(media_id)):
+            return
+
+        target_id = self._text_packet_id
+        token_re = re.compile(r"\{\{multae:%d(?:\|[^{}]*)?\}\}" % media_id)
+        raw_texts: dict[int, str] = {}
+        texts: dict[int, str] = {}
+        changed = False
+        for text_packet in self.reader.packets:
+            pid = text_packet.packet_id
+            if not _is_text(self.reader.format_of(pid)):
+                continue
+            pair = self._text_editors.get(pid)
+            if pair is not None:
+                buffer, _view = pair
+                text = buffer.get_text(
+                    buffer.get_start_iter(), buffer.get_end_iter(), True
+                )
+            else:
+                text = self._original_text(text_packet)
+            raw_texts[pid] = text
+            new_text = token_re.sub("", text)
+            changed = changed or new_text != text
+            texts[pid] = new_text
+
+        if packet is None and not changed:
             self.app.status.set_text("找不到媒体")
             return
-        if _is_text(self.reader.format_of(media_id)):
-            return
-        # v1 delete_packet removes the media packet together with every
-        # anchor that referred to it, so there is no intermediate orphan.
-        target_id = self._text_packet_id
+
         try:
-            multae.delete_packet(self.path, media_id)
+            # Persist unsaved text before deleting from disk.  Otherwise the
+            # delete rewrites the container from the old text packet and the
+            # user's last keystrokes disappear.
+            for pid, text in raw_texts.items():
+                current = self._packet(pid)
+                if current is not None and text != self._original_text(current):
+                    multae.replace_packet(self.path, pid, data=text.encode("utf-8"))
+            if packet is None or getattr(self.reader, "version", 0) != multae.VERSION_V1:
+                # v0 delete_packet keeps the remaining packets verbatim and
+                # has no notion of inline anchors, so strip the token first.
+                # A missing packet also needs the same cleanup in both versions.
+                for pid, text in texts.items():
+                    current = self._packet(pid)
+                    if current is not None and text != self._original_text(current):
+                        multae.replace_packet(self.path, pid, data=text.encode("utf-8"))
+            if packet is not None:
+                # v1 delete_packet removes the media and its anchors; it is
+                # also safe for v0 now that the token has been stripped.
+                multae.delete_packet(self.path, media_id)
         except Exception as exc:
             self.app._error(f"删除媒体失败：{exc}")
             return
+
         self._pending_external = None
         self._load_reader()
         if target_id is not None:
             text_packets = [
-                packet
-                for packet in self.reader.packets
-                if _is_text(self.reader.format_of(packet))
+                item
+                for item in self.reader.packets
+                if _is_text(self.reader.format_of(item))
             ]
             if text_packets:
                 self._select_packet(text_packets[0].packet_id)
         self._update_dirty()
-        self.app.status.set_text("已删除媒体")
+        self.app.status.set_text("已移除媒体")
 
     def _on_text_changed(self, _buffer, packet_id: int) -> None:
         pair = self._text_editors.get(packet_id)
@@ -822,22 +858,53 @@ class MultaeView(Gtk.Box):
             280, lambda: self._flush_preview(packet_id)
         )
 
-    def _flush_preview(self, packet_id: int) -> bool:
-        self._preview_timers.pop(packet_id, None)
+    def _make_preview(self, packet_id: int) -> WebKit.WebView:
+        preview = WebKit.WebView()
+        preview.set_hexpand(True)
+        preview.set_vexpand(True)
+        manager = preview.get_user_content_manager()
+        manager.register_script_message_handler("copyCode")
+        manager.register_script_message_handler("openLink")
+        manager.register_script_message_handler("multae")
+        manager.connect("script-message-received::copyCode", self._on_copy_code)
+        manager.connect("script-message-received::openLink", self._on_open_link)
+        manager.connect("script-message-received::multae", self._on_multae_message)
+        preview.connect("map", lambda _w, pid=packet_id: self._on_preview_map(pid))
+        preview.connect("decide-policy", self._on_decide_policy)
+        return preview
+
+    def _load_preview_html(self, packet_id: int) -> bool:
         preview = self._text_previews.get(packet_id)
         text = self._preview_texts.get(packet_id)
         if preview is not None and text is not None:
             preview.load_html(self._render_text(text), None)
         return False
 
+    def _flush_preview(self, packet_id: int) -> bool:
+        self._preview_timers.pop(packet_id, None)
+        preview = self._text_previews.get(packet_id)
+        text = self._preview_texts.get(packet_id)
+        if preview is None or text is None:
+            return False
+        # WebKitGTK sometimes keeps displaying the previous document after a
+        # rapid edit/undo sequence, even though load_html() was called on the
+        # same view.  Replacing the view guarantees that the old document (and
+        # its stale tokens) cannot survive the refresh.
+        parent = preview.get_parent()
+        if parent is not None:
+            replacement = self._make_preview(packet_id)
+            parent.set_child(replacement)
+            self._text_previews[packet_id] = replacement
+            GLib.idle_add(self._load_preview_html, packet_id)
+        else:
+            self._load_preview_html(packet_id)
+        return False
+
     def _on_preview_map(self, packet_id: int) -> None:
         timer = self._preview_timers.pop(packet_id, None)
         if timer is not None:
             GLib.source_remove(timer)
-        preview = self._text_previews.get(packet_id)
-        text = self._preview_texts.get(packet_id)
-        if preview is not None and text is not None:
-            preview.load_html(self._render_text(text), None)
+        self._load_preview_html(packet_id)
 
     def _render_text(self, text: str) -> str:
         embeds: dict[int, tuple[str, bytes]] = {}
@@ -946,7 +1013,16 @@ class MultaeView(Gtk.Box):
     # -- 添加内容 -----------------------------------------------------
     def _add_text_packet(self) -> None:
         try:
-            multae.append_packet(self.path, data=b"", format="text/markdown", role="body")
+            if self.reader is None or not self.reader.packets:
+                # An empty v1 document has no TEXT packet to append to.  Write
+                # one minimal text packet directly instead of relying on the
+                # empty-payload append path, which intentionally writes zero
+                # packets for an empty container.
+                multae.write_v1_document(self.path, "\n", [], atomic=True)
+            else:
+                multae.append_packet(
+                    self.path, data=b"", format="text/markdown", role="body"
+                )
         except Exception as exc:
             self.app._error(f"添加文本 packet 失败：{exc}")
             return

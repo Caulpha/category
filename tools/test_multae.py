@@ -423,6 +423,25 @@ with tempfile.TemporaryDirectory() as tmp:
         assert len(reader.packets) == 1
         assert "{{multae:2" not in reader.read_packet(1).decode()
 
+    v1_mid = tmp / "v1-mid.multae"
+    write_v1_document(
+        v1_mid,
+        "A" + token_for_index(0) + "B" + token_for_index(1) + "C" + token_for_index(2) + "D",
+        [
+            MediaItem(data=b"one", mime="image/png", title="one", role="attachment"),
+            MediaItem(data=b"two", mime="image/png", title="two", role="attachment"),
+            MediaItem(data=b"three", mime="image/png", title="three", role="attachment"),
+        ],
+    )
+    delete_packet(v1_mid, 3)  # remove the middle media, not the last one
+    with MultaeReader(v1_mid) as reader:
+        assert [p.packet_id for p in reader.packets] == [1, 2, 3]
+        assert [reader.read_packet(pid) for pid in (2, 3)] == [b"one", b"three"]
+        mid_text = reader.read_packet(1).decode()
+        assert "{{multae:2}}" in mid_text
+        assert "{{multae:3}}" in mid_text
+        assert "{{multae:4" not in mid_text
+
     v1_empty = tmp / "v1-empty.multae"
     write_v1_document(v1_empty, "", [], allow_empty=True)
     with MultaeReader(v1_empty) as reader:

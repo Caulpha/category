@@ -1519,8 +1519,10 @@ def _v1_write_from_reader(
     text_format: str | None = None,
     atomic: bool = True,
     include_orphans: bool = True,
+    packet_ids: Sequence[int] | None = None,
 ) -> Path:
-    packet_ids = _v1_media_ids(reader)
+    if packet_ids is None:
+        packet_ids = _v1_media_ids(reader)
     # ``text`` is presentation syntax; convert it to PUA tokens and transfer
     # any per-token metadata into the media items.
     metas: dict[int, str] = {}
@@ -1639,17 +1641,43 @@ def _v1_delete_packet(
     text, _metas = _v1_text_and_meta(reader)
     media = _v1_media_items(reader)
     if packet_id == 1:
-        return _v1_write_from_reader(path, reader, "", [], atomic=atomic)
+        return _v1_write_from_reader(
+            path, reader, "", [], atomic=atomic, packet_ids=[]
+        )
     if packet_id < 2 or packet_id > len(media) + 1:
         raise MultaeNotFoundError(f"packet {packet_id} not found")
+
+    old_ids = _v1_media_ids(reader)
     del media[packet_id - 2]
-    # Remove anchors that referred to this packet.
-    text = _PRESENTATION_TOKEN_RE.sub(
-        lambda match: "" if int(match.group(1)) == packet_id else match.group(0),
-        text,
-    )
+    # Removing a media packet shifts every following presentation id down by
+    # one.  Rewrite the anchors in the same pass; otherwise a token that used
+    # to point at media 3 would silently address media 4 after deletion.
+    new_ids: list[int] = []
+    mapping: dict[int, int] = {}
+    for old_id in old_ids:
+        if old_id == packet_id:
+            continue
+        new_id = len(new_ids) + 2
+        new_ids.append(new_id)
+        mapping[old_id] = new_id
+
+    def _renumber(match: re.Match[str]) -> str:
+        old_id = int(match.group(1))
+        new_id = mapping.get(old_id)
+        if new_id is None:
+            return ""
+        meta = match.group(2)
+        return f"{{{{multae:{new_id}{'|' + meta if meta else ''}}}}}"
+
+    text = _PRESENTATION_TOKEN_RE.sub(_renumber, text)
     return _v1_write_from_reader(
-        path, reader, text, media, atomic=atomic, include_orphans=False
+        path,
+        reader,
+        text,
+        media,
+        atomic=atomic,
+        include_orphans=False,
+        packet_ids=new_ids,
     )
 
 

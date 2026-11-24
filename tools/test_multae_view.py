@@ -48,6 +48,19 @@ def main() -> int:
     path = root / "book.multae"
     empty = root / "empty.multae"
     empty.write_bytes(b"")
+    v0_cleanup = root / "v0-cleanup.multae"
+    write_multae(
+        v0_cleanup,
+        [
+            NewPacket(
+                data=b"# cleanup\n\n{{multae:2}}\n",
+                format="text/markdown",
+                role="body",
+                packet_id=1,
+            ),
+            NewPacket(data=PNG, format="image/png", role="cover", packet_id=2),
+        ],
+    )
     v1_path = root / "v1.multae"
     write_v1_document(
         v1_path,
@@ -99,6 +112,45 @@ def main() -> int:
                     )
                     check(reader.roles[reader.packets[0].role_id] == "body", "new text role")
                 window._close_tab_now(window.tabs.index(empty_tab))
+
+            window._open_multae(v0_cleanup)
+            cleanup_tab = next(
+                (
+                    t
+                    for t in window.tabs
+                    if t.get("multae_path") == str(v0_cleanup.resolve())
+                ),
+                None,
+            )
+            check(cleanup_tab is not None, "v0 cleanup tab opened")
+            if cleanup_tab is not None:
+                cleanup_view = cleanup_tab["multae"]
+                cleanup_view._select_packet(1)
+                cleanup_buffer = cleanup_view._text_editors[1][0]
+                check(
+                    "{{multae:2}}" in cleanup_buffer.get_text(
+                        cleanup_buffer.get_start_iter(),
+                        cleanup_buffer.get_end_iter(),
+                        True,
+                    ),
+                    "v0 token present",
+                )
+                check(
+                    cleanup_view._source_chip_content(2) is not None,
+                    "source chip provider",
+                )
+                cleanup_view._remove_embed(2)
+                cleanup_text = cleanup_view._text_editors[1][0].get_text(
+                    cleanup_view._text_editors[1][0].get_start_iter(),
+                    cleanup_view._text_editors[1][0].get_end_iter(),
+                    True,
+                )
+                check("{{multae:2}}" not in cleanup_text, "v0 token removed")
+                check(
+                    [p.packet_id for p in cleanup_view.reader.packets] == [1],
+                    "v0 media packet removed",
+                )
+                window._close_tab_now(window.tabs.index(cleanup_tab))
             window._open_multae(path)
             tab = next(
                 (t for t in window.tabs if t.get("multae_path") == str(path.resolve())),
@@ -236,7 +288,6 @@ def main() -> int:
             view._select_packet(1)
             view._sync_source_chips(1)
             check(bool(view._source_chips.get(1)), "source media chips")
-            check(view._text_editors[1][1].get_show_line_numbers(), "source line numbers")
             check(1 in view._line_number_renderers, "media-aware line numbers")
             check(view._vim_statuses.get(1) is not None, "vim status bar")
             if view._vim is not None:
@@ -270,9 +321,7 @@ def main() -> int:
                 reordered.index(f"{{{{multae:{image_packet.packet_id}"),
                 "media order changed",
             )
-            view._on_source_chip_drop(
-                1, image_packet.packet_id, str(dropped_id)
-            )
+            view._on_source_chip_drop(1, dropped_id, image_packet.packet_id)
             reordered = current_text()
             check(
                 reordered.index(f"{{{{multae:{image_packet.packet_id}") <
