@@ -32,7 +32,7 @@ gi.require_version("WebKit", "6.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource, Pango, WebKit  # noqa: E402
 
 from . import multae  # noqa: E402
-from .markdown_render import render_document  # noqa: E402
+from .markdown_render import has_math, render_body, render_document  # noqa: E402
 from .vim import VimEngine  # noqa: E402
 
 _CSS_INSTALLED = False
@@ -206,6 +206,8 @@ class MultaeView(Gtk.Box):
         self._preview_text = ""
         self._preview: WebKit.WebView | None = None
         self._preview_pending: WebKit.WebView | None = None
+        self._preview_ready = False
+        self._preview_has_math = False
         self._preview_generation = 0
         self._web_context = WebKit.WebContext()
         self._web_context.register_uri_scheme("multae-media", self._on_media_uri)
@@ -408,6 +410,7 @@ class MultaeView(Gtk.Box):
         base.set_vexpand(True)
         self._preview_container.set_child(base)
         self._preview = self._make_preview()
+        self._preview.connect("load-changed", self._on_initial_preview_loaded)
         self._preview_container.add_overlay(self._preview)
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
@@ -1096,6 +1099,13 @@ class MultaeView(Gtk.Box):
             text, embeds, options, refs, self._preview_media_url
         )
 
+    def _render_body_text(self, text: str) -> str:
+        embeds, options = self._embeds(text)
+        refs = self.app.file_refs_for_text(text)
+        return render_body(
+            text, embeds, options, refs, self._preview_media_url
+        )
+
     def _schedule_preview(self) -> None:
         if self._preview is None:
             return
@@ -1105,7 +1115,7 @@ class MultaeView(Gtk.Box):
             return
         if self._preview_timer is not None:
             GLib.source_remove(self._preview_timer)
-        self._preview_timer = GLib.timeout_add(280, self._flush_preview)
+        self._preview_timer = GLib.timeout_add(120, self._flush_preview)
 
     def _flush_preview(self) -> bool:
         self._preview_timer = None
@@ -1118,6 +1128,21 @@ class MultaeView(Gtk.Box):
             self._source_buffer.get_end_iter(),
             True,
         )
+        if self._preview is not None and self._preview_ready:
+            body = self._render_body_text(self._preview_text)
+            if "data-tex=" in body and not self._preview_has_math:
+                # The static page was built without KaTeX; a full reload is
+                # cheaper and correct when math first appears.
+                self._preview_ready = False
+            else:
+                script = "window.__multaeSetBody(" + json.dumps(body) + ");"
+                try:
+                    self._preview.evaluate_javascript(
+                        script, -1, None, None, None, None, None
+                    )
+                except Exception:
+                    self._preview_ready = False
+                return False
         if self._preview_pending is not None:
             self._preview_container.remove_overlay(self._preview_pending)
             self._preview_pending = None
@@ -1143,13 +1168,19 @@ class MultaeView(Gtk.Box):
             self._preview_pending = None
             webview.set_opacity(1.0)
             webview.set_can_target(True)
+            self._preview_ready = True
             if old is not None and old is not webview:
                 self._preview_container.remove_overlay(old)
+
+    def _on_initial_preview_loaded(self, _webview, event) -> None:
+        if event == WebKit.LoadEvent.FINISHED:
+            self._preview_ready = True
 
     def _load_preview_html(self) -> bool:
         target = self._preview_pending or self._preview
         if target is None:
             return False
+        self._preview_has_math = has_math(self._preview_text)
         target.load_html(self._render_text(self._preview_text), None)
         return False
 

@@ -57,23 +57,24 @@ def _extract_math(text: str) -> tuple[str, list[tuple[str, bool]]]:
     return _MATH_RE.sub(repl, text), maths
 
 
+_MATH_TOKEN_RE = re.compile(r"KATEXMATH(\d+)TOKEN")
+
+
 def _restore_math(body: str, maths: list[tuple[str, bool]]) -> str:
-    for index, (tex, display) in enumerate(maths):
-        token = f"KATEXMATH{index}TOKEN"
-        if display:
-            replacement = (
-                '<span class="math-display" data-tex="'
-                + html.escape(tex, quote=True)
-                + '"></span>'
-            )
-        else:
-            replacement = (
-                '<span class="math-inline" data-tex="'
-                + html.escape(tex, quote=True)
-                + '"></span>'
-            )
-        body = body.replace(token, replacement)
-    return body
+    if not maths:
+        return body
+
+    def repl(match: re.Match[str]) -> str:
+        index = int(match.group(1))
+        if index >= len(maths):
+            return match.group(0)
+        tex, display = maths[index]
+        cls = "math-display" if display else "math-inline"
+        return (
+            f'<span class="{cls}" data-tex="{html.escape(tex, quote=True)}"></span>'
+        )
+
+    return _MATH_TOKEN_RE.sub(repl, body)
 
 
 def _pygments_css() -> str:
@@ -266,6 +267,10 @@ def _restore_file_refs(
     return _FILE_REF_RE.sub(repl, body)
 
 
+def has_math(text: str) -> bool:
+    return bool(_MATH_RE.search(text))
+
+
 def render_body(
     text: str,
     embeds: Mapping[int, Embed] | None = None,
@@ -301,7 +306,7 @@ def _inline_katex_js() -> str:
 
 
 _EMBED_SCRIPT = r"""
-(function () {
+window.__multaeInitEmbeds = function () {
   function post(message) {
     try {
       if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.multae) {
@@ -426,7 +431,7 @@ _EMBED_SCRIPT = r"""
       if (promise && promise.catch) promise.catch(function () {});
     });
   });
-})();
+};
 """
 
 def render_document(
@@ -437,9 +442,12 @@ def render_document(
     media_url: Callable[[int, str], str] | None = None,
 ) -> str:
     body = render_body(text, embeds, options_by_id, file_refs, media_url)
+    math = has_math(text)
+    math_css = _inline_katex_css() if math else ""
+    math_js = _inline_katex_js() if math else ""
     return f"""<!doctype html>
 <html><head><meta charset="utf-8">
-<style>{_inline_katex_css()}</style>
+<style>{math_css}</style>
 <style>
 :root {{ color-scheme: light; }}
 body {{ margin: 0; padding: 22px 28px; font-family: system-ui, "Noto Sans CJK SC", sans-serif;
@@ -521,9 +529,9 @@ a {{ color: #2767b1; }}
 {_pygments_css()}
 </style></head>
 <body><article>{body}</article>
-<script>{_inline_katex_js()}</script>
+<script>{math_js}</script>
 <script>
-(function () {{
+window.__multaeInitPreview = function () {{
   document.querySelectorAll('[data-tex]').forEach(function (el) {{
     var display = el.classList.contains('math-display');
     try {{
@@ -565,11 +573,11 @@ a {{ color: #2767b1; }}
       }} catch (e) {{}}
     }});
   }});
-}})();
+}};
 </script>
 <script>{_EMBED_SCRIPT}</script>
 <script>
-(function () {{
+window.__multaeInitFileCards = function () {{
   document.querySelectorAll('.category-file-card').forEach(function (card) {{
     function open(event) {{
       event.preventDefault();
@@ -585,5 +593,17 @@ a {{ color: #2767b1; }}
       if (event.key === 'Enter' || event.key === ' ') open(event);
     }});
   }});
-}})();
+}};
+window.__multaeInitAll = function () {{
+  window.__multaeInitPreview();
+  window.__multaeInitEmbeds();
+  window.__multaeInitFileCards();
+}};
+window.__multaeSetBody = function (html) {{
+  var article = document.querySelector('article');
+  if (!article) return;
+  article.innerHTML = html;
+  window.__multaeInitAll();
+}};
+window.__multaeInitAll();
 </script></body></html>"""
