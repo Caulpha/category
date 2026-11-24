@@ -130,6 +130,7 @@ class CarpeEditor(Gtk.Box):
         source_scroller.set_hexpand(True)
         source_scroller.set_vexpand(True)
         source_scroller.set_min_content_width(320)
+        self.source_scroller = source_scroller
 
         self.preview = WebKit.WebView()
         self.preview.set_hexpand(True)
@@ -175,11 +176,19 @@ class CarpeEditor(Gtk.Box):
         spacer = Gtk.Box()
         spacer.set_hexpand(True)
         toolbar.append(spacer)
+        self.expand_button = Gtk.Button(label="展开编辑")
+        self.expand_button.set_tooltip_text("显示 Markdown 原文")
+        self.expand_button.connect("clicked", lambda _b: self._toggle_source())
+        toolbar.append(self.expand_button)
         save_btn = Gtk.Button(label="保存")
         save_btn.set_tooltip_text("保存（Ctrl+S）")
         save_btn.connect("clicked", lambda _b: self.save())
         toolbar.append(save_btn)
         self.append(toolbar)
+
+        # Reading is the common case: start with the source pane folded away
+        # and let the reader reveal it only when they want to edit.
+        self.source_scroller.set_visible(False)
 
         self.banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.banner.add_css_class("draft-banner")
@@ -328,6 +337,17 @@ class CarpeEditor(Gtk.Box):
         if self._preview_timer is not None:
             GLib.source_remove(self._preview_timer)
         self._preview_timer = GLib.timeout_add(250, self._update_preview)
+
+    def _toggle_source(self) -> None:
+        visible = not self.source_scroller.get_visible()
+        self.source_scroller.set_visible(visible)
+        self.expand_button.set_label("收起编辑" if visible else "展开编辑")
+        self.expand_button.set_tooltip_text(
+            "隐藏 Markdown 原文" if visible else "显示 Markdown 原文"
+        )
+        if visible:
+            self.split.set_position(420)
+            self.view.grab_focus()
 
     def _on_preview_map(self, _view) -> None:
         width = self.split.get_width()

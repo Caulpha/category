@@ -205,12 +205,25 @@ class MultaeView(Gtk.Box):
         self._preview_timer: int | None = None
         self._preview_text = ""
         self._preview: WebKit.WebView | None = None
+        self._preview_pending: WebKit.WebView | None = None
+        self._preview_generation = 0
         self._web_context = WebKit.WebContext()
         self._web_context.register_uri_scheme("multae-media", self._on_media_uri)
-        self._preview_container: Gtk.Box | None = None
+        self._preview_container: Gtk.Overlay | None = None
         self._paned: Gtk.Paned | None = None
         self._recent_tag: Gtk.TextTag | None = None
         self._recent_generation = 0
+        self._recent_marks: list[tuple[Gtk.TextMark, Gtk.TextMark]] = []
+        self._recent_count = 5
+        self._recent_persistent = False
+        try:
+            recent = self.app.config.data.get("multae", {})
+            self._recent_count = max(
+                0, min(50, int(recent.get("recent_highlight_count", 5)))
+            )
+            self._recent_persistent = recent.get("recent_highlight_mode") == "persistent"
+        except Exception:
+            pass
         self._vim: VimEngine | None = None
         self._vim_status: Gtk.Label | None = None
         self._monitor: Gio.FileMonitor | None = None
@@ -387,11 +400,15 @@ class MultaeView(Gtk.Box):
         self._preview_hint.set_hexpand(True)
         head.append(self._preview_hint)
         panel.append(head)
-        self._preview_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self._preview_container = Gtk.Overlay()
         self._preview_container.set_hexpand(True)
         self._preview_container.set_vexpand(True)
+        base = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        base.set_hexpand(True)
+        base.set_vexpand(True)
+        self._preview_container.set_child(base)
         self._preview = self._make_preview()
-        self._preview_container.append(self._preview)
+        self._preview_container.add_overlay(self._preview)
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         scroller.set_child(self._preview_container)
@@ -543,6 +560,7 @@ class MultaeView(Gtk.Box):
     def _set_body_text(self, text: str) -> None:
         if self._source_buffer is None:
             return
+        self._reset_recent()
         self._loading = True
         try:
             self._source_buffer.set_text(text)
@@ -695,7 +713,7 @@ class MultaeView(Gtk.Box):
         return True
 
     def _on_insert_text(self, _buffer, location, text, _length) -> None:
-        if self._loading or not text:
+        if self._loading or not text or self._recent_count <= 0:
             return
         start = location.get_offset()
         end = start + len(text)
@@ -710,26 +728,52 @@ class MultaeView(Gtk.Box):
             ):
                 return False
             buffer = self._source_buffer
-            buffer.remove_tag(self._recent_tag, buffer.get_start_iter(), buffer.get_end_iter())
-            buffer.apply_tag(
-                self._recent_tag,
-                buffer.get_iter_at_offset(max(0, start)),
-                buffer.get_iter_at_offset(max(0, end)),
+            start_iter = buffer.get_iter_at_offset(max(0, start))
+            end_iter = buffer.get_iter_at_offset(max(0, end))
+            buffer.apply_tag(self._recent_tag, start_iter, end_iter)
+            pair = (
+                buffer.create_mark(None, start_iter, True),
+                buffer.create_mark(None, end_iter, False),
             )
-            GLib.timeout_add(1200, lambda: self._clear_recent(generation))
+            self._recent_marks.append(pair)
+            while len(self._recent_marks) > self._recent_count:
+                self._remove_recent(self._recent_marks[0])
+            if not self._recent_persistent:
+                GLib.timeout_add(1200, self._expire_recent, pair[0], pair[1])
             return False
 
         GLib.idle_add(apply)
 
-    def _clear_recent(self, generation: int) -> bool:
-        if generation != self._recent_generation or self._source_buffer is None:
-            return False
-        if self._recent_tag is not None:
-            buffer = self._source_buffer
-            buffer.remove_tag(
-                self._recent_tag, buffer.get_start_iter(), buffer.get_end_iter()
-            )
+    def _remove_recent(self, pair: tuple[Gtk.TextMark, Gtk.TextMark]) -> None:
+        if pair not in self._recent_marks:
+            return
+        self._recent_marks.remove(pair)
+        buffer = self._source_buffer
+        if buffer is None or self._recent_tag is None:
+            return
+        start, end = pair
+        if start.get_buffer() is not buffer or end.get_buffer() is not buffer:
+            return
+        buffer.remove_tag(
+            self._recent_tag,
+            buffer.get_iter_at_mark(start),
+            buffer.get_iter_at_mark(end),
+        )
+        buffer.delete_mark(start)
+        buffer.delete_mark(end)
+
+    def _expire_recent(self, start: Gtk.TextMark, end: Gtk.TextMark) -> bool:
+        for pair in tuple(self._recent_marks):
+            if pair[0] is start and pair[1] is end:
+                self._remove_recent(pair)
+                break
         return False
+
+    def _reset_recent(self) -> None:
+        for pair in tuple(self._recent_marks):
+            self._remove_recent(pair)
+        self._recent_marks.clear()
+        self._recent_generation += 1
 
     def _on_key(self, _controller, keyval, _keycode, state) -> bool:
         ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
@@ -1061,19 +1105,39 @@ class MultaeView(Gtk.Box):
             self._source_buffer.get_end_iter(),
             True,
         )
-        old = self._preview
+        if self._preview_pending is not None:
+            self._preview_container.remove_overlay(self._preview_pending)
+            self._preview_pending = None
         replacement = self._make_preview()
-        self._preview = replacement
-        if old is not None:
-            self._preview_container.remove(old)
-        self._preview_container.append(replacement)
+        replacement.set_opacity(0.0)
+        replacement.set_can_target(False)
+        self._preview_generation += 1
+        generation = self._preview_generation
+        self._preview_pending = replacement
+        self._preview_container.add_overlay(replacement)
+        replacement.connect(
+            "load-changed", self._on_preview_load_changed, generation
+        )
         GLib.idle_add(self._load_preview_html)
         return False
 
+    def _on_preview_load_changed(self, webview, event, generation: int) -> None:
+        if generation != self._preview_generation or webview is not self._preview_pending:
+            return
+        if event == WebKit.LoadEvent.FINISHED:
+            old = self._preview
+            self._preview = webview
+            self._preview_pending = None
+            webview.set_opacity(1.0)
+            webview.set_can_target(True)
+            if old is not None and old is not webview:
+                self._preview_container.remove_overlay(old)
+
     def _load_preview_html(self) -> bool:
-        if self._preview is None:
+        target = self._preview_pending or self._preview
+        if target is None:
             return False
-        self._preview.load_html(self._render_text(self._preview_text), None)
+        target.load_html(self._render_text(self._preview_text), None)
         return False
 
     def _refresh_all_previews(self) -> None:

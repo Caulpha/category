@@ -53,6 +53,20 @@ class TagNoteEditor(Gtk.Box):
         self._install_css()
 
         self._last_saved = (text or "").strip()
+        self._expanded = False
+
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        header.append(Gtk.Label(label="备注原文", xalign=0))
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        header.append(spacer)
+        self.expand_button = Gtk.Button(label="展开")
+        self.expand_button.add_css_class("flat")
+        self.expand_button.set_tooltip_text("展开备注原文")
+        self.expand_button.connect("clicked", lambda _b: self._toggle_expanded())
+        header.append(self.expand_button)
+        self.append(header)
+
         self.buffer = Gtk.TextBuffer()
         self.buffer.set_text(text or "")
         self.view = Gtk.TextView(buffer=self.buffer)
@@ -150,9 +164,17 @@ class TagNoteEditor(Gtk.Box):
         # A note is usually short.  Grow with lines and rough wrap count, but
         # cap the editor so a huge note cannot push the tag page off-screen.
         lines = text.count("\n") + 1 + len(text) // 72
-        rows = max(3, min(10, lines))
+        rows = max(3, min(20 if self._expanded else 10, lines))
         self.scroller.set_min_content_height(max(76, rows * 22))
-        self.scroller.set_max_content_height(260)
+        self.scroller.set_max_content_height(520 if self._expanded else 260)
+
+    def _toggle_expanded(self) -> None:
+        self._expanded = not self._expanded
+        self.expand_button.set_label("收起" if self._expanded else "展开")
+        self.expand_button.set_tooltip_text("收起备注原文" if self._expanded else "展开备注原文")
+        self._resize()
+        if self._expanded:
+            self.scroller.set_min_content_height(max(260, self.scroller.get_min_content_height()))
 
     def _render_preview(self) -> bool:
         self._timer = None

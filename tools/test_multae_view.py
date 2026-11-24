@@ -43,6 +43,10 @@ PNG = base64.b64decode(
 def main() -> int:
     tmp = tempfile.TemporaryDirectory(prefix="multae-view-test-")
     root = Path(tmp.name)
+    (root / "config.json").write_text(
+        '{"multae": {"recent_highlight_count": 2, "recent_highlight_mode": "persistent"}}',
+        encoding="utf-8",
+    )
     empty = root / "empty.multae"
     empty.write_bytes(b"")
     v0 = root / "v0.multae"
@@ -91,6 +95,8 @@ def main() -> int:
             check(len(view.reader.packets) == 0, "empty container")
             check(view._auto_preview is False, "manual preview default")
             check(view._auto_check is not None and not view._auto_check.get_active(), "manual check")
+            check(view._recent_count == 2, "recent highlight count from config")
+            check(view._recent_persistent, "recent highlight mode from config")
             media_id = view._add_media_from_bytes(PNG, "image/png", "shot")
             check(media_id == 1, "new resource id")
             check("{{multae:1}}" in view._source_buffer.get_text(
@@ -98,6 +104,11 @@ def main() -> int:
             ), "visible token inserted")
             check(view._vim is not None, "vim engine built")
             check(view._pool_box.get_first_child() is not None, "pool card built")
+            end = view._source_buffer.get_end_iter()
+            for ch in "abc":
+                view._source_buffer.insert(end, ch)
+                end = view._source_buffer.get_end_iter()
+            check(len(view._recent_marks) <= 2, "recent highlight queue bounded")
             view._save_text()
             with MultaeReader(empty) as reader:
                 check(reader.version == 2, "empty save is v1")
@@ -195,7 +206,8 @@ def main() -> int:
             view._auto_check.set_active(True)
             check(view._auto_preview, "auto preview enabled")
             buffer.set_text("# auto\n")
-            check(not view._preview_stale, "auto edit does not go stale")
+            check(view._preview_stale, "auto edit schedules a preview refresh")
+            view._save_text()
             view._auto_check.set_active(False)
 
             with MultaeReader(v1) as reader:
@@ -231,6 +243,29 @@ def main() -> int:
                     break
             settings = window._settings_page()
             check(settings is not None, "settings page builds with quick openers")
+
+            from category_app.editor import CarpeEditor
+            sample_carpe = root / "carpe.md"
+            sample_carpe.write_text("# carpe\n", encoding="utf-8")
+            window._open_editor(sample_carpe)
+            carpe_tab = next(
+                t for t in window.tabs if t.get("editor_path") == str(sample_carpe.resolve())
+            )
+            carpe = carpe_tab["editor"]
+            check(isinstance(carpe, CarpeEditor), "carpe editor class")
+            check(not carpe.source_scroller.get_visible(), "carpe source starts collapsed")
+            carpe._toggle_source()
+            check(carpe.source_scroller.get_visible(), "carpe source expands")
+            for index, tab in list(enumerate(window.tabs)):
+                if tab.get("editor_path") == str(sample_carpe.resolve()):
+                    window._close_tab_now(index)
+                    break
+
+            from category_app.tag_note import TagNoteEditor
+            note = TagNoteEditor("note", lambda: None)
+            check(not note.scroller.get_max_content_height() == 520, "tag note starts compact")
+            note._toggle_expanded()
+            check(note.scroller.get_max_content_height() == 520, "tag note expands")
 
             from category_app.markdown_render import render_body
             html = render_body(

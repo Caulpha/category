@@ -4597,6 +4597,26 @@ class Window(Gtk.ApplicationWindow):
         vrow.append(vim_switch)
         box.append(vrow)
 
+        recent_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        recent_row.append(Gtk.Label(label="最近输入高亮", xalign=0))
+        recent_count = Gtk.SpinButton.new_with_range(0, 50, 1)
+        recent_count.set_value(
+            int(draft.data.get("multae", {}).get("recent_highlight_count", 5))
+        )
+        recent_count.set_tooltip_text("保留最近输入高亮的段数；0 表示关闭")
+        recent_row.append(recent_count)
+        recent_row.append(Gtk.Label(label="段", xalign=0))
+        recent_mode = Gtk.DropDown.new_from_strings(["定时消失", "持续高亮"])
+        recent_mode.set_selected(
+            1
+            if draft.data.get("multae", {}).get("recent_highlight_mode")
+            == "persistent"
+            else 0
+        )
+        recent_mode.set_tooltip_text("定时消失：约 1.2 秒后淡出；持续高亮：保留到超出段数")
+        recent_row.append(recent_mode)
+        box.append(recent_row)
+
         hist_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         hist_row.append(Gtk.Label(label="保留最近版本", xalign=0))
         hist_versions = Gtk.SpinButton.new_with_range(3, 100, 1)
@@ -4958,6 +4978,11 @@ class Window(Gtk.ApplicationWindow):
             draft.semantic["enabled"] = switch.get_active()
             draft.semantic["allow_download"] = download.get_active()
             draft.vim_mode = vim_switch.get_active()
+            multae_cfg = draft.data.setdefault("multae", {})
+            multae_cfg["recent_highlight_count"] = int(recent_count.get_value())
+            multae_cfg["recent_highlight_mode"] = (
+                "persistent" if recent_mode.get_selected() == 1 else "timed"
+            )
             draft.history_max_versions = int(hist_versions.get_value())
             draft.history_max_days = int(hist_days.get_value())
             try:

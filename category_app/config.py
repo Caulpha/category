@@ -28,6 +28,10 @@ HISTORY_VERSIONS_DEFAULT = 10
 HISTORY_DAYS_MIN = 2
 HISTORY_DAYS_MAX = 365
 HISTORY_DAYS_DEFAULT = 7
+RECENT_HIGHLIGHT_MIN = 0
+RECENT_HIGHLIGHT_MAX = 50
+RECENT_HIGHLIGHT_DEFAULT = 5
+RECENT_HIGHLIGHT_MODES = ("timed", "persistent")
 
 
 class ConfigError(Exception):
@@ -47,7 +51,11 @@ def _defaults() -> dict[str, Any]:
     return {
         "version": 1,
         "editor": {"vim_mode": False},
-        "multae": {"auto_preview": False},
+        "multae": {
+            "auto_preview": False,
+            "recent_highlight_count": RECENT_HIGHLIGHT_DEFAULT,
+            "recent_highlight_mode": "timed",
+        },
         "history": {
             "max_versions": HISTORY_VERSIONS_DEFAULT,
             "max_days": HISTORY_DAYS_DEFAULT,
@@ -238,6 +246,14 @@ class Config:
             multae = {}
             self.data["multae"] = multae
         multae["auto_preview"] = bool(multae.get("auto_preview"))
+        multae["recent_highlight_count"] = _clamp_int(
+            multae.get("recent_highlight_count"),
+            RECENT_HIGHLIGHT_MIN,
+            RECENT_HIGHLIGHT_MAX,
+            RECENT_HIGHLIGHT_DEFAULT,
+        )
+        mode = multae.get("recent_highlight_mode")
+        multae["recent_highlight_mode"] = mode if mode in RECENT_HIGHLIGHT_MODES else "timed"
 
         quick = self.data.setdefault("quick_openers", [])
         if not isinstance(quick, list):
