@@ -284,6 +284,168 @@ def render_body(
     return _restore_file_refs(body, file_refs)
 
 
+def split_blocks(text: str) -> list[str] | None:
+    """Split a document into safe, top-level blocks.
+
+    The splitter is deliberately conservative: blocks that may depend on
+    neighbouring lines (lists, block quotes, indented code, HTML, reference
+    definitions or an unbalanced display-math fence) disable incremental
+    rendering for the whole document.
+    """
+    lines = text.splitlines()
+    blocks: list[str] = []
+    current: list[str] = []
+    fence: str | None = None
+    for line in lines:
+        stripped = line.strip()
+        if fence is not None:
+            current.append(line)
+            if stripped.startswith(fence):
+                fence = None
+            continue
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            current.append(line)
+            fence = stripped[:3]
+            continue
+        if not stripped:
+            if current:
+                blocks.append("\n".join(current))
+                current = []
+            continue
+        current.append(line)
+    if fence is not None:
+        return None
+    if current:
+        blocks.append("\n".join(current))
+
+    for block in blocks:
+        first = next((line for line in block.splitlines() if line.strip()), "")
+        stripped = first.lstrip()
+        if not stripped:
+            continue
+        if stripped.startswith("<") or stripped.startswith(">"):
+            return None
+        if re.match(r"^[-+*]\s+", stripped) or re.match(r"^\d+[.)]\s+", stripped):
+            return None
+        if first.startswith((" ", "\t")):
+            return None
+        if block.count("$$") % 2:
+            return None
+        # Link reference definitions are document-scoped in markdown-it, so a
+        # definition anywhere in the document makes block-local rendering
+        # unsafe (an earlier block may depend on a definition in a later one).
+        if any(re.match(r"^ {0,3}\[[^\]]+\]:", line) for line in block.splitlines()):
+            return None
+    return blocks
+
+
+def _body_context_key(embeds, options_by_id, file_refs, media_url, context):
+    options_key = tuple(
+        sorted(
+            (
+                key,
+                tuple(sorted((str(name), str(value)) for name, value in (value or {}).items())),
+            )
+            for key, value in (options_by_id or {}).items()
+        )
+    )
+    return (
+        tuple(sorted(
+            (key, value[0], len(value[1]))
+            for key, value in (embeds or {}).items()
+        )),
+        options_key,
+        tuple(sorted(
+            (key, tuple(value))
+            for key, value in (file_refs or {}).items()
+        )),
+        bool(media_url),
+        context,
+    )
+
+
+class BodyCache:
+    """Cached top-level block rendering for interactive previews.
+
+    A single changed block only re-renders that block.  Block count or
+    boundary changes fall back to a full render before rebuilding the cache,
+    so the cache never has to guess at Markdown's cross-block rules.
+    """
+
+    def __init__(self) -> None:
+        self._context = None
+        self._text: str | None = None
+        self._blocks: list[str] | None = None
+        self._html: list[str] | None = None
+        self._body: str | None = None
+
+    def reset(self) -> None:
+        self._context = None
+        self._text = None
+        self._blocks = None
+        self._html = None
+        self._body = None
+
+    def render(
+        self,
+        text: str,
+        embeds=None,
+        options_by_id=None,
+        file_refs=None,
+        media_url=None,
+        context=None,
+    ) -> str:
+        key = _body_context_key(embeds, options_by_id, file_refs, media_url, context)
+        if key != self._context:
+            self.reset()
+            self._context = key
+        if text == self._text and self._body is not None:
+            return self._body
+
+        blocks = split_blocks(text)
+        if blocks is None:
+            body = render_body(text, embeds, options_by_id, file_refs, media_url)
+            self._text = text
+            self._blocks = None
+            self._html = None
+            self._body = body
+            return body
+
+        if self._blocks is not None and self._html is not None and len(self._blocks) == len(blocks):
+            prefix = 0
+            limit = len(blocks)
+            while prefix < limit and self._blocks[prefix] == blocks[prefix]:
+                prefix += 1
+            suffix = 0
+            while (
+                suffix < limit - prefix
+                and self._blocks[limit - 1 - suffix] == blocks[limit - 1 - suffix]
+            ):
+                suffix += 1
+            if prefix + suffix == limit - 1:
+                html = list(self._html)
+                html[prefix] = render_body(
+                    blocks[prefix], embeds, options_by_id, file_refs, media_url
+                )
+                body = "".join(html)
+                self._text = text
+                self._blocks = blocks
+                self._html = html
+                self._body = body
+                return body
+
+        html = [
+            render_body(block, embeds, options_by_id, file_refs, media_url)
+            for block in blocks
+        ]
+        body = "".join(html)
+        self._text = text
+        self._blocks = blocks
+        self._html = html
+        self._body = body
+        return body
+
+
 def _inline_katex_css() -> str:
     if "css" in _ASSET_CACHE:
         return _ASSET_CACHE["css"]
@@ -440,8 +602,15 @@ def render_document(
     options_by_id: Mapping[int, Mapping[str, str]] | None = None,
     file_refs: Mapping[int, FileRef] | None = None,
     media_url: Callable[[int, str], str] | None = None,
+    body_cache: BodyCache | None = None,
+    cache_context: object = None,
 ) -> str:
-    body = render_body(text, embeds, options_by_id, file_refs, media_url)
+    if body_cache is not None:
+        body = body_cache.render(
+            text, embeds, options_by_id, file_refs, media_url, context=cache_context
+        )
+    else:
+        body = render_body(text, embeds, options_by_id, file_refs, media_url)
     math = has_math(text)
     math_css = _inline_katex_css() if math else ""
     math_js = _inline_katex_js() if math else ""

@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 import multae as standalone  # noqa: E402
 
+from category_app.markdown_render import BodyCache, render_body, split_blocks  # noqa: E402
 from category_app.multae import (  # noqa: E402
     HEADER_CRC_OFFSET,
     HEADER_SIZE,
@@ -478,3 +479,30 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     assert cli.returncode == 0, cli.stderr
     assert "version=2" in cli.stdout
+
+# -- block-level preview cache -------------------------------------------
+cache = BodyCache()
+cache_text = "# A\n\nfirst paragraph\n\nsecond paragraph\n"
+assert cache.render(cache_text) == render_body(cache_text)
+cache_next = cache_text.replace("first paragraph", "first paragraph changed")
+assert cache.render(cache_next) == render_body(cache_next)
+assert cache.render(cache_next) == cache.render(cache_next)
+list_text = "- one\n- two\n\nplain paragraph\n"
+assert split_blocks(list_text) is None
+assert BodyCache().render(list_text) == render_body(list_text)
+quote_text = "> quoted\n\nplain paragraph\n"
+assert split_blocks(quote_text) is None
+assert BodyCache().render(quote_text) == render_body(quote_text)
+ref_text = "see [docs]\n\n[docs]: https://example.com\n"
+assert split_blocks(ref_text) is None
+assert BodyCache().render(ref_text) == render_body(ref_text)
+multi_cache = BodyCache()
+multi_text = "one\n\ntwo\n\nthree\n"
+assert multi_cache.render(multi_text) == render_body(multi_text)
+multi_next = "ONE\n\nTWO\n\nthree\n"
+assert multi_cache.render(multi_next) == render_body(multi_next)
+code_text = "```python\nprint(1)\n\nprint(2)\n```\n\nplain paragraph\n"
+code_cache = BodyCache()
+assert code_cache.render(code_text) == render_body(code_text)
+assert code_cache.render(code_text.replace("plain paragraph", "plain paragraph changed")) == render_body(code_text.replace("plain paragraph", "plain paragraph changed"))
+print("body cache ok")

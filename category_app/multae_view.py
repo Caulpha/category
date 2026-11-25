@@ -32,7 +32,7 @@ gi.require_version("WebKit", "6.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource, Pango, WebKit  # noqa: E402
 
 from . import multae  # noqa: E402
-from .markdown_render import has_math, render_body, render_document  # noqa: E402
+from .markdown_render import BodyCache, has_math, render_body, render_document  # noqa: E402
 from .vim import VimEngine  # noqa: E402
 
 _CSS_INSTALLED = False
@@ -209,6 +209,7 @@ class MultaeView(Gtk.Box):
         self._preview_ready = False
         self._preview_has_math = False
         self._preview_generation = 0
+        self._body_cache = BodyCache()
         self._web_context = WebKit.WebContext()
         self._web_context.register_uri_scheme("multae-media", self._on_media_uri)
         self._preview_container: Gtk.Overlay | None = None
@@ -1096,14 +1097,25 @@ class MultaeView(Gtk.Box):
         embeds, options = self._embeds(text)
         refs = self.app.file_refs_for_text(text)
         return render_document(
-            text, embeds, options, refs, self._preview_media_url
+            text,
+            embeds,
+            options,
+            refs,
+            self._preview_media_url,
+            body_cache=self._body_cache,
+            cache_context=self._pool_signature(),
         )
 
     def _render_body_text(self, text: str) -> str:
         embeds, options = self._embeds(text)
         refs = self.app.file_refs_for_text(text)
-        return render_body(
-            text, embeds, options, refs, self._preview_media_url
+        return self._body_cache.render(
+            text,
+            embeds,
+            options,
+            refs,
+            self._preview_media_url,
+            context=self._pool_signature(),
         )
 
     def _schedule_preview(self) -> None:
