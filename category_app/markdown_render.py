@@ -137,6 +137,7 @@ def _restore_embeds(
     embeds: Mapping[int, Embed] | None,
     options_by_id: Mapping[int, Mapping[str, str]] | None = None,
     media_url: Callable[[int, str], str] | None = None,
+    pending_media: set[int] | None = None,
 ) -> str:
     def repl(match: re.Match[str]) -> str:
         packet_id = int(match.group(1))
@@ -215,6 +216,17 @@ def _restore_embeds(
                 f'<span class="multae-resize-handle" data-resize="{packet_id}" title="拖动调整大小"></span>'
                 "</span>"
                 f"{image_tools}</span>"
+            )
+        if mime.startswith("video/") and pending_media and packet_id in pending_media:
+            return (
+                f'<span {figure_attrs} data-kind="video">'
+                '<span class="multae-video-shell multae-video-pending">'
+                '<span class="multae-video-poster">'
+                '<span class="multae-pending-spinner"></span>'
+                '<span>流畅预览生成中…</span>'
+                '<span class="multae-pending-hint">首次打开需要一段时间，请稍候</span>'
+                "</span></span>"
+                f"{media_tools}</span>"
             )
         if mime.startswith("video/"):
             if use_media_url:
@@ -304,10 +316,13 @@ def render_body(
     options_by_id: Mapping[int, Mapping[str, str]] | None = None,
     file_refs: Mapping[int, FileRef] | None = None,
     media_url: Callable[[int, str], str] | None = None,
+    pending_media: set[int] | None = None,
 ) -> str:
     protected, maths = _extract_math(text)
     body = _MD.render(protected)
-    body = _restore_embeds(_restore_math(body, maths), embeds, options_by_id, media_url)
+    body = _restore_embeds(
+        _restore_math(body, maths), embeds, options_by_id, media_url, pending_media
+    )
     return _restore_file_refs(body, file_refs)
 
 
@@ -366,7 +381,9 @@ def split_blocks(text: str) -> list[str] | None:
     return blocks
 
 
-def _body_context_key(embeds, options_by_id, file_refs, media_url, context):
+def _body_context_key(
+    embeds, options_by_id, file_refs, media_url, context, pending_media=None
+):
     options_key = tuple(
         sorted(
             (
@@ -392,6 +409,7 @@ def _body_context_key(embeds, options_by_id, file_refs, media_url, context):
             for key, value in (file_refs or {}).items()
         )),
         bool(media_url),
+        tuple(sorted(pending_media or ())),
         context,
     )
 
@@ -426,8 +444,11 @@ class BodyCache:
         file_refs=None,
         media_url=None,
         context=None,
+        pending_media=None,
     ) -> str:
-        key = _body_context_key(embeds, options_by_id, file_refs, media_url, context)
+        key = _body_context_key(
+            embeds, options_by_id, file_refs, media_url, context, pending_media
+        )
         if key != self._context:
             self.reset()
             self._context = key
@@ -436,7 +457,9 @@ class BodyCache:
 
         blocks = split_blocks(text)
         if blocks is None:
-            body = render_body(text, embeds, options_by_id, file_refs, media_url)
+            body = render_body(
+                text, embeds, options_by_id, file_refs, media_url, pending_media
+            )
             self._text = text
             self._blocks = None
             self._html = None
@@ -457,7 +480,8 @@ class BodyCache:
             if prefix + suffix == limit - 1:
                 html = list(self._html)
                 html[prefix] = render_body(
-                    blocks[prefix], embeds, options_by_id, file_refs, media_url
+                    blocks[prefix], embeds, options_by_id, file_refs, media_url,
+                    pending_media,
                 )
                 body = "".join(html)
                 self._text = text
@@ -467,7 +491,9 @@ class BodyCache:
                 return body
 
         html = [
-            render_body(block, embeds, options_by_id, file_refs, media_url)
+            render_body(
+                block, embeds, options_by_id, file_refs, media_url, pending_media
+            )
             for block in blocks
         ]
         body = "".join(html)
@@ -636,13 +662,17 @@ def render_document(
     media_url: Callable[[int, str], str] | None = None,
     body_cache: BodyCache | None = None,
     cache_context: object = None,
+    pending_media: set[int] | None = None,
 ) -> str:
     if body_cache is not None:
         body = body_cache.render(
-            text, embeds, options_by_id, file_refs, media_url, context=cache_context
+            text, embeds, options_by_id, file_refs, media_url,
+            context=cache_context, pending_media=pending_media,
         )
     else:
-        body = render_body(text, embeds, options_by_id, file_refs, media_url)
+        body = render_body(
+            text, embeds, options_by_id, file_refs, media_url, pending_media
+        )
     math = has_math(text)
     math_css = _inline_katex_css() if math else ""
     math_js = _inline_katex_js() if math else ""
@@ -709,6 +739,15 @@ img {{ max-width: 100%; content-visibility: auto; }}
 .multae-play {{ width: 42px; height: 42px; border-radius: 50%; background: #000a; display: flex;
                 align-items: center; justify-content: center; font-size: 18px; padding-left: 3px; }}
 .multae-video-shell.playing .multae-video-poster {{ display: none; }}
+.multae-video-shell.multae-video-pending {{ display:flex; align-items:center; justify-content:center;
+  min-height:180px; width:min(100%,480px); border:1px dashed #bbb; border-radius:6px;
+  background:#f7f7f7; }}
+.multae-video-pending .multae-video-poster {{ position:static; inset:auto; color:#555;
+  gap:8px; font-size:14px; }}
+.multae-pending-hint {{ font-size:12px; color:#888; }}
+.multae-pending-spinner {{ width:22px; height:22px; border:3px solid #ccc;
+  border-top-color:#555; border-radius:50%; animation:multae-spin 1s linear infinite; }}
+@keyframes multae-spin {{ to {{ transform: rotate(360deg); }} }}
 .multae-embed-audio {{ display: block; width: 100%; max-width: 520px; margin: 0; }}
 .multae-embed-file {{ display: inline-block; padding: 0.35em 0.6em; margin: 0.2em 0;
                     background: #f2f2f2; border-radius: 5px; text-decoration: none; }}

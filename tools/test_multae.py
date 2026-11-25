@@ -530,3 +530,22 @@ code_cache = BodyCache()
 assert code_cache.render(code_text) == render_body(code_text)
 assert code_cache.render(code_text.replace("plain paragraph", "plain paragraph changed")) == render_body(code_text.replace("plain paragraph", "plain paragraph changed"))
 print("body cache ok")
+
+pending_html = render_body(
+    "{{multae:1}}",
+    {1: ("video/mp4", None)},
+    media_url=lambda _id, _mime: "http://127.0.0.1/proxy/1",
+    pending_media={1},
+)
+assert "multae-video-pending" in pending_html
+assert "流畅预览生成中" in pending_html
+assert "<video" not in pending_html, pending_html
+ready_html = render_body(
+    "{{multae:1}}",
+    {1: ("video/mp4", None)},
+    media_url=lambda _id, _mime: "http://127.0.0.1/proxy/1",
+    pending_media=set(),
+)
+assert "multae-video-pending" not in ready_html
+assert "<video" in ready_html and "http://127.0.0.1/proxy/1" in ready_html
+print("pending video ok")

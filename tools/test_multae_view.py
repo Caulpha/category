@@ -12,6 +12,7 @@ import base64
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import gi
@@ -86,6 +87,18 @@ def main() -> int:
         if not condition:
             failures.append(message)
             print("FAIL", message)
+
+    def pump_until(predicate, timeout: float = 8.0) -> bool:
+        loop = GLib.MainLoop()
+        def poll() -> bool:
+            if predicate():
+                loop.quit()
+                return False
+            return True
+        poll_id = GLib.timeout_add(20, poll)
+        timeout_id = GLib.timeout_add(int(timeout * 1000), loop.quit)
+        loop.run()
+        return predicate()
 
     def run() -> bool:
         try:
@@ -421,10 +434,35 @@ def main() -> int:
             )
             lazy_item.proxy_path = None
             lazy_view._save_text()
+            pump_until(lambda: not lazy_view._saving and not lazy_view._save_worker_active)
             with MultaeReader(lazy) as reader:
                 check(reader.version == 2, "lazy video save version")
                 check(reader.read_packet(2) == video_bytes, "lazy video save preserves bytes")
             window._close_tab_now(window.tabs.index(lazy_tab))
+
+            async_file = root / "async-save.multae"
+            bulk = b"B" * (2 * 1024 * 1024)
+            write_v1_document(
+                async_file,
+                "bulk " + token_for_index(0) + "\n",
+                [MediaItem(data=bulk, mime="application/octet-stream", title="bulk", role="attachment")],
+            )
+            window._open_multae(async_file)
+            async_tab = next(t for t in window.tabs if t.get("multae_path") == str(async_file.resolve()))
+            async_view = async_tab["multae"]
+            async_view._save_text()
+            check(async_view._saving and async_view._busy,
+                  "large save enters busy state")
+            check(async_view._busy_overlay is not None and async_view._busy_overlay.get_visible(),
+                  "large save shows tab overlay")
+            check(not async_view._content.get_sensitive(),
+                  "large save blocks tab content")
+            check(pump_until(lambda: not async_view._saving and not async_view._save_worker_active),
+                  "large save finishes")
+            with MultaeReader(async_file) as reader:
+                check(reader.version == 2, "async save version")
+                check(reader.read_packet(2) == bulk, "async save preserves bytes")
+            window._close_tab_now(window.tabs.index(async_tab))
         except Exception:
             import traceback
             traceback.print_exc()

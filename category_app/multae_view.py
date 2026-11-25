@@ -19,7 +19,7 @@ import subprocess
 import tempfile
 import threading
 import urllib.parse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
@@ -72,6 +72,7 @@ _CSS = """
 
 _TOKEN_RE = re.compile(r"\{\{multae:(\d+)(?:\|([^{}]*))?\}\}")
 _BUSY_MEDIA_BYTES = 512 * 1024
+_SAVE_BUSY_BYTES = 512 * 1024
 _BUSY_TEXTURE_PIXELS = 4_000_000
 _LAZY_MEDIA_BYTES = 32 * 1024 * 1024
 _HTTP_CHUNK = 256 * 1024
@@ -215,6 +216,7 @@ class _PoolItem:
     source: _MediaSource | None = None
     proxy_path: Path | None = None
     proxy_key: str = ""
+    proxy_legacy_key: str = ""
 
     @property
     def kind(self) -> str:
@@ -434,6 +436,7 @@ class MultaeView(Gtk.Box):
         self._busy_detail: Gtk.Label | None = None
         self._file_queue: list[Path] = []
         self._file_worker_active = False
+        self._save_worker_active = False
         self._proxy_jobs: dict[int, subprocess.Popen] = {}
         self._proxy_label: Gtk.Label | None = None
         self._proxy_spinner: Gtk.Spinner | None = None
@@ -822,6 +825,8 @@ class MultaeView(Gtk.Box):
         self._busy = True
         if self._busy_label is not None:
             self._busy_label.set_text(message)
+        if self._busy_detail is not None:
+            self._busy_detail.set_text("大体积数据处理中，标签页已暂时锁定")
         if self._busy_overlay is not None:
             self._busy_overlay.set_visible(True)
         if self._busy_spinner is not None:
@@ -832,7 +837,7 @@ class MultaeView(Gtk.Box):
     def _end_busy(self) -> None:
         if self._destroyed:
             return
-        if self._file_worker_active:
+        if self._file_worker_active or self._save_worker_active:
             return
         if self._file_queue:
             self._start_next_file_job()
@@ -916,16 +921,12 @@ class MultaeView(Gtk.Box):
                     data = reader.read_packet(packet.packet_id)
                     source = None
                 proxy_key = ""
+                proxy_legacy_key = ""
                 proxy_path = None
                 if lazy and mime.startswith("video/"):
                     proxy_key = self._proxy_key(self.path, packet)
-                    cached = self._proxy_cache_path(proxy_key)
-                    try:
-                        if cached.is_file() and cached.stat().st_size > 0:
-                            proxy_path = cached
-                    except OSError:
-                        proxy_path = None
-                old_to_item[packet.packet_id] = _PoolItem(
+                    proxy_legacy_key = self._proxy_legacy_key(self.path, packet)
+                item = _PoolItem(
                     0,
                     data,
                     mime,
@@ -935,7 +936,13 @@ class MultaeView(Gtk.Box):
                     source,
                     proxy_path,
                     proxy_key,
+                    proxy_legacy_key,
                 )
+                if lazy and mime.startswith("video/"):
+                    cached = self._proxy_cached(item)
+                    if cached is not None:
+                        item.proxy_path = cached
+                old_to_item[packet.packet_id] = item
             referenced: list[int] = []
             seen: set[int] = set()
             for match in _TOKEN_RE.finditer(raw_text):
@@ -978,8 +985,8 @@ class MultaeView(Gtk.Box):
             self._update_dirty()
             self._preview_text = text
             self._preview_stale = False
-            self._load_preview_html()
             self._schedule_proxy_jobs()
+            self._load_preview_html()
             self._set_status(
                 f"{len(reader.packets)} 个 packet · {len(pool)} 个媒体"
             )
@@ -990,6 +997,16 @@ class MultaeView(Gtk.Box):
     # -- large video proxy -------------------------------------------
     @staticmethod
     def _proxy_key(path: Path, packet) -> str:
+        # The packet offset changes whenever the surrounding text changes.
+        # Cache identity must survive a save, so use the content checksum and
+        # length instead of the wire offset.
+        digest = hashlib.sha1()
+        digest.update(str(path.resolve()).encode("utf-8", "surrogateescape"))
+        digest.update(f":{packet.crc32}:{packet.length}".encode())
+        return digest.hexdigest()
+
+    @staticmethod
+    def _proxy_legacy_key(path: Path, packet) -> str:
         digest = hashlib.sha1()
         digest.update(str(path.resolve()).encode("utf-8", "surrogateescape"))
         digest.update(f":{packet.offset}:{packet.length}:{packet.crc32}".encode())
@@ -1008,7 +1025,20 @@ class MultaeView(Gtk.Box):
                 return path
         except OSError:
             pass
-        return None
+        if not item.proxy_legacy_key:
+            return None
+        legacy = self._proxy_cache_path(item.proxy_legacy_key)
+        try:
+            if not legacy.is_file() or legacy.stat().st_size <= 0:
+                return None
+        except OSError:
+            return None
+        try:
+            os.link(legacy, path)
+            return path
+        except OSError:
+            # A read-only or cross-device cache can still be used in place.
+            return legacy
 
     def _schedule_proxy_jobs(self) -> None:
         if self._destroyed:
@@ -1186,6 +1216,8 @@ class MultaeView(Gtk.Box):
             self._set_status("已启用 720p 流畅预览")
             self._refresh_all_previews()
         elif not self._destroyed:
+            self._body_cache.reset()
+            self._refresh_all_previews()
             self._set_status("无法生成流畅预览，继续使用原视频")
         self._set_proxy_indicator(bool(self._proxy_jobs))
         return False
@@ -1660,6 +1692,7 @@ class MultaeView(Gtk.Box):
         self._rebuild_pool()
         self._insert_media_token(media_id)
         self._update_dirty()
+        self._schedule_proxy_jobs()
         self._schedule_preview()
         return media_id
 
@@ -1875,6 +1908,18 @@ class MultaeView(Gtk.Box):
         preview.connect("decide-policy", self._on_decide_policy)
         return preview
 
+    def _pending_proxy_ids(self) -> set[int]:
+        pending: set[int] = set()
+        for media_id in self._proxy_jobs:
+            item = self._pool.get(media_id)
+            if (
+                item is not None
+                and item.kind == "video"
+                and item.proxy_path is None
+            ):
+                pending.add(media_id)
+        return pending
+
     def _embeds(self, text: str | None = None) -> tuple[dict[int, tuple[str, bytes | None]], dict[int, dict[str, str]]]:
         embeds: dict[int, tuple[str, bytes | None]] = {}
         options: dict[int, dict[str, str]] = {}
@@ -1906,6 +1951,7 @@ class MultaeView(Gtk.Box):
             self._preview_media_url,
             body_cache=self._body_cache,
             cache_context=self._pool_signature(),
+            pending_media=self._pending_proxy_ids(),
         )
 
     def _render_body_text(self, text: str) -> str:
@@ -1918,6 +1964,7 @@ class MultaeView(Gtk.Box):
             refs,
             self._preview_media_url,
             context=self._pool_signature(),
+            pending_media=self._pending_proxy_ids(),
         )
 
     def _schedule_preview(self) -> None:
@@ -2086,6 +2133,153 @@ class MultaeView(Gtk.Box):
         out.append(text[cursor:])
         return "".join(out), mapping
 
+    def _prepare_save(self) -> tuple[str, str, list[multae.MediaItem], int] | None:
+        """Prepare a save on the UI thread and return a stable write plan.
+
+        The actual byte copy may run in a worker thread.  Media slices are
+        described by file descriptors so no large payload is materialised.
+        """
+        if self._source_buffer is None:
+            return None
+        text = self._source_buffer.get_text(
+            self._source_buffer.get_start_iter(),
+            self._source_buffer.get_end_iter(),
+            True,
+        )
+        canonical, pool, main_ids = self._canonicalize(text)
+        if canonical != text:
+            cursor = self._source_buffer.get_iter_at_mark(
+                self._source_buffer.get_insert()
+            ).get_offset()
+            self._loading = True
+            try:
+                self._source_buffer.set_text(canonical)
+                self._source_buffer.place_cursor(
+                    self._source_buffer.get_iter_at_offset(min(cursor, len(canonical)))
+                )
+            finally:
+                self._loading = False
+        self._pool = pool
+        self._next_media_id = (max(pool) + 1) if pool else 1
+        pua_body, _mapping = self._body_to_pua(canonical, main_ids)
+        items: list[multae.MediaItem] = []
+        total = len(pua_body.encode("utf-8"))
+        for media_id in main_ids:
+            item = pool.get(media_id)
+            if item is None:
+                continue
+            kwargs = {
+                "mime": item.mime,
+                "title": item.title,
+                "role": item.role,
+                "meta": item.meta,
+            }
+            if item.data is not None:
+                items.append(multae.MediaItem(data=item.data, **kwargs))
+                total += len(item.data)
+            elif item.source is not None:
+                items.append(
+                    multae.MediaItem(
+                        source_fd=item.source.fd,
+                        source_offset=item.source.offset,
+                        source_length=item.source.length,
+                        **kwargs,
+                    )
+                )
+                total += item.source.length
+        return canonical, pua_body, items, total
+
+    def _write_document(self, pua_body: str, items: list[multae.MediaItem]) -> None:
+        multae.write_v1_document(
+            self.path,
+            pua_body,
+            items,
+            text_format=self._body_format or "text/markdown",
+            allow_empty=not pua_body and not items,
+        )
+
+    def _after_save(self, canonical: str) -> None:
+        if self._destroyed:
+            return
+        if self.reader is not None:
+            self.reader.close()
+        self.reader = multae.MultaeReader(self.path)
+        self._saved_text = canonical
+        self._saved_pool_sig = self._pool_signature(main_only=True)
+        self._loaded_mtime_ns = self._mtime()
+        self.dirty = False
+        self._rebuild_pool()
+        self._refresh_highlights()
+        self._preview_text = canonical
+        self._refresh_all_previews()
+        self._update_dirty()
+        self._set_status("已保存")
+
+    def _start_save_job(
+        self, canonical: str, pua_body: str, items: list[multae.MediaItem]
+    ) -> None:
+        worker_items: list[multae.MediaItem] = []
+        try:
+            for item in items:
+                if item.source_fd is not None:
+                    worker_items.append(
+                        replace(item, source_fd=os.dup(item.source_fd))
+                    )
+                else:
+                    worker_items.append(item)
+        except OSError:
+            for item in worker_items:
+                if item.source_fd is not None:
+                    try:
+                        os.close(item.source_fd)
+                    except OSError:
+                        pass
+            raise
+        self._save_worker_active = True
+        self._begin_busy("正在保存…")
+        if self._busy_detail is not None:
+            self._busy_detail.set_text("大体积数据回写中，其他标签页仍可正常使用")
+        threading.Thread(
+            target=self._save_worker,
+            args=(pua_body, worker_items, canonical),
+            daemon=True,
+        ).start()
+
+    def _save_worker(
+        self, pua_body: str, items: list[multae.MediaItem], canonical: str
+    ) -> None:
+        error = ""
+        try:
+            self._write_document(pua_body, items)
+        except Exception as exc:  # pragma: no cover - defensive UI path
+            error = str(exc)
+        finally:
+            for item in items:
+                if item.source_fd is not None:
+                    try:
+                        os.close(item.source_fd)
+                    except OSError:
+                        pass
+        GLib.idle_add(self._finish_save_job, canonical, error)
+
+    def _finish_save_job(self, canonical: str, error: str) -> bool:
+        self._save_worker_active = False
+        if self._destroyed:
+            self._saving = False
+            return False
+        if error:
+            self.app._error(f"保存 .multae 失败：{error}")
+            self._set_status(f"保存失败：{error}")
+        else:
+            try:
+                self._after_save(canonical)
+            except Exception as exc:
+                self.app._error(f"保存 .multae 失败：{exc}")
+                self._set_status(f"保存失败：{exc}")
+        self._saving = False
+        self._end_busy()
+        return False
+
     def _save_text(self) -> None:
         if (
             self.reader is None
@@ -2096,74 +2290,26 @@ class MultaeView(Gtk.Box):
             return
         self._saving = True
         try:
-            text = self._source_buffer.get_text(
-                self._source_buffer.get_start_iter(),
-                self._source_buffer.get_end_iter(),
-                True,
-            )
-            canonical, pool, main_ids = self._canonicalize(text)
-            if canonical != text:
-                cursor = self._source_buffer.get_iter_at_mark(
-                    self._source_buffer.get_insert()
-                ).get_offset()
-                self._loading = True
-                try:
-                    self._source_buffer.set_text(canonical)
-                    self._source_buffer.place_cursor(
-                        self._source_buffer.get_iter_at_offset(min(cursor, len(canonical)))
-                    )
-                finally:
-                    self._loading = False
-            self._pool = pool
-            self._next_media_id = (max(pool) + 1) if pool else 1
-            pua_body, _mapping = self._body_to_pua(canonical, main_ids)
-            items = []
-            for media_id in main_ids:
-                item = pool.get(media_id)
-                if item is None:
-                    continue
-                kwargs = {
-                    "mime": item.mime,
-                    "title": item.title,
-                    "role": item.role,
-                    "meta": item.meta,
-                }
-                if item.data is not None:
-                    items.append(multae.MediaItem(data=item.data, **kwargs))
-                elif item.source is not None:
-                    items.append(
-                        multae.MediaItem(
-                            source_fd=item.source.fd,
-                            source_offset=item.source.offset,
-                            source_length=item.source.length,
-                            **kwargs,
-                        )
-                    )
-            multae.write_v1_document(
-                self.path,
-                pua_body,
-                items,
-                text_format=self._body_format or "text/markdown",
-                allow_empty=not pua_body and not items,
-            )
-            self.reader.close()
-            self.reader = None
-            self.reader = multae.MultaeReader(self.path)
-            self._saved_text = canonical
-            self._saved_pool_sig = self._pool_signature(main_only=True)
-            self._loaded_mtime_ns = self._mtime()
-            self.dirty = False
-            self._rebuild_pool()
-            self._refresh_highlights()
-            self._preview_text = canonical
-            self._refresh_all_previews()
-            self._update_dirty()
-            self._set_status("已保存")
+            prepared = self._prepare_save()
+            if prepared is None:
+                return
+            canonical, pua_body, items, total = prepared
+            # Small text-only saves stay instantaneous.  Large payloads copy
+            # on a worker so the overlay keeps animating and other tabs stay
+            # responsive while the atomic rewrite is in flight.
+            if total >= _SAVE_BUSY_BYTES or any(
+                item.source_fd is not None for item in items
+            ):
+                self._start_save_job(canonical, pua_body, items)
+            else:
+                self._write_document(pua_body, items)
+                self._after_save(canonical)
         except Exception as exc:
             self.app._error(f"保存 .multae 失败：{exc}")
             self._set_status(f"保存失败：{exc}")
         finally:
-            self._saving = False
+            if not self._save_worker_active:
+                self._saving = False
 
     # -- embed interactions -------------------------------------------
     def _update_embed_metadata(
