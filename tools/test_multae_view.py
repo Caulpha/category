@@ -333,6 +333,45 @@ def main() -> int:
             missing = render_body("{{file:999}}")
             check("category-file-missing" in missing and "{{file:999}}" not in missing,
                   "missing file ref is not raw")
+
+            # Large/video media stays on disk and is served over a local HTTP
+            # endpoint (progressive 200 + range 206) rather than being
+            # embedded as base64.
+            lazy = root / "lazy-video.multae"
+            video_bytes = b"VIDEO-SLICE-" + bytes(range(256)) * 4096
+            write_v1_document(
+                lazy,
+                "before " + token_for_index(0) + " after\n",
+                [MediaItem(data=video_bytes, mime="video/mp4", title="clip", role="cover")],
+            )
+            window._open_multae(lazy)
+            lazy_tab = next(t for t in window.tabs if t.get("multae_path") == str(lazy.resolve()))
+            lazy_view = lazy_tab["multae"]
+            lazy_item = lazy_view._pool.get(1)
+            check(lazy_item is not None and lazy_item.data is None, "video is lazy")
+            check(lazy_item is not None and lazy_item.source is not None, "video has source slice")
+            check(lazy_item is not None and lazy_item.size == len(video_bytes), "lazy size")
+            lazy_html = lazy_view._render_text()
+            check('data-multae-b64="' not in lazy_html, "lazy video has no base64 payload")
+            check('src="http://127.0.0.1:' in lazy_html, "lazy video uses HTTP source")
+            import urllib.request
+            url = lazy_view._preview_media_url(1, "video/mp4")
+            with urllib.request.urlopen(url, timeout=5) as response:
+                check(response.status == 200, "stream endpoint returns 200")
+                check(response.headers.get("Content-Length") == str(len(video_bytes)),
+                      "stream endpoint advertises full length")
+                check(response.read(64) == video_bytes[:64], "stream endpoint starts at byte 0")
+            request = urllib.request.Request(url, headers={"Range": "bytes=0-99"})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                check(response.status == 206, "range endpoint returns 206")
+                check(response.headers.get("Content-Range") == f"bytes 0-99/{len(video_bytes)}",
+                      "range endpoint content-range")
+                check(response.read() == video_bytes[:100], "range endpoint bytes")
+            lazy_view._save_text()
+            with MultaeReader(lazy) as reader:
+                check(reader.version == 2, "lazy video save version")
+                check(reader.read_packet(2) == video_bytes, "lazy video save preserves bytes")
+            window._close_tab_now(window.tabs.index(lazy_tab))
         except Exception:
             import traceback
             traceback.print_exc()

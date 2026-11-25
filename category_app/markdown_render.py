@@ -26,7 +26,7 @@ _ASSET_CACHE: dict[str, str] = {}
 
 _EMBED_RE = re.compile(r"\{\{multae:(\d+)(?:\|([^{}]*))?\}\}")
 _FILE_REF_RE = re.compile(r"\{\{file:(\d+)\}\}")
-Embed = tuple[str, bytes]
+Embed = tuple[str, bytes | None]
 FileRef = tuple[str, str, int]  # title, mime, size
 
 _MATH_RE = re.compile(
@@ -149,11 +149,20 @@ def _restore_embeds(
                 "缺少媒体</span>"
             )
         mime, data = embed
-        # Image previews in the .multae viewer stream bytes through a custom
-        # URI scheme; do not materialise a 50 MB data: URI just to discard it.
+        # Video/audio and large images are streamed by the viewer through a
+        # local HTTP range server or a custom URI scheme.  Never build a
+        # base64 string for them: a 750 MB video would become ~1 GB of HTML.
+        use_media_url = media_url is not None and (
+            mime.startswith(("image/", "video/", "audio/"))
+        )
+        if not use_media_url and data is None:
+            return (
+                '<span class="multae-embed-missing">'
+                "缺少媒体</span>"
+            )
         encoded = (
             ""
-            if media_url is not None and mime.startswith("image/")
+            if use_media_url or data is None
             else base64.b64encode(data).decode("ascii")
         )
         safe_mime = html.escape(mime, quote=True)
@@ -208,21 +217,39 @@ def _restore_embeds(
                 f"{image_tools}</span>"
             )
         if mime.startswith("video/"):
+            if use_media_url:
+                video_attrs = (
+                    f'src="{html.escape(media_url(packet_id, mime), quote=True)}" '
+                    'data-multae-stream="1"'
+                )
+            else:
+                video_attrs = (
+                    f'data-multae-b64="{encoded}" data-multae-mime="{safe_mime}"'
+                )
             return (
                 f'<span {figure_attrs} data-kind="video">'
                 '<span class="multae-video-shell">'
                 f'<video class="multae-embed-video" preload="metadata" muted playsinline draggable="false" '
-                f'data-multae-b64="{encoded}" data-multae-mime="{safe_mime}"></video>'
+                f'{video_attrs}></video>'
                 '<span class="multae-video-poster"><span class="multae-play">▶</span>'
                 '<span>双击播放</span></span>'
                 "</span>"
                 f"{media_tools}</span>"
             )
         if mime.startswith("audio/"):
+            if use_media_url:
+                audio_attrs = (
+                    f'src="{html.escape(media_url(packet_id, mime), quote=True)}" '
+                    'data-multae-stream="1"'
+                )
+            else:
+                audio_attrs = (
+                    f'data-multae-b64="{encoded}" data-multae-mime="{safe_mime}"'
+                )
             return (
                 f'<span {figure_attrs} data-kind="audio">'
                 f'<audio class="multae-embed-audio" controls preload="metadata" draggable="false" '
-                f'data-multae-b64="{encoded}" data-multae-mime="{safe_mime}"></audio>'
+                f'{audio_attrs}></audio>'
                 f"{media_tools}</span>"
             )
         label = html.escape(f"媒体文件 · {mime}")
@@ -351,7 +378,12 @@ def _body_context_key(embeds, options_by_id, file_refs, media_url, context):
     )
     return (
         tuple(sorted(
-            (key, value[0], len(value[1]))
+            (
+                key,
+                value[0],
+                len(value[1]) if value[1] is not None else -1,
+                id(value[1]),
+            )
             for key, value in (embeds or {}).items()
         )),
         options_key,

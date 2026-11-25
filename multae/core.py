@@ -156,24 +156,45 @@ class V1Media:
 class MediaItem:
     """A media item to write into a v1 document.
 
-    Either ``data`` or ``source`` must be supplied.  ``meta`` is an opaque
-    UTF-8 string; the built-in viewer stores ``w=...|align=...`` there.
+    Supply exactly one of ``data``, ``source`` or ``source_fd``.  ``source``
+    and ``source_fd`` may describe a slice (``source_offset`` /
+    ``source_length``); the writer copies that slice in chunks, so a large
+    video never has to be materialised as one Python bytes object.  ``meta``
+    is an opaque UTF-8 string; the built-in viewer stores
+    ``w=...|align=...`` there.
     """
 
     data: bytes | bytearray | memoryview | None = None
     source: str | os.PathLike[str] | None = None
+    source_fd: int | None = None
+    source_offset: int = 0
+    source_length: int | None = None
     mime: str = FORMAT_OCTET_STREAM
     title: str = ""
     role: str = "attachment"
     meta: str = ""
 
     def __post_init__(self) -> None:
-        if (self.data is None) == (self.source is None):
-            raise ValueError("exactly one of data and source is required")
+        supplied = sum(
+            value is not None
+            for value in (self.data, self.source, self.source_fd)
+        )
+        if supplied != 1:
+            raise ValueError(
+                "exactly one of data, source and source_fd is required"
+            )
         if self.data is not None and not isinstance(
             self.data, (bytes, bytearray, memoryview)
         ):
             raise TypeError("data must be bytes-like")
+        if self.source_fd is not None and (
+            not isinstance(self.source_fd, int) or self.source_fd < 0
+        ):
+            raise TypeError("source_fd must be a non-negative file descriptor")
+        if self.source_offset < 0:
+            raise ValueError("source_offset must not be negative")
+        if self.source_length is not None and self.source_length < 0:
+            raise ValueError("source_length must not be negative")
         if not isinstance(self.mime, str) or not self.mime:
             raise ValueError("mime must be a non-empty string")
         for name, value, limit in (
@@ -1312,6 +1333,100 @@ def _v1_read_data(
     return bytes(data)
 
 
+class _V1Payload:
+    """A v1 payload that can be a bytes object or a file/descriptor slice."""
+
+    def __init__(
+        self,
+        *,
+        data: bytes | None = None,
+        fd: int | None = None,
+        path: Path | None = None,
+        offset: int = 0,
+        length: int | None = None,
+    ) -> None:
+        if sum(value is not None for value in (data, fd, path)) != 1:
+            raise ValueError("payload needs exactly one data/fd/path source")
+        self.data = data
+        self.fd = fd
+        self.path = path
+        self.offset = offset
+        if data is not None:
+            self.length = len(data)
+        else:
+            if fd is not None:
+                total = os.fstat(fd).st_size
+            else:
+                assert path is not None
+                total = os.stat(path).st_size
+            if length is None:
+                length = total - offset
+            if offset < 0 or length < 0 or offset + length > total:
+                raise MultaeError("media source slice is out of bounds")
+            self.length = length
+        self._crc32: int | None = None
+
+    def chunks(self) -> Iterator[bytes]:
+        if self.data is not None:
+            if self.data:
+                yield self.data
+            return
+        remaining = self.length
+        position = self.offset
+        if self.fd is not None:
+            while remaining > 0:
+                chunk = os.pread(self.fd, min(_COPY_CHUNK, remaining), position)
+                if not chunk:
+                    raise MultaeError("media source ended unexpectedly")
+                yield chunk
+                position += len(chunk)
+                remaining -= len(chunk)
+            return
+        assert self.path is not None
+        try:
+            with self.path.open("rb") as handle:
+                handle.seek(self.offset)
+                while remaining > 0:
+                    chunk = handle.read(min(_COPY_CHUNK, remaining))
+                    if not chunk:
+                        raise MultaeError("media source ended unexpectedly")
+                    yield chunk
+                    remaining -= len(chunk)
+        except OSError as exc:
+            raise MultaeError(f"cannot read media source {self.path}: {exc}") from exc
+
+    @property
+    def crc32(self) -> int:
+        if self._crc32 is None:
+            value = 0
+            for chunk in self.chunks():
+                value = zlib.crc32(chunk, value)
+            self._crc32 = value & 0xFFFFFFFF
+        return self._crc32
+
+    def write_to(self, handle: BinaryIO) -> None:
+        for chunk in self.chunks():
+            handle.write(chunk)
+
+
+def _v1_payload_for_item(item: MediaItem) -> _V1Payload:
+    if item.data is not None:
+        return _V1Payload(data=bytes(item.data))
+    if item.source_fd is not None:
+        return _V1Payload(
+            fd=item.source_fd,
+            offset=item.source_offset,
+            length=item.source_length,
+        )
+    if item.source is None:
+        raise ValueError("media item has no source")
+    return _V1Payload(
+        path=Path(item.source),
+        offset=item.source_offset,
+        length=item.source_length,
+    )
+
+
 def _v1_specs(
     text: str,
     media: Sequence[MediaItem],
@@ -1347,7 +1462,7 @@ def _v1_specs(
                     "title": "",
                     "role": "body",
                     "meta": "",
-                    "data": raw,
+                    "payload": _V1Payload(data=raw),
                 }
             )
             pending = []
@@ -1359,7 +1474,7 @@ def _v1_specs(
                 "title": item.title,
                 "role": item.role,
                 "meta": item.meta,
-                "data": _v1_read_data(item.data, item.source),
+                "payload": _v1_payload_for_item(item),
             }
         )
     if not specs and allow_empty and not pending:
@@ -1373,7 +1488,7 @@ def _v1_specs(
                 "title": "",
                 "role": "body",
                 "meta": "",
-                "data": raw,
+                "payload": _V1Payload(data=raw),
             }
         )
     if include_orphans:
@@ -1387,7 +1502,7 @@ def _v1_specs(
                     "title": item.title,
                     "role": item.role,
                     "meta": item.meta,
-                    "data": _v1_read_data(item.data, item.source),
+                    "payload": _v1_payload_for_item(item),
                 }
             )
     return specs
@@ -1466,14 +1581,16 @@ def write_v1_document(
     titles: list[bytes] = []
     roles: list[bytes] = []
     metas: list[bytes] = []
-    payloads: list[bytes] = []
+    payloads: list[_V1Payload] = []
     metadata_size = 0
     for spec in specs:
         mime = str(spec["mime"]).encode("utf-8")
         title = str(spec["title"]).encode("utf-8")
         role = str(spec["role"]).encode("utf-8")
         meta = str(spec["meta"]).encode("utf-8")
-        data = bytes(spec["data"])
+        payload = spec["payload"]
+        if not isinstance(payload, _V1Payload):
+            raise TypeError("v1 payload is not a _V1Payload")
         if len(mime) > 0xFFFF or len(title) > 0xFFFF or len(meta) > 0xFFFF:
             raise MultaeError("v1 packet string is too long")
         if len(role) > 0xFF:
@@ -1482,14 +1599,14 @@ def write_v1_document(
         titles.append(title)
         roles.append(role)
         metas.append(meta)
-        payloads.append(data)
+        payloads.append(payload)
         metadata_size += PACKET_V1_STRUCT.size + len(mime) + len(title) + len(role) + len(meta)
 
     payload_offset = HEADER_SIZE + metadata_size
     cursor = payload_offset
     headers: list[bytes] = []
     for index, spec in enumerate(specs):
-        data = payloads[index]
+        payload = payloads[index]
         headers.append(
             PACKET_V1_STRUCT.pack(
                 int(spec["kind"]),
@@ -1501,11 +1618,11 @@ def write_v1_document(
                 len(metas[index]),
                 0,
                 cursor,
-                len(data),
-                zlib.crc32(data) & 0xFFFFFFFF,
+                payload.length,
+                payload.crc32,
             )
         )
-        cursor += len(data)
+        cursor += payload.length
     metadata = b"".join(
         header + mimes[index] + titles[index] + roles[index] + metas[index]
         for index, header in enumerate(headers)
@@ -1539,7 +1656,7 @@ def write_v1_document(
         handle.write(header)
         handle.write(metadata)
         for payload in payloads:
-            handle.write(payload)
+            payload.write_to(handle)
         handle.flush()
         os.fsync(handle.fileno())
         handle.close()

@@ -462,6 +462,30 @@ with tempfile.TemporaryDirectory() as tmp:
         dup_text = reader.read_packet(1).decode()
         assert dup_text == "A{{multae:2}}B{{multae:3}}C{{multae:2}}D"
 
+    source_file = tmp / "source-slice.bin"
+    source_file.write_bytes(b"HEADER-payload-tail")
+    source_fd = os.open(source_file, os.O_RDONLY)
+    try:
+        v1_source = tmp / "v1-source.multae"
+        write_v1_document(
+            v1_source,
+            "source " + token_for_index(0) + "\n",
+            [
+                MediaItem(
+                    source_fd=source_fd,
+                    source_offset=7,
+                    source_length=7,
+                    mime="video/mp4",
+                    title="slice",
+                    role="attachment",
+                )
+            ],
+        )
+        with MultaeReader(v1_source) as reader:
+            assert reader.read_packet(2) == b"payload"
+    finally:
+        os.close(source_fd)
+
     v1_empty = tmp / "v1-empty.multae"
     write_v1_document(v1_empty, "", [], allow_empty=True)
     with MultaeReader(v1_empty) as reader:

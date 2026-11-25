@@ -7,12 +7,15 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 import mimetypes
 import os
 import re
+import secrets
 import tempfile
 import threading
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -67,6 +70,8 @@ _CSS = """
 _TOKEN_RE = re.compile(r"\{\{multae:(\d+)(?:\|([^{}]*))?\}\}")
 _BUSY_MEDIA_BYTES = 512 * 1024
 _BUSY_TEXTURE_PIXELS = 4_000_000
+_LAZY_MEDIA_BYTES = 32 * 1024 * 1024
+_HTTP_CHUNK = 256 * 1024
 _MEDIA_PREFIXES = {
     "image": ("image/",),
     "video": ("video/",),
@@ -157,13 +162,48 @@ def _options_meta(options: dict[str, str]) -> str:
 
 
 @dataclass
+class _MediaSource:
+    """A slice of an open file descriptor (video/audio/large attachment).
+
+    The fd is duplicated for every pool item, so replacing the .multae file
+    on save does not invalidate a lazily opened video.  ``os.pread`` keeps
+    reads stateless and allows the preview server to serve arbitrary ranges
+    without loading the whole payload into Python memory.
+    """
+
+    fd: int
+    offset: int
+    length: int
+
+    def __post_init__(self) -> None:
+        if self.fd < 0 or self.offset < 0 or self.length < 0:
+            raise ValueError("invalid media slice")
+
+    def read(self, start: int, count: int) -> bytes:
+        if self.fd < 0:
+            raise OSError("media source is closed")
+        if start < 0 or count < 0 or start + count > self.length:
+            raise OSError("media slice range is out of bounds")
+        return os.pread(self.fd, count, self.offset + start)
+
+    def close(self) -> None:
+        if self.fd >= 0:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = -1
+
+
+@dataclass
 class _PoolItem:
     media_id: int
-    data: bytes
+    data: bytes | None
     mime: str
     title: str = ""
     role: str = "cover"
     meta: str = ""
+    source: _MediaSource | None = None
 
     @property
     def kind(self) -> str:
@@ -172,6 +212,144 @@ class _PoolItem:
     @property
     def display_title(self) -> str:
         return self.title or _kind_label(self.mime)
+
+    @property
+    def size(self) -> int:
+        if self.data is not None:
+            return len(self.data)
+        return self.source.length if self.source is not None else 0
+
+    @property
+    def is_lazy(self) -> bool:
+        return self.source is not None
+
+    def close(self) -> None:
+        if self.source is not None:
+            self.source.close()
+            self.source = None
+
+
+class _MediaRangeHandler(http.server.BaseHTTPRequestHandler):
+    """Serve one .multae media packet over HTTP with byte ranges.
+
+    WebKit's media backend (GStreamer) uses range requests to seek and to
+    read ahead.  A missing Range header gets a normal 200 response whose body
+    is streamed with backpressure; explicit ``bytes=N-`` requests are served
+    to the end because GStreamer treats a shortened 206 as EOF.  No payload is
+    cached here; each request reads the requested slice directly from the
+    packet's file descriptor.
+    """
+
+    protocol_version = "HTTP/1.0"
+
+    def log_message(self, _format: str, *args) -> None:  # noqa: A003
+        return
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        self._serve(head=True)
+
+    def do_GET(self) -> None:  # noqa: N802
+        self._serve(head=False)
+
+    @staticmethod
+    def _parse_range(raw: str | None, total: int) -> tuple[int, int, bool] | None:
+        if not raw:
+            return 0, total - 1, False
+        if not raw.startswith("bytes="):
+            return None
+        spec = raw[6:].split(",", 1)[0].strip()
+        if "-" not in spec:
+            return None
+        left, right = spec.split("-", 1)
+        try:
+            if left:
+                start = int(left)
+                end = int(right) if right else total - 1
+            else:
+                suffix = int(right)
+                if suffix <= 0:
+                    return None
+                start = max(0, total - suffix)
+                end = total - 1
+        except ValueError:
+            return None
+        if start < 0 or start >= total or end < start:
+            return None
+        return start, min(end, total - 1), True
+
+    def _serve(self, *, head: bool) -> None:
+        view = getattr(self.server, "view", None)
+        if view is None:
+            self.send_error(404)
+            return
+        path = urllib.parse.urlsplit(self.path).path
+        prefix = f"/media/{view._media_token}/"
+        if not path.startswith(prefix):
+            self.send_error(404)
+            return
+        try:
+            media_id = int(path[len(prefix):])
+        except ValueError:
+            self.send_error(404)
+            return
+        item = view._pool.get(media_id)
+        if item is None:
+            self.send_error(404)
+            return
+        total = item.size
+        if total <= 0:
+            self.send_error(404)
+            return
+        parsed = self._parse_range(self.headers.get("Range"), total)
+        if parsed is None:
+            self.send_response(416)
+            self.send_header("Content-Range", f"bytes */{total}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        start, end, partial = parsed
+        length = end - start + 1
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Type", item.mime or "application/octet-stream")
+        self.send_header("Accept-Ranges", "bytes")
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if head:
+            return
+        try:
+            self._write_body(item, start, length)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
+    def _write_body(self, item: _PoolItem, start: int, length: int) -> None:
+        position = start
+        remaining = length
+        while remaining > 0:
+            count = min(_HTTP_CHUNK, remaining)
+            if item.data is not None:
+                chunk = memoryview(item.data)[position:position + count]
+            elif item.source is not None:
+                chunk = item.source.read(position, count)
+            else:
+                return
+            if not chunk:
+                return
+            self.wfile.write(chunk)
+            position += len(chunk)
+            remaining -= len(chunk)
+
+
+class _MediaHTTPServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, view: "MultaeView") -> None:
+        super().__init__(("127.0.0.1", 0), _MediaRangeHandler)
+        self.view = view
 
 
 class MultaeView(Gtk.Box):
@@ -193,6 +371,18 @@ class MultaeView(Gtk.Box):
         self.dirty = False
         self._pool: dict[int, _PoolItem] = {}
         self._next_media_id = 1
+        self._media_token = secrets.token_urlsafe(18)
+        self._httpd: _MediaHTTPServer | None = None
+        self._http_thread: threading.Thread | None = None
+        try:
+            self._httpd = _MediaHTTPServer(self)
+            self._http_thread = threading.Thread(
+                target=self._httpd.serve_forever, daemon=True
+            )
+            self._http_thread.start()
+        except OSError:
+            self._httpd = None
+            self._http_thread = None
         self._saved_text = ""
         self._saved_pool_sig: tuple = ()
         self._body_format = "text/markdown"
@@ -562,7 +752,13 @@ class MultaeView(Gtk.Box):
             self._content.set_sensitive(True)
 
     # -- document -----------------------------------------------------
+    def _dispose_pool(self) -> None:
+        for item in self._pool.values():
+            item.close()
+        self._pool = {}
+
     def _load_reader(self) -> None:
+        self._dispose_pool()
         if self.reader is not None:
             self.reader.close()
             self.reader = None
@@ -611,13 +807,28 @@ class MultaeView(Gtk.Box):
                         title = record.title
                         role = record.role or role
                         meta = record.meta
+                lazy = mime.startswith(("video/", "audio/")) or (
+                    packet.length >= _LAZY_MEDIA_BYTES
+                    and not mime.startswith("image/")
+                )
+                if lazy:
+                    data = None
+                    source = _MediaSource(
+                        os.dup(reader._handle.fileno()),
+                        packet.offset,
+                        packet.length,
+                    )
+                else:
+                    data = reader.read_packet(packet.packet_id)
+                    source = None
                 old_to_item[packet.packet_id] = _PoolItem(
                     0,
-                    reader.read_packet(packet.packet_id),
+                    data,
                     mime,
                     title or _kind_label(mime),
                     role,
                     meta,
+                    source,
                 )
             referenced: list[int] = []
             seen: set[int] = set()
@@ -749,7 +960,7 @@ class MultaeView(Gtk.Box):
                 self._pool[media_id].title,
                 self._pool[media_id].role,
                 self._pool[media_id].meta,
-                len(self._pool[media_id].data),
+                self._pool[media_id].size,
             )
             for media_id in ids
             if media_id in self._pool
@@ -835,7 +1046,7 @@ class MultaeView(Gtk.Box):
         if valid:
             item = self._pool[media_id]
             box.append(self._dim(f"资源 #{media_id} · {item.display_title}"))
-            box.append(self._dim(f"{item.mime} · {_human_size(len(item.data))}"))
+            box.append(self._dim(f"{item.mime} · {_human_size(item.size)}"))
             if item.kind == "image":
                 try:
                     picture = Gtk.Picture.new_for_paintable(
@@ -1146,6 +1357,11 @@ class MultaeView(Gtk.Box):
             return
         new_id = self._next_media_id
         self._next_media_id += 1
+        source = None
+        if item.source is not None:
+            source = _MediaSource(
+                os.dup(item.source.fd), item.source.offset, item.source.length
+            )
         self._pool[new_id] = _PoolItem(
             new_id,
             item.data,
@@ -1153,6 +1369,7 @@ class MultaeView(Gtk.Box):
             item.title,
             item.role,
             item.meta,
+            source,
         )
         self._rebuild_pool()
         self._insert_media_token(new_id)
@@ -1163,7 +1380,9 @@ class MultaeView(Gtk.Box):
     def _remove_media_from_pool(self, media_id: int) -> None:
         if media_id not in self._pool:
             return
-        del self._pool[media_id]
+        item = self._pool.pop(media_id, None)
+        if item is not None:
+            item.close()
         self._rebuild_pool()
         self._refresh_highlights()
         self._update_dirty()
@@ -1212,7 +1431,7 @@ class MultaeView(Gtk.Box):
         title.set_max_width_chars(18)
         labels.append(title)
         meta = Gtk.Label(
-            label=f"{_kind_label(item.mime)} · {_human_size(len(item.data))}", xalign=0
+            label=f"{_kind_label(item.mime)} · {_human_size(item.size)}", xalign=0
         )
         meta.add_css_class("multae-pool-meta")
         labels.append(meta)
@@ -1293,10 +1512,26 @@ class MultaeView(Gtk.Box):
                 )
             )
             return
+        if item.data is None:
+            request.finish_error(
+                GLib.Error.new_literal(
+                    Gio.io_error_quark(), "media is streamed over HTTP", Gio.IOErrorEnum.NOT_SUPPORTED
+                )
+            )
+            return
         stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(item.data))
         request.finish(stream, len(item.data), item.mime)
 
-    def _preview_media_url(self, media_id: int, _mime: str) -> str:
+    def _preview_media_url(self, media_id: int, mime: str) -> str:
+        if (
+            self._httpd is not None
+            and mime.startswith(("video/", "audio/"))
+            and media_id in self._pool
+        ):
+            port = self._httpd.server_address[1]
+            return (
+                f"http://127.0.0.1:{port}/media/{self._media_token}/{media_id}"
+            )
         return f"multae-media://media/{media_id}"
 
     def _make_preview(self) -> WebKit.WebView:
@@ -1313,8 +1548,8 @@ class MultaeView(Gtk.Box):
         preview.connect("decide-policy", self._on_decide_policy)
         return preview
 
-    def _embeds(self, text: str | None = None) -> tuple[dict[int, tuple[str, bytes]], dict[int, dict[str, str]]]:
-        embeds: dict[int, tuple[str, bytes]] = {}
+    def _embeds(self, text: str | None = None) -> tuple[dict[int, tuple[str, bytes | None]], dict[int, dict[str, str]]]:
+        embeds: dict[int, tuple[str, bytes | None]] = {}
         options: dict[int, dict[str, str]] = {}
         for media_id, item in self._pool.items():
             if text is not None and not re.search(
@@ -1555,17 +1790,28 @@ class MultaeView(Gtk.Box):
             self._pool = pool
             self._next_media_id = (max(pool) + 1) if pool else 1
             pua_body, _mapping = self._body_to_pua(canonical, main_ids)
-            items = [
-                multae.MediaItem(
-                    data=pool[media_id].data,
-                    mime=pool[media_id].mime,
-                    title=pool[media_id].title,
-                    role=pool[media_id].role,
-                    meta=pool[media_id].meta,
-                )
-                for media_id in main_ids
-                if media_id in pool
-            ]
+            items = []
+            for media_id in main_ids:
+                item = pool.get(media_id)
+                if item is None:
+                    continue
+                kwargs = {
+                    "mime": item.mime,
+                    "title": item.title,
+                    "role": item.role,
+                    "meta": item.meta,
+                }
+                if item.data is not None:
+                    items.append(multae.MediaItem(data=item.data, **kwargs))
+                elif item.source is not None:
+                    items.append(
+                        multae.MediaItem(
+                            source_fd=item.source.fd,
+                            source_offset=item.source.offset,
+                            source_length=item.source.length,
+                            **kwargs,
+                        )
+                    )
             multae.write_v1_document(
                 self.path,
                 pua_body,
@@ -1688,7 +1934,21 @@ class MultaeView(Gtk.Box):
             return
         target = self._tmpdir / f"media-{media_id}{_suffix_for(item.mime)}"
         try:
-            target.write_bytes(item.data)
+            if item.data is not None:
+                target.write_bytes(item.data)
+            elif item.source is not None:
+                with target.open("wb") as handle:
+                    position = 0
+                    while position < item.source.length:
+                        chunk = item.source.read(
+                            position, min(_HTTP_CHUNK, item.source.length - position)
+                        )
+                        if not chunk:
+                            break
+                        handle.write(chunk)
+                        position += len(chunk)
+            else:
+                raise OSError("media has no data or source")
             Gio.AppInfo.launch_default_for_uri(target.as_uri(), None)
         except Exception as exc:
             self._set_status(f"无法打开媒体：{exc}")
@@ -1771,6 +2031,17 @@ class MultaeView(Gtk.Box):
         if self._monitor is not None:
             self._monitor.cancel()
             self._monitor = None
+        httpd = self._httpd
+        self._httpd = None
+        if httpd is not None:
+            def stop_server() -> None:
+                try:
+                    httpd.shutdown()
+                    httpd.server_close()
+                except Exception:
+                    pass
+            threading.Thread(target=stop_server, daemon=True).start()
+        self._dispose_pool()
         if self.reader is not None:
             self.reader.close()
             self.reader = None
