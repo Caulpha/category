@@ -64,7 +64,7 @@ python3 -m multae verify book.multae
 python3 -m category_app.app --multae book.multae
 ```
 
-文件页对 `.multae` 显示「打开 .multae」，打开内置查看/编辑标签页：整个文档是一段正文，可见的 `{{multae:N}}` token 标记媒体位置，编辑器下方资源池管理本次会话的媒体；点击资源池、工具栏按钮、拖拽或 Ctrl+V 都能把媒体放进资源池并在光标处插入 token。Markdown 有 KaTeX/代码预览，预览默认手动刷新；非法 token 以红色波浪线提示，保存时按 token 出现顺序重编号，未引用媒体丢弃。
+文件页对 `.multae` 显示「打开 .multae」，打开内置查看/编辑标签页：整个文档是一段正文，可见的 `{{multae:N}}` token 标记媒体位置，编辑器下方资源池和备用资源池管理本次会话的媒体；点击资源池、工具栏按钮、拖拽或 Ctrl+V 都能把媒体放进资源池并在光标处插入 token。删除正文引用时媒体移入备用资源池，两池共用会话编号；保存只写引用媒体，未引用媒体保留在会话中但不落盘，退出即清空。Markdown 有 KaTeX/代码预览，预览默认手动刷新；非法 token 以红色波浪线提示，保存时按 token 出现顺序重编号。
 
 ## 验收
 

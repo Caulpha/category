@@ -237,6 +237,8 @@ class MultaeView(Gtk.Box):
         self._auto_check: Gtk.CheckButton | None = None
         self._preview_hint: Gtk.Label | None = None
         self._pool_box: Gtk.Box | None = None
+        self._backup_box: Gtk.Box | None = None
+        self._pool_refs: tuple[int, ...] = ()
         self._status: Gtk.Label | None = None
         self._text_view: GtkSource.View | None = None
         self._source_buffer: GtkSource.Buffer | None = None
@@ -445,6 +447,23 @@ class MultaeView(Gtk.Box):
         scroller.set_child(self._pool_box)
         scroller.set_min_content_height(92)
         panel.append(scroller)
+
+        backup_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        backup_head.add_css_class("multae-editor-head")
+        backup_label = Gtk.Label(label="备用资源池", xalign=0)
+        backup_label.add_css_class("multae-title")
+        backup_head.append(backup_label)
+        backup_head.append(
+            self._dim("引用被删除后仍保留；仅本次会话有效，不写入 .multae")
+        )
+        panel.append(backup_head)
+        self._backup_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self._backup_box.add_css_class("multae-pool-items")
+        backup_scroller = Gtk.ScrolledWindow()
+        backup_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        backup_scroller.set_child(self._backup_box)
+        backup_scroller.set_min_content_height(76)
+        panel.append(backup_scroller)
         return panel
 
     @staticmethod
@@ -545,7 +564,7 @@ class MultaeView(Gtk.Box):
             self._next_media_id = (max(pool) + 1) if pool else 1
             self._set_body_text(text)
             self._saved_text = text
-            self._saved_pool_sig = self._pool_signature()
+            self._saved_pool_sig = self._pool_signature(main_only=True)
             self._loaded_mtime_ns = self._mtime()
             self.dirty = False
             self._rebuild_pool()
@@ -613,10 +632,36 @@ class MultaeView(Gtk.Box):
         self._load_reader()
         return True
 
-    def _pool_signature(self) -> tuple:
+    def _referenced_ids(self, text: str | None = None) -> list[int]:
+        if text is None:
+            if self._source_buffer is None:
+                return []
+            text = self._source_buffer.get_text(
+                self._source_buffer.get_start_iter(),
+                self._source_buffer.get_end_iter(),
+                True,
+            )
+        result: list[int] = []
+        seen: set[int] = set()
+        for _match, media_id, suffix in self._tokens(text):
+            if suffix is None and media_id in self._pool and media_id not in seen:
+                seen.add(media_id)
+                result.append(media_id)
+        return result
+
+    def _pool_signature(self, *, main_only: bool = False) -> tuple:
+        ids = self._referenced_ids() if main_only else sorted(self._pool)
         return tuple(
-            (item.media_id, item.mime, item.title, item.role, item.meta, len(item.data))
-            for item in sorted(self._pool.values(), key=lambda value: value.media_id)
+            (
+                self._pool[media_id].media_id,
+                self._pool[media_id].mime,
+                self._pool[media_id].title,
+                self._pool[media_id].role,
+                self._pool[media_id].meta,
+                len(self._pool[media_id].data),
+            )
+            for media_id in ids
+            if media_id in self._pool
         )
 
     def _on_body_changed(self, _buffer) -> None:
@@ -624,6 +669,8 @@ class MultaeView(Gtk.Box):
             return
         self._refresh_highlights()
         self._update_dirty()
+        if tuple(self._referenced_ids()) != self._pool_refs:
+            self._rebuild_pool()
         self._schedule_preview()
 
     def _update_dirty(self) -> None:
@@ -634,7 +681,9 @@ class MultaeView(Gtk.Box):
             self._source_buffer.get_end_iter(),
             True,
         )
-        self.dirty = text != self._saved_text or self._pool_signature() != self._saved_pool_sig
+        self.dirty = text != self._saved_text or self._pool_signature(
+            main_only=True
+        ) != self._saved_pool_sig
         if self._save_button is not None:
             self._save_button.set_sensitive(self.reader is not None)
         if self.on_title_changed is not None:
@@ -950,13 +999,27 @@ class MultaeView(Gtk.Box):
     def _rebuild_pool(self) -> None:
         if self._pool_box is None:
             return
-        while (child := self._pool_box.get_first_child()) is not None:
-            self._pool_box.remove(child)
-        if not self._pool:
-            self._pool_box.append(self._dim("还没有媒体"))
-            return
-        for media_id in sorted(self._pool):
-            self._pool_box.append(self._build_pool_card(self._pool[media_id]))
+        for box in (self._pool_box, self._backup_box):
+            if box is None:
+                continue
+            while (child := box.get_first_child()) is not None:
+                box.remove(child)
+        main_ids = tuple(self._referenced_ids())
+        self._pool_refs = main_ids
+        backup_ids = [
+            media_id for media_id in sorted(self._pool) if media_id not in main_ids
+        ]
+        if main_ids:
+            for media_id in main_ids:
+                self._pool_box.append(self._build_pool_card(self._pool[media_id]))
+        else:
+            self._pool_box.append(self._dim("正文当前没有引用媒体"))
+        if self._backup_box is not None:
+            if backup_ids:
+                for media_id in backup_ids:
+                    self._backup_box.append(self._build_pool_card(self._pool[media_id]))
+            else:
+                self._backup_box.append(self._dim("没有备用媒体"))
 
     def _build_pool_card(self, item: _PoolItem) -> Gtk.Widget:
         card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
@@ -1241,13 +1304,8 @@ class MultaeView(Gtk.Box):
             )
 
     # -- save ---------------------------------------------------------
-    def _canonicalize(self, text: str) -> tuple[str, dict[int, _PoolItem]]:
-        order: list[int] = []
-        seen: set[int] = set()
-        for match, media_id, suffix in self._tokens(text):
-            if suffix is None and media_id in self._pool and media_id not in seen:
-                seen.add(media_id)
-                order.append(media_id)
+    def _canonicalize(self, text: str) -> tuple[str, dict[int, _PoolItem], list[int]]:
+        order = self._referenced_ids(text)
         remap = {old: new for new, old in enumerate(order, 1)}
         out: list[str] = []
         last = 0
@@ -1262,10 +1320,22 @@ class MultaeView(Gtk.Box):
             item = self._pool[old]
             item.media_id = new
             pool[new] = item
-        return "".join(out), pool
+        next_id = len(order) + 1
+        referenced = set(order)
+        for old, item in sorted(self._pool.items()):
+            if old in referenced:
+                continue
+            item.media_id = next_id
+            pool[next_id] = item
+            next_id += 1
+        return "".join(out), pool, list(range(1, len(order) + 1))
 
-    def _body_to_pua(self, text: str) -> tuple[str, dict[int, int]]:
-        mapping = {media_id: index for index, media_id in enumerate(sorted(self._pool))}
+    def _body_to_pua(
+        self, text: str, main_ids: list[int] | None = None
+    ) -> tuple[str, dict[int, int]]:
+        if main_ids is None:
+            main_ids = list(range(1, len(self._referenced_ids(text)) + 1))
+        mapping = {media_id: index for index, media_id in enumerate(main_ids)}
         out: list[str] = []
         cursor = 0
         for match, media_id, suffix in self._tokens(text):
@@ -1287,7 +1357,7 @@ class MultaeView(Gtk.Box):
                 self._source_buffer.get_end_iter(),
                 True,
             )
-            canonical, pool = self._canonicalize(text)
+            canonical, pool, main_ids = self._canonicalize(text)
             if canonical != text:
                 cursor = self._source_buffer.get_iter_at_mark(
                     self._source_buffer.get_insert()
@@ -1302,16 +1372,17 @@ class MultaeView(Gtk.Box):
                     self._loading = False
             self._pool = pool
             self._next_media_id = (max(pool) + 1) if pool else 1
-            pua_body, _mapping = self._body_to_pua(canonical)
+            pua_body, _mapping = self._body_to_pua(canonical, main_ids)
             items = [
                 multae.MediaItem(
-                    data=item.data,
-                    mime=item.mime,
-                    title=item.title,
-                    role=item.role,
-                    meta=item.meta,
+                    data=pool[media_id].data,
+                    mime=pool[media_id].mime,
+                    title=pool[media_id].title,
+                    role=pool[media_id].role,
+                    meta=pool[media_id].meta,
                 )
-                for _media_id, item in sorted(pool.items())
+                for media_id in main_ids
+                if media_id in pool
             ]
             multae.write_v1_document(
                 self.path,
@@ -1324,7 +1395,7 @@ class MultaeView(Gtk.Box):
             self.reader = None
             self.reader = multae.MultaeReader(self.path)
             self._saved_text = canonical
-            self._saved_pool_sig = self._pool_signature()
+            self._saved_pool_sig = self._pool_signature(main_only=True)
             self._loaded_mtime_ns = self._mtime()
             self.dirty = False
             self._rebuild_pool()

@@ -21,6 +21,11 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault(
     "GI_TYPELIB_PATH", str(ROOT / "category_app" / "vendor" / "girepository-1.0")
 )
+# App reads the application id at import time.  Set it before importing App,
+# otherwise Gtk.Application forwards activation to the running desktop
+# instance, app.run() returns immediately, and the test silently verifies
+# nothing.
+os.environ["CATEGORY_GUI_APP_ID"] = f"local.category.multaeview.t{os.getpid():x}"
 
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib  # noqa: E402
@@ -73,7 +78,6 @@ def main() -> int:
     )
     os.environ["CATEGORY_CONFIG"] = str(root / "config.json")
     os.environ["CATEGORY_HISTORY_DIR"] = str(root / "history")
-    os.environ["CATEGORY_GUI_APP_ID"] = f"local.category.multaeview.t{os.getpid():x}"
 
     app = App()
     failures: list[str] = []
@@ -176,27 +180,42 @@ def main() -> int:
             with MultaeReader(v1) as reader:
                 check(len(reader.packets) == 1, "invalid-only save is text")
                 check("{{multae:99}}" in reader.read_packet(1).decode(), "invalid literal saved")
-            check(not view._pool, "unreferenced pool dropped")
+            check(1 in view._pool and 2 in view._pool,
+                  "unreferenced media kept in session backup")
+            check(not view.dirty, "backup alone does not make the document dirty")
+            check(view._backup_box is not None and view._backup_box.get_first_child() is not None,
+                  "backup pool card built")
 
-            view._add_media_from_bytes(PNG, "image/png", "again")
-            check(1 in view._pool, "resource re-added")
-            check("{{multae:1}}" in view._source_buffer.get_text(
+            # One backup item can be re-referenced; saving writes only the
+            # referenced media and keeps the other unreferenced item in memory.
+            view._insert_media_token(1)
+            view._save_text()
+            with MultaeReader(v1) as reader:
+                check(len(reader.packets) == 2, "backup item saved after re-reference")
+                check("{{multae:2}}" in reader.read_packet(1).decode(), "backup anchor saved")
+            check(2 in view._pool, "unreferenced backup survives save")
+            check(not view.dirty, "backup-only change is not dirty after save")
+
+            new_id = view._add_media_from_bytes(PNG, "image/png", "again")
+            check(new_id == 3, "resource re-added with fresh shared id")
+            check(3 in view._pool, "resource re-added")
+            check("{{multae:3}}" in view._source_buffer.get_text(
                 view._source_buffer.get_start_iter(), view._source_buffer.get_end_iter(), True
             ), "resource token inserted")
             check(view._pool_box.get_first_child() is not None, "pool card visible")
-            view._fork_media_from_pool(1)
-            check(2 in view._pool, "fork added a second pool item")
-            check(view._pool[1].data == view._pool[2].data, "fork keeps media bytes")
-            check(view._pool[1] is not view._pool[2], "fork is an independent item")
+            view._fork_media_from_pool(3)
+            check(4 in view._pool, "fork added a second pool item")
+            check(view._pool[3].data == view._pool[4].data, "fork keeps media bytes")
+            check(view._pool[3] is not view._pool[4], "fork is an independent item")
             check(view._source_buffer.get_text(
                 view._source_buffer.get_start_iter(), view._source_buffer.get_end_iter(), True
-            ).count("{{multae:2}}") == 1, "fork token inserted")
-            view._remove_media_from_pool(2)
-            view._remove_media_from_pool(1)
-            check(1 not in view._pool, "resource removed")
+            ).count("{{multae:4}}") == 1, "fork token inserted")
+            view._remove_media_from_pool(4)
+            view._remove_media_from_pool(3)
+            check(3 not in view._pool and 4 not in view._pool, "resource removed")
             check(view._source_buffer.get_text(
                 view._source_buffer.get_start_iter(), view._source_buffer.get_end_iter(), True
-            ).count("{{multae:1}}") == 1, "removed token remains invalid")
+            ).count("{{multae:3}}") == 1, "removed token remains invalid")
 
             buffer.set_text("# manual\n")
             check(view._preview_stale, "edit marks preview stale")
