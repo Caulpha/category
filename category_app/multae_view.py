@@ -7,12 +7,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import http.server
 import json
 import mimetypes
 import os
 import re
 import secrets
+import shutil
+import subprocess
 import tempfile
 import threading
 import urllib.parse
@@ -72,6 +75,12 @@ _BUSY_MEDIA_BYTES = 512 * 1024
 _BUSY_TEXTURE_PIXELS = 4_000_000
 _LAZY_MEDIA_BYTES = 32 * 1024 * 1024
 _HTTP_CHUNK = 256 * 1024
+_PROXY_MIN_BYTES = 64 * 1024 * 1024
+_PROXY_HEIGHT = 720
+_PROXY_FPS = 30
+_PROXY_CACHE_DIR = Path(
+    os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")
+) / "category" / "multae-proxies"
 _MEDIA_PREFIXES = {
     "image": ("image/",),
     "video": ("video/",),
@@ -204,6 +213,8 @@ class _PoolItem:
     role: str = "cover"
     meta: str = ""
     source: _MediaSource | None = None
+    proxy_path: Path | None = None
+    proxy_key: str = ""
 
     @property
     def kind(self) -> str:
@@ -283,7 +294,10 @@ class _MediaRangeHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(404)
             return
         path = urllib.parse.urlsplit(self.path).path
-        prefix = f"/media/{view._media_token}/"
+        media_prefix = f"/media/{view._media_token}/"
+        proxy_prefix = f"/proxy/{view._media_token}/"
+        use_proxy = path.startswith(proxy_prefix)
+        prefix = proxy_prefix if use_proxy else media_prefix
         if not path.startswith(prefix):
             self.send_error(404)
             return
@@ -296,7 +310,14 @@ class _MediaRangeHandler(http.server.BaseHTTPRequestHandler):
         if item is None:
             self.send_error(404)
             return
-        total = item.size
+        if use_proxy:
+            proxy = item.proxy_path
+            try:
+                total = proxy.stat().st_size if proxy is not None else 0
+            except OSError:
+                total = 0
+        else:
+            total = item.size
         if total <= 0:
             self.send_error(404)
             return
@@ -310,7 +331,10 @@ class _MediaRangeHandler(http.server.BaseHTTPRequestHandler):
         start, end, partial = parsed
         length = end - start + 1
         self.send_response(206 if partial else 200)
-        self.send_header("Content-Type", item.mime or "application/octet-stream")
+        self.send_header(
+            "Content-Type",
+            "video/mp4" if use_proxy else (item.mime or "application/octet-stream"),
+        )
         self.send_header("Accept-Ranges", "bytes")
         if partial:
             self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
@@ -321,26 +345,41 @@ class _MediaRangeHandler(http.server.BaseHTTPRequestHandler):
         if head:
             return
         try:
-            self._write_body(item, start, length)
+            self._write_body(item, start, length, use_proxy=use_proxy)
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
 
-    def _write_body(self, item: _PoolItem, start: int, length: int) -> None:
+    def _write_body(
+        self, item: _PoolItem, start: int, length: int, *, use_proxy: bool = False
+    ) -> None:
         position = start
         remaining = length
-        while remaining > 0:
-            count = min(_HTTP_CHUNK, remaining)
-            if item.data is not None:
-                chunk = memoryview(item.data)[position:position + count]
-            elif item.source is not None:
-                chunk = item.source.read(position, count)
-            else:
-                return
-            if not chunk:
-                return
-            self.wfile.write(chunk)
-            position += len(chunk)
-            remaining -= len(chunk)
+        proxy_handle = None
+        try:
+            if use_proxy:
+                proxy = item.proxy_path
+                if proxy is None:
+                    return
+                proxy_handle = proxy.open("rb")
+                proxy_handle.seek(position)
+            while remaining > 0:
+                count = min(_HTTP_CHUNK, remaining)
+                if use_proxy:
+                    chunk = proxy_handle.read(count) if proxy_handle else b""
+                elif item.data is not None:
+                    chunk = memoryview(item.data)[position:position + count]
+                elif item.source is not None:
+                    chunk = item.source.read(position, count)
+                else:
+                    return
+                if not chunk:
+                    return
+                self.wfile.write(chunk)
+                position += len(chunk)
+                remaining -= len(chunk)
+        finally:
+            if proxy_handle is not None:
+                proxy_handle.close()
 
 
 class _MediaHTTPServer(http.server.ThreadingHTTPServer):
@@ -395,6 +434,9 @@ class MultaeView(Gtk.Box):
         self._busy_detail: Gtk.Label | None = None
         self._file_queue: list[Path] = []
         self._file_worker_active = False
+        self._proxy_jobs: dict[int, subprocess.Popen] = {}
+        self._proxy_label: Gtk.Label | None = None
+        self._proxy_spinner: Gtk.Spinner | None = None
         self._destroyed = False
         self._loaded_mtime_ns: int | None = None
         self._error_text = ""
@@ -493,6 +535,13 @@ class MultaeView(Gtk.Box):
         self._refresh_button = Gtk.Button(label="刷新预览")
         self._refresh_button.connect("clicked", lambda _b: self._refresh_all_previews())
         bar.append(self._refresh_button)
+        self._proxy_spinner = Gtk.Spinner()
+        self._proxy_spinner.set_visible(False)
+        bar.append(self._proxy_spinner)
+        self._proxy_label = Gtk.Label(label="")
+        self._proxy_label.add_css_class("multae-sub")
+        self._proxy_label.set_visible(False)
+        bar.append(self._proxy_label)
         self._status = Gtk.Label(xalign=1)
         self._status.add_css_class("multae-sub")
         self._status.set_hexpand(True)
@@ -821,6 +870,16 @@ class MultaeView(Gtk.Box):
                 else:
                     data = reader.read_packet(packet.packet_id)
                     source = None
+                proxy_key = ""
+                proxy_path = None
+                if lazy and mime.startswith("video/"):
+                    proxy_key = self._proxy_key(self.path, packet)
+                    cached = self._proxy_cache_path(proxy_key)
+                    try:
+                        if cached.is_file() and cached.stat().st_size > 0:
+                            proxy_path = cached
+                    except OSError:
+                        proxy_path = None
                 old_to_item[packet.packet_id] = _PoolItem(
                     0,
                     data,
@@ -829,6 +888,8 @@ class MultaeView(Gtk.Box):
                     role,
                     meta,
                     source,
+                    proxy_path,
+                    proxy_key,
                 )
             referenced: list[int] = []
             seen: set[int] = set()
@@ -873,12 +934,227 @@ class MultaeView(Gtk.Box):
             self._preview_text = text
             self._preview_stale = False
             self._load_preview_html()
+            self._schedule_proxy_jobs()
             self._set_status(
                 f"{len(reader.packets)} 个 packet · {len(pool)} 个媒体"
             )
         except Exception as exc:
             self._error_text = str(exc)
             self._set_status(f"读取文档失败：{exc}")
+
+    # -- large video proxy -------------------------------------------
+    @staticmethod
+    def _proxy_key(path: Path, packet) -> str:
+        digest = hashlib.sha1()
+        digest.update(str(path.resolve()).encode("utf-8", "surrogateescape"))
+        digest.update(f":{packet.offset}:{packet.length}:{packet.crc32}".encode())
+        return digest.hexdigest()
+
+    @staticmethod
+    def _proxy_cache_path(key: str) -> Path:
+        return _PROXY_CACHE_DIR / f"{key}-{_PROXY_HEIGHT}p{_PROXY_FPS}.mp4"
+
+    def _proxy_cached(self, item: _PoolItem) -> Path | None:
+        if not item.proxy_key:
+            return None
+        path = self._proxy_cache_path(item.proxy_key)
+        try:
+            if path.is_file() and path.stat().st_size > 0:
+                return path
+        except OSError:
+            pass
+        return None
+
+    def _schedule_proxy_jobs(self) -> None:
+        if self._destroyed:
+            return
+        for item in list(self._pool.values()):
+            if (
+                item.kind != "video"
+                or not item.is_lazy
+                or item.size < _PROXY_MIN_BYTES
+                or item.proxy_path is not None
+                or item.media_id in self._proxy_jobs
+            ):
+                continue
+            cached = self._proxy_cached(item)
+            if cached is not None:
+                item.proxy_path = cached
+                continue
+            self._start_proxy_job(item)
+
+    def _start_proxy_job(self, item: _PoolItem) -> None:
+        if shutil.which("ffmpeg") is None:
+            return
+        try:
+            _PROXY_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return
+        if not item.proxy_key:
+            return
+        final = self._proxy_cache_path(item.proxy_key)
+        temp = final.with_name(
+            f".{final.name}.{os.getpid()}-{secrets.token_hex(4)}.part"
+        )
+        self._proxy_jobs[item.media_id] = None  # type: ignore[assignment]
+        self._set_proxy_indicator(True)
+        thread = threading.Thread(
+            target=self._generate_proxy,
+            args=(item, final, temp),
+            daemon=True,
+        )
+        thread.start()
+
+    @staticmethod
+    def _proxy_command(output: Path, *, hardware: bool) -> list[str]:
+        base = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+        ]
+        if hardware:
+            base += [
+                "-c:v",
+                "hevc_cuvid",
+                "-resize",
+                f"1280x{_PROXY_HEIGHT}",
+                "-i",
+                "pipe:0",
+                "-vf",
+                f"fps={_PROXY_FPS},format=yuv420p",
+                "-c:v",
+                "h264_nvenc",
+                "-preset",
+                "p1",
+                "-b:v",
+                "3M",
+                "-g",
+                "60",
+            ]
+        else:
+            base += [
+                "-i",
+                "pipe:0",
+                "-vf",
+                f"fps={_PROXY_FPS},scale=-2:{_PROXY_HEIGHT}:flags=lanczos,format=yuv420p",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "23",
+                "-g",
+                "60",
+            ]
+        base += [
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+            "-f",
+            "mp4",
+            str(output),
+        ]
+        return base
+
+    def _run_proxy(self, item: _PoolItem, output: Path, *, hardware: bool) -> bool:
+        source = item.source
+        if self._destroyed or source is None or source.fd < 0:
+            return False
+        try:
+            output.unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            proc = subprocess.Popen(
+                self._proxy_command(output, hardware=hardware),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                bufsize=0,
+            )
+        except OSError:
+            return False
+        self._proxy_jobs[item.media_id] = proc
+
+        def feed() -> None:
+            position = 0
+            try:
+                while position < source.length:
+                    chunk = source.read(
+                        position, min(_HTTP_CHUNK, source.length - position)
+                    )
+                    if not chunk or proc.stdin is None:
+                        break
+                    proc.stdin.write(chunk)
+                    position += len(chunk)
+            except (BrokenPipeError, OSError):
+                pass
+            finally:
+                try:
+                    if proc.stdin is not None:
+                        proc.stdin.close()
+                except OSError:
+                    pass
+
+        feeder = threading.Thread(target=feed, daemon=True)
+        feeder.start()
+        code = proc.wait()
+        feeder.join(timeout=2)
+        if self._destroyed or code != 0:
+            try:
+                output.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return False
+        return True
+
+    def _generate_proxy(self, item: _PoolItem, final: Path, temp: Path) -> None:
+        ok = self._run_proxy(item, temp, hardware=True)
+        if not ok and not self._destroyed:
+            ok = self._run_proxy(item, temp, hardware=False)
+        if ok:
+            try:
+                os.replace(temp, final)
+            except OSError:
+                ok = False
+        if not ok:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        GLib.idle_add(self._proxy_finished, item.media_id, final if ok else None)
+
+    def _proxy_finished(self, media_id: int, path: Path | None) -> bool:
+        self._proxy_jobs.pop(media_id, None)
+        item = self._pool.get(media_id)
+        if item is None:
+            self._set_proxy_indicator(bool(self._proxy_jobs))
+            return False
+        if path is not None and not self._destroyed:
+            item.proxy_path = path
+            self._body_cache.reset()
+            self._set_status("已启用 720p 流畅预览")
+            self._refresh_all_previews()
+        elif not self._destroyed:
+            self._set_status("无法生成流畅预览，继续使用原视频")
+        self._set_proxy_indicator(bool(self._proxy_jobs))
+        return False
+
+    def _set_proxy_indicator(self, active: bool) -> None:
+        if self._proxy_label is not None:
+            self._proxy_label.set_visible(active)
+            self._proxy_label.set_text("流畅预览生成中…" if active else "")
+        if self._proxy_spinner is not None:
+            if active:
+                self._proxy_spinner.start()
+            else:
+                self._proxy_spinner.stop()
+            self._proxy_spinner.set_visible(active)
 
     def _set_body_text(self, text: str) -> None:
         if self._source_buffer is None:
@@ -1370,6 +1646,8 @@ class MultaeView(Gtk.Box):
             item.role,
             item.meta,
             source,
+            item.proxy_path,
+            item.proxy_key,
         )
         self._rebuild_pool()
         self._insert_media_token(new_id)
@@ -1528,9 +1806,11 @@ class MultaeView(Gtk.Box):
             and mime.startswith(("video/", "audio/"))
             and media_id in self._pool
         ):
+            item = self._pool[media_id]
+            route = "proxy" if item.proxy_path is not None else "media"
             port = self._httpd.server_address[1]
             return (
-                f"http://127.0.0.1:{port}/media/{self._media_token}/{media_id}"
+                f"http://127.0.0.1:{port}/{route}/{self._media_token}/{media_id}"
             )
         return f"multae-media://media/{media_id}"
 
@@ -2022,6 +2302,14 @@ class MultaeView(Gtk.Box):
     def _on_destroy(self, _widget) -> None:
         self._destroyed = True
         self._file_queue.clear()
+        for proc in list(self._proxy_jobs.values()):
+            if proc is None:
+                continue
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        self._proxy_jobs.clear()
         if self._busy_spinner is not None:
             self._busy_spinner.stop()
         if self._monitor_timer is not None:

@@ -367,6 +367,34 @@ def main() -> int:
                 check(response.headers.get("Content-Range") == f"bytes 0-99/{len(video_bytes)}",
                       "range endpoint content-range")
                 check(response.read() == video_bytes[:100], "range endpoint bytes")
+
+            # A ready proxy is served from the sibling /proxy/ route.  This
+            # avoids running ffmpeg in the smoke test while still covering
+            # the URL switch and range serving used by real large videos.
+            proxy = root / "clip-720p.mp4"
+            proxy.write_bytes(b"PROXY-VIDEO-DATA")
+            lazy_item.proxy_path = proxy
+            proxy_url = lazy_view._preview_media_url(1, "video/mp4")
+            check("/proxy/" in proxy_url, "proxy URL selected")
+            with urllib.request.urlopen(proxy_url, timeout=5) as response:
+                check(response.status == 200, "proxy endpoint returns 200")
+                check(response.read() == b"PROXY-VIDEO-DATA", "proxy endpoint bytes")
+            proxy_req = urllib.request.Request(
+                proxy_url, headers={"Range": "bytes=0-4"}
+            )
+            with urllib.request.urlopen(proxy_req, timeout=5) as response:
+                check(response.status == 206, "proxy range returns 206")
+                check(response.read() == b"PROXY", "proxy range bytes")
+            check(
+                "hevc_cuvid" in lazy_view._proxy_command(proxy, hardware=True)
+                and "h264_nvenc" in lazy_view._proxy_command(proxy, hardware=True),
+                "proxy hardware command",
+            )
+            check(
+                "libx264" in lazy_view._proxy_command(proxy, hardware=False),
+                "proxy software fallback",
+            )
+            lazy_item.proxy_path = None
             lazy_view._save_text()
             with MultaeReader(lazy) as reader:
                 check(reader.version == 2, "lazy video save version")
