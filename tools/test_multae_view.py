@@ -28,7 +28,7 @@ os.environ.setdefault(
 os.environ["CATEGORY_GUI_APP_ID"] = f"local.category.multaeview.t{os.getpid():x}"
 
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, GLib  # noqa: E402
+from gi.repository import Gdk, Gio, GLib  # noqa: E402
 
 from category_app.app import App  # noqa: E402
 from category_app.multae import (  # noqa: E402
@@ -243,6 +243,43 @@ def main() -> int:
             check(before != len(view.reader.packets), "external packet count refreshed")
             window._close_tab_now(window.tabs.index(tab))
             check(not window.tabs, "tab closed")
+
+            busy_path = root / "busy.multae"
+            busy_path.write_bytes(b"")
+            window._open_multae(busy_path)
+            busy_tab = next(
+                t for t in window.tabs if t.get("multae_path") == str(busy_path.resolve())
+            )
+            busy_view = busy_tab["multae"]
+            busy_view._begin_busy("正在读取测试媒体…")
+            check(busy_view._busy, "busy state starts")
+            check(busy_view._busy_overlay is not None and busy_view._busy_overlay.get_visible(),
+                  "busy overlay visible")
+            check(not busy_view._content.get_sensitive(), "tab content blocked while busy")
+            busy_view._end_busy()
+            check(not busy_view._busy, "busy state ends")
+            check(busy_view._content.get_sensitive(), "tab content restored")
+
+            large = root / "large.bin"
+            large.write_bytes(b"x" * (600 * 1024))
+            busy_view._append_gio_file(Gio.File.new_for_path(str(large)))
+            check(busy_view._busy, "large media add starts loading")
+            check(not busy_view._content.get_sensitive(), "large media add blocks tab")
+            loop = GLib.MainLoop()
+
+            def poll_busy() -> bool:
+                if not busy_view._busy:
+                    loop.quit()
+                    return False
+                return True
+
+            GLib.timeout_add(20, poll_busy)
+            GLib.timeout_add(5000, lambda: (loop.quit(), False)[1])
+            loop.run()
+            check(not busy_view._busy, "large media add finishes")
+            check(any(item.title == "large.bin" for item in busy_view._pool.values()),
+                  "large media added after worker")
+            window._close_tab_now(window.tabs.index(busy_tab))
 
             quick = window.config.quick_opener_for("text/markdown", ".md")
             check((quick or {}).get("builtin") == "carpe", "md quick opener defaults to Carpe")

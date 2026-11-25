@@ -12,6 +12,7 @@ import mimetypes
 import os
 import re
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -57,9 +58,15 @@ _CSS = """
 .multae-token-invalid { color: #b3261e; font-weight: 700; }
 .multae-recent { background-color: rgba(126, 190, 255, 0.30); }
 .multae-vim-status { border-top: 1px solid alpha(currentColor, 0.14); padding: 4px 6px; font-family: monospace; font-size: 0.92em; }
+.multae-busy { background: alpha(@theme_bg_color, 0.78); }
+.multae-busy-card { background: @theme_bg_color; border-radius: 12px; padding: 18px 26px; box-shadow: 0 2px 12px alpha(black, 0.22); }
+.multae-busy-title { font-weight: 700; font-size: 1.05em; }
+.multae-busy-detail { opacity: 0.65; font-size: 0.9em; }
 """
 
 _TOKEN_RE = re.compile(r"\{\{multae:(\d+)(?:\|([^{}]*))?\}\}")
+_BUSY_MEDIA_BYTES = 512 * 1024
+_BUSY_TEXTURE_PIXELS = 4_000_000
 _MEDIA_PREFIXES = {
     "image": ("image/",),
     "video": ("video/",),
@@ -191,6 +198,14 @@ class MultaeView(Gtk.Box):
         self._body_format = "text/markdown"
         self._loading = False
         self._saving = False
+        self._busy = False
+        self._busy_overlay: Gtk.Box | None = None
+        self._busy_spinner: Gtk.Spinner | None = None
+        self._busy_label: Gtk.Label | None = None
+        self._busy_detail: Gtk.Label | None = None
+        self._file_queue: list[Path] = []
+        self._file_worker_active = False
+        self._destroyed = False
         self._loaded_mtime_ns: int | None = None
         self._error_text = ""
         self._tmpdir = Path(tempfile.mkdtemp(prefix="category-multae-"))
@@ -249,8 +264,17 @@ class MultaeView(Gtk.Box):
             except Exception:
                 pass
 
+        self._content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self._content.set_hexpand(True)
+        self._content.set_vexpand(True)
+        self._view_overlay = Gtk.Overlay()
+        self._view_overlay.set_hexpand(True)
+        self._view_overlay.set_vexpand(True)
+        self._view_overlay.set_child(self._content)
+        self.append(self._view_overlay)
         self._build_toolbar()
         self._build_body()
+        self._build_busy_overlay()
         self._load_reader()
         self._watch_file()
         self.connect("destroy", self._on_destroy)
@@ -284,7 +308,7 @@ class MultaeView(Gtk.Box):
         self._status.set_hexpand(True)
         self._status.set_ellipsize(Pango.EllipsizeMode.END)
         bar.append(self._status)
-        self.append(bar)
+        self._content.append(bar)
 
     def _build_body(self) -> None:
         paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
@@ -294,13 +318,13 @@ class MultaeView(Gtk.Box):
         paned.set_end_child(self._build_preview_panel())
         paned.set_position(380)
         self._paned = paned
-        self.append(paned)
-        self.append(self._build_pool_panel())
+        self._content.append(paned)
+        self._content.append(self._build_pool_panel())
         self._vim_status = Gtk.Label(label="-- NORMAL --", xalign=0)
         self._vim_status.add_css_class("multae-vim-status")
         self._vim_status.set_selectable(True)
         self._vim_status.set_visible(False)
-        self.append(self._vim_status)
+        self._content.append(self._vim_status)
         if getattr(self.app.config, "vim_mode", False):
             self._vim_status.set_visible(True)
         self._update_vim_status()
@@ -472,6 +496,71 @@ class MultaeView(Gtk.Box):
         label.add_css_class("multae-sub")
         return label
 
+    # -- loading overlay ----------------------------------------------
+    def _build_busy_overlay(self) -> None:
+        overlay = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        overlay.add_css_class("multae-busy")
+        overlay.set_hexpand(True)
+        overlay.set_vexpand(True)
+        overlay.set_can_target(True)
+        top = Gtk.Box()
+        top.set_vexpand(True)
+        overlay.append(top)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card.add_css_class("multae-busy-card")
+        card.set_halign(Gtk.Align.CENTER)
+        spinner = Gtk.Spinner()
+        spinner.set_size_request(34, 34)
+        spinner.set_halign(Gtk.Align.CENTER)
+        card.append(spinner)
+        title = Gtk.Label(label="加载中…", xalign=0.5)
+        title.add_css_class("multae-busy-title")
+        card.append(title)
+        detail = Gtk.Label(label="正在读取大体积媒体，请稍候", xalign=0.5)
+        detail.add_css_class("multae-busy-detail")
+        card.append(detail)
+        overlay.append(card)
+        bottom = Gtk.Box()
+        bottom.set_vexpand(True)
+        overlay.append(bottom)
+        overlay.set_visible(False)
+        self._view_overlay.add_overlay(overlay)
+        self._busy_overlay = overlay
+        self._busy_spinner = spinner
+        self._busy_label = title
+        self._busy_detail = detail
+
+    def _begin_busy(self, message: str) -> None:
+        if self._busy:
+            if self._busy_label is not None:
+                self._busy_label.set_text(message)
+            return
+        self._busy = True
+        if self._busy_label is not None:
+            self._busy_label.set_text(message)
+        if self._busy_overlay is not None:
+            self._busy_overlay.set_visible(True)
+        if self._busy_spinner is not None:
+            self._busy_spinner.start()
+        if self._content is not None:
+            self._content.set_sensitive(False)
+
+    def _end_busy(self) -> None:
+        if self._destroyed:
+            return
+        if self._file_worker_active:
+            return
+        if self._file_queue:
+            self._start_next_file_job()
+            return
+        self._busy = False
+        if self._busy_spinner is not None:
+            self._busy_spinner.stop()
+        if self._busy_overlay is not None:
+            self._busy_overlay.set_visible(False)
+        if self._content is not None:
+            self._content.set_sensitive(True)
+
     # -- document -----------------------------------------------------
     def _load_reader(self) -> None:
         if self.reader is not None:
@@ -623,6 +712,8 @@ class MultaeView(Gtk.Box):
         return False
 
     def reload_if_changed(self, *, force: bool = False) -> bool:
+        if self._busy:
+            return False
         if self.dirty:
             self._set_status("有未保存修改，未重新载入")
             return False
@@ -842,6 +933,8 @@ class MultaeView(Gtk.Box):
             self._remove_recent(self._recent_marks[0])
 
     def _on_key(self, _controller, keyval, _keycode, state) -> bool:
+        if self._busy:
+            return True
         ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
         alt = bool(state & Gdk.ModifierType.ALT_MASK)
         name = Gdk.keyval_name(keyval) or ""
@@ -868,6 +961,8 @@ class MultaeView(Gtk.Box):
             self._vim_status.set_text(self._vim.status_text())
 
     def _paste_clipboard(self) -> None:
+        if self._busy:
+            return
         clipboard = self._text_view.get_clipboard() if self._text_view else None
         if clipboard is None:
             return
@@ -886,16 +981,29 @@ class MultaeView(Gtk.Box):
         except Exception:
             texture = None
         if texture is not None:
-            target = self._tmpdir / f"paste-{self._next_media_id}.png"
-            try:
-                texture.save_to_png(str(target))
-                self._add_media_from_bytes(
-                    target.read_bytes(), "image/png", "粘贴的图片"
-                )
-            except Exception as exc:
-                self._set_status(f"粘贴图片失败：{exc}")
+            if texture.get_width() * texture.get_height() >= _BUSY_TEXTURE_PIXELS:
+                self._begin_busy("正在处理粘贴的图片…")
+                GLib.idle_add(self._store_pasted_texture, texture, True)
+            else:
+                self._store_pasted_texture(texture, False)
             return
         clipboard.read_text_async(None, self._on_paste_text)
+
+    def _store_pasted_texture(self, texture, finish_busy: bool = False) -> bool:
+        if self._destroyed:
+            return False
+        target = self._tmpdir / f"paste-{self._next_media_id}.png"
+        try:
+            texture.save_to_png(str(target))
+            self._add_media_from_bytes(
+                target.read_bytes(), "image/png", "粘贴的图片"
+            )
+        except Exception as exc:
+            self._set_status(f"粘贴图片失败：{exc}")
+        finally:
+            if finish_busy:
+                self._end_busy()
+        return False
 
     def _on_paste_text(self, clipboard, result) -> None:
         try:
@@ -928,13 +1036,80 @@ class MultaeView(Gtk.Box):
         path = file.get_path()
         if not path:
             return None
+        target = Path(path)
         try:
-            data = Path(path).read_bytes()
-        except Exception as exc:
+            size = target.stat().st_size
+        except OSError as exc:
             self._set_status(f"读取文件失败：{exc}")
             return None
         mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
-        return self._add_media_from_bytes(data, mime, Path(path).name)
+        if (
+            self._busy
+            or size >= _BUSY_MEDIA_BYTES
+            or mime.startswith(("video/", "audio/"))
+        ):
+            self._queue_media_file(target)
+            return None
+        try:
+            data = target.read_bytes()
+        except Exception as exc:
+            self._set_status(f"读取文件失败：{exc}")
+            return None
+        return self._add_media_from_bytes(data, mime, target.name)
+
+    def _queue_media_file(self, path: Path) -> None:
+        self._file_queue.append(path)
+        if not self._busy:
+            self._begin_busy(f"正在读取 {path.name}…")
+        if not self._file_worker_active:
+            self._start_next_file_job()
+
+    def _start_next_file_job(self) -> None:
+        if self._destroyed:
+            return
+        if not self._file_queue:
+            self._file_worker_active = False
+            self._end_busy()
+            return
+        path = self._file_queue.pop(0)
+        self._file_worker_active = True
+        if self._busy_label is not None:
+            self._busy_label.set_text(f"正在读取 {path.name}…")
+        if self._busy_detail is not None:
+            self._busy_detail.set_text("大体积媒体读取中，标签页已暂时锁定")
+        threading.Thread(
+            target=self._read_file_job, args=(path,), daemon=True
+        ).start()
+
+    def _read_file_job(self, path: Path) -> None:
+        try:
+            data = path.read_bytes()
+            mime = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+            error = ""
+        except Exception as exc:
+            data = None
+            mime = ""
+            error = str(exc)
+        GLib.idle_add(self._finish_file_job, path, data, mime, error)
+
+    def _finish_file_job(
+        self, path: Path, data: bytes | None, mime: str, error: str
+    ) -> bool:
+        if self._destroyed:
+            return False
+        try:
+            if error:
+                self._set_status(f"读取文件失败：{error}")
+            elif data is not None:
+                self._add_media_from_bytes(data, mime, path.name)
+        except Exception as exc:
+            self._set_status(f"读取文件失败：{exc}")
+        finally:
+            self._file_worker_active = False
+            self._start_next_file_job()
+            if not self._busy and self._text_view is not None:
+                self._text_view.grab_focus()
+        return False
 
     def _append_media(self, data: bytes, mime: str, title: str = "") -> int | None:
         return self._add_media_from_bytes(data, mime, title)
@@ -1082,6 +1257,8 @@ class MultaeView(Gtk.Box):
         return image
 
     def _choose_media(self, kind: str) -> None:
+        if self._busy:
+            return
         kind_label = {"image": "图片", "video": "视频", "file": "文件"}.get(kind, "文件")
         dialog = Gtk.FileDialog(title=f"选择{kind_label}")
         filt = Gtk.FileFilter()
@@ -1348,7 +1525,12 @@ class MultaeView(Gtk.Box):
         return "".join(out), mapping
 
     def _save_text(self) -> None:
-        if self.reader is None or self._source_buffer is None or self._saving:
+        if (
+            self.reader is None
+            or self._source_buffer is None
+            or self._saving
+            or self._busy
+        ):
             return
         self._saving = True
         try:
@@ -1578,6 +1760,10 @@ class MultaeView(Gtk.Box):
             close(self.path)
 
     def _on_destroy(self, _widget) -> None:
+        self._destroyed = True
+        self._file_queue.clear()
+        if self._busy_spinner is not None:
+            self._busy_spinner.stop()
         if self._monitor_timer is not None:
             GLib.source_remove(self._monitor_timer)
         if self._preview_timer is not None:
