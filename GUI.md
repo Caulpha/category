@@ -25,7 +25,7 @@ category的删除是硬删除, 处于代码的精简考虑与性能开销, 没�
 展开编辑后，源码区左侧显示行号；开启 Vim 模式后，编辑区最下方有独立的 Vim 命令/模式提示栏，输入 `2,3d`、`/pattern` 等长命令时不会看不到。支持 Normal/Insert/Visual/Visual-line/Command-line；移动 hjkl/w/b/e/W/B/E/0/^/$/gg/G/f/F/t/T/;/,/{/}/(/)/H/M/L/Ctrl+d/u/f/b 与计数；操作符 d/c/y 统一配合动作和文本对象（iw/aw/iW/aW、引号、括号、段落、dd/cc/yy、D/C/Y）；`.` 重复最后一次修改；Visual 支持 o/gv/>/</J/~/r/R；搜索 / ? n N * # g* g# 与高亮、`:noh`；命令行支持 :q/:q!/:w/:wq/:x/:e/:e!、上下历史与 Ctrl+A/E/U/W。范围命令支持 `1,3d`、`1,4y`、`%d`、`%y`、`.,$`、`/pattern/`、`?pattern?` 与 `:1,3s/old/new/g`。Ctrl+S 或工具栏「保存」写回原文件；保存前创建历史快照，未保存内容 900ms 后自动存为草稿，重新打开时提示恢复。关闭有未保存修改的编辑器标签页会确认。第一批不含块选择、命名寄存器、宏和 marks。
 
 ### 内置 .multae 查看/编辑
-文件页对 `.multae` 显示「打开 .multae」，或用 `--multae PATH` 打开；同一路径复用同一标签页，并会按 mtime 重新读取磁盘。整个容器只有一个正文编辑器（GtkSourceView），右侧是 Markdown/KaTeX/代码高亮预览；编辑与渲染始终是左右两个区，不做 WYSIWYG。
+文件页对 `.multae` 显示「打开 .multae」，或用 `--multae PATH` 打开；同一路径复用同一标签页，并会按 mtime 重新读取磁盘。整个容器只有一个正文编辑器（GtkSourceView），右侧是 Markdown/KaTeX/代码高亮预览；正文编辑区默认收起，预览占满宽度，点工具栏「展开编辑」显示正文与预览分栏，按钮变为「收起编辑」；再点收回编辑区，不做 WYSIWYG。
 
 正文直接显示可见的 `{{multae:<会话内编号>}}` token，不再用 chip 或不可见字符藏起来：
 - 合法 token（资源池里存在该编号）显示为浓绿色；资源池缺失的编号显示为红色波浪线，悬停显示错误；合法 token 悬停显示媒体标题、MIME、大小和图片缩略图；

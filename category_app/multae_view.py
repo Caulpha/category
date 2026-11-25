@@ -461,6 +461,11 @@ class MultaeView(Gtk.Box):
         self._web_context.register_uri_scheme("multae-media", self._on_media_uri)
         self._preview_container: Gtk.Overlay | None = None
         self._paned: Gtk.Paned | None = None
+        self._editor_panel: Gtk.Widget | None = None
+        self._preview_panel: Gtk.Widget | None = None
+        self._expand_button: Gtk.Button | None = None
+        self._editor_expanded = False
+        self._split_position = 380
         self._recent_tag: Gtk.TextTag | None = None
         self._recent_generation = 0
         self._recent_marks: list[tuple[Gtk.TextMark, Gtk.TextMark]] = []
@@ -547,16 +552,33 @@ class MultaeView(Gtk.Box):
         self._status.set_hexpand(True)
         self._status.set_ellipsize(Pango.EllipsizeMode.END)
         bar.append(self._status)
+        self._expand_button = Gtk.Button(label="展开编辑")
+        self._expand_button.set_tooltip_text("显示正文编辑区")
+        self._expand_button.connect(
+            "clicked", lambda _b: self._toggle_editor_expanded()
+        )
+        bar.append(self._expand_button)
+        self._save_button = Gtk.Button(label="保存")
+        self._save_button.add_css_class("suggested-action")
+        self._save_button.connect("clicked", lambda _b: self._save_text())
+        bar.append(self._save_button)
         self._content.append(bar)
 
     def _build_body(self) -> None:
         paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         paned.set_wide_handle(True)
         paned.set_vexpand(True)
-        paned.set_start_child(self._build_editor_panel())
-        paned.set_end_child(self._build_preview_panel())
+        paned.set_resize_start_child(True)
+        paned.set_resize_end_child(False)
+        self._editor_panel = self._build_editor_panel()
+        self._preview_panel = self._build_preview_panel()
+        paned.set_start_child(self._editor_panel)
+        paned.set_end_child(self._preview_panel)
         paned.set_position(380)
         self._paned = paned
+        # Reading is the common case for .multae: start with the editor
+        # folded away and let the reader reveal it with the toolbar button.
+        self._editor_panel.set_visible(False)
         self._content.append(paned)
         self._content.append(self._build_pool_panel())
         self._vim_status = Gtk.Label(label="-- NORMAL --", xalign=0)
@@ -565,7 +587,8 @@ class MultaeView(Gtk.Box):
         self._vim_status.set_visible(False)
         self._content.append(self._vim_status)
         if getattr(self.app.config, "vim_mode", False):
-            self._vim_status.set_visible(True)
+            # The editor starts folded, so the mode bar starts hidden too.
+            self._vim_status.set_visible(False)
         self._update_vim_status()
 
     def _build_editor_panel(self) -> Gtk.Widget:
@@ -580,10 +603,6 @@ class MultaeView(Gtk.Box):
         self._format_label.add_css_class("multae-sub")
         self._format_label.set_hexpand(True)
         head.append(self._format_label)
-        self._save_button = Gtk.Button(label="保存")
-        self._save_button.add_css_class("suggested-action")
-        self._save_button.connect("clicked", lambda _b: self._save_text())
-        head.append(self._save_button)
         panel.append(head)
         hint = Gtk.Label(
             label="Ctrl+S 保存；在正文中输入 {{multae:N}}，或点击下方资源池插入",
@@ -654,6 +673,32 @@ class MultaeView(Gtk.Box):
             )
             self._update_vim_status()
         return panel
+
+    def _toggle_editor_expanded(self) -> None:
+        """Show the editor beside the preview, or fold it away."""
+        if self._paned is None or self._editor_panel is None:
+            return
+        expanded = not self._editor_expanded
+        if expanded:
+            self._editor_panel.set_visible(True)
+            if self._split_position > 0:
+                self._paned.set_position(self._split_position)
+            if self._expand_button is not None:
+                self._expand_button.set_label("收起编辑")
+                self._expand_button.set_tooltip_text("隐藏正文编辑区")
+        else:
+            position = self._paned.get_position()
+            if position > 0:
+                self._split_position = position
+            self._editor_panel.set_visible(False)
+            if self._expand_button is not None:
+                self._expand_button.set_label("展开编辑")
+                self._expand_button.set_tooltip_text("显示正文编辑区")
+        self._editor_expanded = expanded
+        if getattr(self.app.config, "vim_mode", False):
+            self._vim_status.set_visible(expanded)
+        if expanded and self._text_view is not None:
+            self._text_view.grab_focus()
 
     def _build_preview_panel(self) -> Gtk.Widget:
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -1621,6 +1666,8 @@ class MultaeView(Gtk.Box):
     def _insert_media_token(self, media_id: int) -> None:
         if self._source_buffer is None or media_id not in self._pool:
             return
+        if not self._editor_expanded:
+            self._toggle_editor_expanded()
         self._source_buffer.insert_at_cursor("{{multae:" + str(media_id) + "}}")
         if self._text_view is not None:
             self._text_view.grab_focus()

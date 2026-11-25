@@ -142,6 +142,30 @@ def main() -> int:
             view = tab["multae"]
             check(view._pool[1].display_title == "v1 image", "v1 title loaded")
             check(view._pool[2].display_title == "note", "text attachment kept in pool")
+            check(view._preview_panel is not None and view._preview_panel.get_visible(),
+                  "preview starts visible")
+            check(view._editor_panel is not None and not view._editor_panel.get_visible(),
+                  "editor starts collapsed")
+            check(view._expand_button is not None
+                  and view._expand_button.get_label() == "展开编辑",
+                  "editor expand button starts collapsed")
+            check(view._save_button is not None and view._save_button.get_visible(),
+                  "save button stays in toolbar")
+            view._expand_button.emit("clicked")
+            check(view._editor_panel.get_visible(),
+                  "editor expands beside preview")
+            check(view._editor_expanded, "editor expand state recorded")
+            check(view._preview_panel.get_visible(),
+                  "preview remains visible while editing")
+            check(view._expand_button.get_label() == "收起编辑",
+                  "expand button switches label")
+            view._expand_button.emit("clicked")
+            check(not view._editor_panel.get_visible(),
+                  "editor folds away")
+            check(view._preview_panel.get_visible(),
+                  "preview remains after collapsing editor")
+            check(view._expand_button.get_label() == "展开编辑",
+                  "expand button restores label")
             body_now = view._source_buffer.get_text(
                 view._source_buffer.get_start_iter(), view._source_buffer.get_end_iter(), True
             )
@@ -189,6 +213,7 @@ def main() -> int:
             # One backup item can be re-referenced; saving writes only the
             # referenced media and keeps the other unreferenced item in memory.
             view._insert_media_token(1)
+            check(view._editor_expanded, "inserting from pool reveals editor")
             view._save_text()
             with MultaeReader(v1) as reader:
                 check(len(reader.packets) == 2, "backup item saved after re-reference")
