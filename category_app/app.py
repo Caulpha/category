@@ -33,7 +33,7 @@ from . import actions, db, history, openers, semantic, service  # noqa: E402
 from .command_palette import CommandPalette  # noqa: E402
 from .commands import Command, CommandRegistry  # noqa: E402
 from .pages import PagesMixin  # noqa: E402
-from .plugin_api import PluginManager  # noqa: E402
+from .plugin_api import PageContext, PluginManager  # noqa: E402
 from .settings_page import SettingsPageMixin  # noqa: E402
 
 GLib.set_prgname("category")
@@ -68,6 +68,9 @@ class WindowHost:
 
     def open_multae(self, path: str) -> None:
         self._window._open_multae(path)
+
+    def open_page(self, page_id: str) -> None:
+        self._window._open_plugin_page(page_id)
 
     def refresh(self) -> None:
         self._window._refresh_current_tab()
@@ -199,11 +202,42 @@ class Window(PagesMixin, SettingsPageMixin, Gtk.ApplicationWindow):
             return
         self._plugins_loaded = True
         loaded, failures = self._plugin_manager.load(WindowHost(self))
+        for spec in self._plugin_manager.pages.all():
+            command_id = f"plugin_page:{spec.ident}"
+            if self._commands.get(command_id) is None:
+                self._commands.add(
+                    Command(
+                        command_id,
+                        f"打开插件页面：{spec.title}",
+                        lambda sid=spec.ident: self._open_plugin_page(sid),
+                        detail="插件页面",
+                    )
+                )
         if failures:
             detail = "；".join(f"{item.name}: {item.error}" for item in failures)
             self.status.set_text(f"插件加载失败（{len(failures)}）：{detail}")
         elif loaded:
             self.status.set_text(f"已加载 {len(loaded)} 个插件")
+
+    def _open_plugin_page(self, page_id: str) -> bool:
+        spec = self._plugin_manager.pages.get(str(page_id))
+        if spec is None:
+            self.status.set_text(f"插件页面不存在：{page_id}")
+            return False
+        try:
+            result = spec.factory(PageContext(spec.plugin_name, WindowHost(self)))
+        except Exception as exc:
+            self._error(f"打开插件页面失败：{exc}")
+            return False
+        side = None
+        page = result
+        if isinstance(result, tuple) and len(result) == 2:
+            page, side = result
+        if not isinstance(page, Gtk.Widget):
+            self._error("插件页面工厂必须返回 Gtk.Widget 或 (Gtk.Widget, side_factory)")
+            return False
+        self._new_tab(spec.title, f"plugin:{spec.ident}", page, side=side)
+        return True
 
     def _execute_command(self, ident: str) -> bool:
         command = self._commands.get(ident)

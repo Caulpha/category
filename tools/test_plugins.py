@@ -13,6 +13,7 @@ from category_app.plugin_api import (  # noqa: E402
     PluginContext,
     PluginFailure,
     PluginManager,
+    PageContext,
 )
 
 
@@ -31,6 +32,9 @@ class FakeHost:
 
     def open_multae(self, path: str) -> None:
         self.events.append(("open_multae", path))
+
+    def open_page(self, page_id: str) -> None:
+        self.events.append(("open_page", page_id))
 
     def refresh(self) -> None:
         self.events.append(("refresh", None))
@@ -60,6 +64,11 @@ def plugin(context: PluginContext) -> None:
         "Open file",
         lambda: context.host.open_file(7, new_tab=False),
     )
+    context.register_page(
+        "dashboard",
+        "Dashboard",
+        lambda page_context: {"plugin": page_context.plugin_name},
+    )
 
 
 class ClassPlugin:
@@ -84,14 +93,18 @@ def main() -> None:
         ],
     )
     assert not any(item.name == "broken" for item in loaded), loaded
-    assert [(item.name, item.command_ids) for item in loaded] == [
-        ("demo", ("demo.hello", "demo.open")),
-        ("klass", ("klass.class",)),
+    assert [(item.name, item.command_ids, item.page_ids) for item in loaded] == [
+        ("demo", ("demo.hello", "demo.open"), ("demo.dashboard",)),
+        ("klass", ("klass.class",), ()),
     ], loaded
     assert len(failures) == 1 and failures[0].name == "broken", failures
     assert "RuntimeError: boom" in failures[0].error
     assert commands.get("demo.hello") is not None
     assert commands.get("klass.class") is not None
+    page = manager.pages.get("demo.dashboard")
+    assert page is not None and page.title == "Dashboard"
+    page_context = PageContext("demo", host)
+    assert page.factory(page_context) == {"plugin": "demo"}
     commands.get("demo.hello").run()
     commands.get("demo.open").run()
     commands.get("klass.class").run()
@@ -116,6 +129,12 @@ def main() -> None:
     context = PluginContext("my-plugin", host, CommandRegistry())
     command = context.register("do", "Do", lambda: None)
     assert command.ident == "my-plugin.do"
+    try:
+        context.register_page("do", "Do page", lambda _ctx: None)
+        context.register_page("do", "Do page again", lambda _ctx: None)
+        raise AssertionError("duplicate page id should fail")
+    except ValueError:
+        pass
     print("plugin api ok")
 
 

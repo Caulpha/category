@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Iterable, Protocol, runtime_checkable
 
 from .commands import Command, CommandRegistry
@@ -39,11 +39,54 @@ class Host(Protocol):
     def open_multae(self, path: str) -> None:
         ...
 
+    def open_page(self, page_id: str) -> None:
+        ...
+
     def refresh(self) -> None:
         ...
 
     def notify(self, message: str) -> None:
         ...
+
+
+@dataclass(frozen=True)
+class PageSpec:
+    """A page factory contributed by a plugin."""
+
+    ident: str
+    plugin_name: str
+    title: str
+    factory: Callable[["PageContext"], object]
+
+
+@dataclass
+class PageContext:
+    """Context passed to a page factory when the page is opened."""
+
+    plugin_name: str
+    host: Host
+
+
+class PageRegistry:
+    """Registry of plugin pages, separate from commands."""
+
+    def __init__(self) -> None:
+        self._pages: dict[str, PageSpec] = {}
+
+    def add(self, page: PageSpec) -> PageSpec:
+        if page.ident in self._pages:
+            raise ValueError(f"duplicate page id: {page.ident}")
+        self._pages[page.ident] = page
+        return page
+
+    def get(self, ident: str) -> PageSpec | None:
+        return self._pages.get(ident)
+
+    def all(self) -> list[PageSpec]:
+        return list(self._pages.values())
+
+    def ids(self) -> tuple[str, ...]:
+        return tuple(self._pages)
 
 
 @dataclass
@@ -57,6 +100,7 @@ class PluginContext:
     plugin_name: str
     host: Host
     commands: CommandRegistry
+    pages: PageRegistry = field(default_factory=PageRegistry)
 
     def register(
         self,
@@ -85,6 +129,17 @@ class PluginContext:
         )
         return self.commands.add(command)
 
+    def register_page(
+        self,
+        ident: str,
+        title: str,
+        factory: Callable[[PageContext], object],
+    ) -> PageSpec:
+        """Register a page factory; the id is namespaced like command ids."""
+        prefix = self._prefix()
+        full_id = ident if ident.startswith(prefix + ".") else f"{prefix}.{ident}"
+        return self.pages.add(PageSpec(full_id, self.plugin_name, title, factory))
+
     def _prefix(self) -> str:
         cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "-", self.plugin_name).strip(".-")
         return cleaned or "plugin"
@@ -94,6 +149,7 @@ class PluginContext:
 class LoadedPlugin:
     name: str
     command_ids: tuple[str, ...]
+    page_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -112,6 +168,7 @@ class PluginManager:
         group: str = "category.plugins",
     ) -> None:
         self.commands = commands
+        self.pages = PageRegistry()
         self.group = group
         self.loaded: list[LoadedPlugin] = []
         self.failures: list[PluginFailure] = []
@@ -144,6 +201,7 @@ class PluginManager:
         for entry in source:
             name = str(getattr(entry, "name", entry))
             before = set(self.commands.ids())
+            before_pages = set(self.pages.ids())
             try:
                 target = entry.load()  # type: ignore[attr-defined]
                 plugin = target() if isinstance(target, type) else target
@@ -154,10 +212,17 @@ class PluginManager:
                     raise TypeError(
                         "plugin must expose activate(context) or be callable"
                     )
-                context = PluginContext(name, host, self.commands)
+                context = PluginContext(name, host, self.commands, self.pages)
                 activate(context)
                 after = set(self.commands.ids())
-                self.loaded.append(LoadedPlugin(name, tuple(sorted(after - before))))
+                after_pages = set(self.pages.ids())
+                self.loaded.append(
+                    LoadedPlugin(
+                        name,
+                        tuple(sorted(after - before)),
+                        tuple(sorted(after_pages - before_pages)),
+                    )
+                )
             except Exception as exc:
                 self.failures.append(
                     PluginFailure(name, f"{type(exc).__name__}: {exc}")
