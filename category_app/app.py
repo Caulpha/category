@@ -30,6 +30,8 @@ from gi.repository import Gtk, GLib, Gio, Gdk, GObject, Pango  # noqa: E402
 
 from . import config as cfg  # noqa: E402
 from . import actions, db, history, openers, semantic, service  # noqa: E402
+from .command_palette import CommandPalette  # noqa: E402
+from .commands import Command, CommandRegistry  # noqa: E402
 from .settings_page import SettingsPageMixin  # noqa: E402
 
 GLib.set_prgname("category")
@@ -51,6 +53,8 @@ class Window(SettingsPageMixin, Gtk.ApplicationWindow):
         self._page_seq = 0
         self._suppress_select = False
         self.section_open = {"real": True, "virtual": True}
+        self._commands = CommandRegistry()
+        self._command_palette: CommandPalette | None = None
 
         provider = Gtk.CssProvider()
         provider.load_from_string(
@@ -95,6 +99,7 @@ class Window(SettingsPageMixin, Gtk.ApplicationWindow):
             )
         self._build_titlebar()
         self._build_body()
+        self._register_commands()
         self._shortcut_controller = Gtk.EventControllerKey()
         self._shortcut_controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         self._shortcut_controller.connect("key-pressed", self._on_app_shortcut)
@@ -113,21 +118,74 @@ class Window(SettingsPageMixin, Gtk.ApplicationWindow):
             return False
         return key == keyval and mods == (state & Gtk.accelerator_get_default_mod_mask())
 
-    def _on_app_shortcut(self, _controller, keyval: int, _keycode: int, state: int) -> bool:
-        if self._shortcut_matches("toggle_editor", keyval, state):
-            self._run_shortcut("toggle_editor")
-            return True
-        if self._shortcut_matches("refresh_page", keyval, state):
-            self._run_shortcut("refresh_page")
-            return True
-        return False
+    def _register_commands(self) -> None:
+        self._commands.add(
+            Command(
+                "command_palette",
+                "打开命令面板",
+                self._toggle_command_palette,
+                "command_palette",
+                "搜索并执行应用命令",
+            )
+        )
+        self._commands.add(
+            Command(
+                "refresh_page",
+                "刷新当前标签页",
+                self._refresh_current_tab,
+                "refresh_page",
+                "重新读取当前页面",
+            )
+        )
+        self._commands.add(
+            Command(
+                "toggle_editor",
+                "收起/展开编辑页",
+                self._toggle_current_editor,
+                "toggle_editor",
+                "切换当前文档的编辑区",
+            )
+        )
+        self._commands.add(Command("save_current", "保存当前文档", self._save_current, detail="保存当前编辑器或 .multae"))
+        self._commands.add(Command("new_file", "新建文件", self._new_file, detail="在当前目录创建文件"))
+        self._commands.add(Command("new_dir", "新建目录", self._new_dir, detail="在当前目录创建目录"))
+        self._commands.add(Command("open_settings", "打开设置", self._settings, detail="应用设置"))
+        self._commands.add(Command("focus_search", "聚焦搜索", self._focus_search, detail="切换到搜索页"))
+        self._commands.add(Command("toggle_left", "收起/展开左栏", self._toggle_left, detail="目录侧栏"))
+        self._commands.add(Command("toggle_right", "收起/展开右栏", self._toggle_right_command, detail="详情侧栏"))
 
-    def _run_shortcut(self, action: str) -> None:
-        if action == "refresh_page":
-            self._refresh_current_tab()
+    def _execute_command(self, ident: str) -> bool:
+        command = self._commands.get(ident)
+        if command is None:
+            return False
+        if not command.is_enabled():
+            self.status.set_text(f"命令不可用：{command.title}")
+            return True
+        command.run()
+        return True
+
+    def _toggle_command_palette(self) -> None:
+        if self._command_palette is not None:
+            palette = self._command_palette
+            self._command_palette = None
+            palette.destroy()
             return
-        if action != "toggle_editor":
-            return
+        shortcuts = self.config.data.get("shortcuts", {})
+        palette = CommandPalette(
+            self,
+            [command for command in self._commands.all() if command.is_enabled()],
+            shortcuts if isinstance(shortcuts, dict) else {},
+        )
+        self._command_palette = palette
+        palette.connect(
+            "destroy",
+            lambda p: setattr(self, "_command_palette", None)
+            if self._command_palette is p
+            else None,
+        )
+        palette.present()
+
+    def _toggle_current_editor(self) -> None:
         if not self.tabs:
             self.status.set_text("当前没有可折叠的编辑页")
             return
@@ -139,6 +197,39 @@ class Window(SettingsPageMixin, Gtk.ApplicationWindow):
             tab["multae"]._toggle_editor_expanded()
         else:
             self.status.set_text("当前标签页没有可折叠的编辑页")
+
+    def _save_current(self) -> None:
+        if not self.tabs:
+            self.status.set_text("当前没有可保存的文档")
+            return
+        tab = self.tabs[self.current_tab]
+        editor = tab.get("editor")
+        if editor is not None:
+            editor.save()
+            return
+        multae_view = tab.get("multae")
+        if multae_view is not None:
+            multae_view._save_text()
+            return
+        self.status.set_text("当前标签页没有可保存的文档")
+
+    def _focus_search(self) -> None:
+        self._switch_left("search")
+        self.search_entry.grab_focus()
+
+    def _toggle_right_command(self) -> None:
+        self.btn_right.set_active(not self.btn_right.get_active())
+
+    def _on_app_shortcut(self, _controller, keyval: int, _keycode: int, state: int) -> bool:
+        for command in self._commands.with_shortcuts():
+            if command.shortcut_key and self._shortcut_matches(command.shortcut_key, keyval, state):
+                self._execute_command(command.ident)
+                return True
+        return False
+
+    def _run_shortcut(self, action: str) -> None:
+        """Compatibility wrapper for callers that still use action ids."""
+        self._execute_command(action)
 
     # -- 标题栏 -------------------------------------------------------
     def _build_titlebar(self) -> None:
@@ -262,6 +353,12 @@ class Window(SettingsPageMixin, Gtk.ApplicationWindow):
         account_pop.set_child(account_label)
         account.set_popover(account_pop)
         mid.append(account)
+        self.btn_commands = Gtk.Button(icon_name="utilities-terminal-symbolic")
+        self.btn_commands.add_css_class("flat")
+        self.btn_commands.set_tooltip_text("命令面板 (Ctrl+K)")
+        self.btn_commands.set_can_focus(False)
+        self.btn_commands.connect("clicked", lambda _b: self._toggle_command_palette())
+        mid.append(self.btn_commands)
         gear = Gtk.Button(icon_name="emblem-system-symbolic")
         gear.add_css_class("flat")
         gear.set_tooltip_text("应用设置")
@@ -5337,6 +5434,21 @@ class App(Gtk.Application):
         assert w._shortcut_matches(
             "refresh_page", Gdk.KEY_r, Gdk.ModifierType.CONTROL_MASK
         ), "默认 Ctrl+R 应匹配刷新"
+        assert w._shortcut_matches(
+            "command_palette", Gdk.KEY_k, Gdk.ModifierType.CONTROL_MASK
+        ), "默认 Ctrl+K 应匹配命令面板"
+        assert {"command_palette", "refresh_page", "toggle_editor"} <= set(w._commands.ids())
+        assert w.btn_commands is not None, "标题栏应有命令面板按钮"
+        called = []
+        probe_palette = CommandPalette(
+            w,
+            [Command("probe_command", "探针命令", lambda: called.append(True))],
+            {},
+        )
+        probe_palette._refresh()
+        assert len(probe_palette._rows) == 1
+        probe_palette._run_first()
+        assert called == [True], "命令面板没有执行命令"
         # _replace_current must not keep a stale editor/multae path, otherwise
         # opening the same file from a content page finds the wrong tab.
         w._new_tab("probe", "file", Gtk.Label(label="probe"))

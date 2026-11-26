@@ -39,10 +39,12 @@ RECENT_HIGHLIGHT_MAX = 50
 RECENT_HIGHLIGHT_DEFAULT = 5
 RECENT_HIGHLIGHT_MODES = ("timed", "persistent")
 SHORTCUT_DEFAULTS = {
+    "command_palette": "<Control>k",
     "toggle_editor": "<Control>e",
     "refresh_page": "<Control>r",
 }
 SHORTCUT_LABELS = {
+    "command_palette": "打开命令面板",
     "toggle_editor": "收起/展开编辑页",
     "refresh_page": "刷新当前页",
 }
