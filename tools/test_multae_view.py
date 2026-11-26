@@ -77,6 +77,15 @@ def main() -> int:
             MediaItem(data=b"note-body", mime="text/plain", title="note", role="attachment"),
         ],
     )
+    pool_file = root / "pool.multae"
+    write_v1_document(
+        pool_file,
+        token_for_index(0) + token_for_index(1),
+        [
+            MediaItem(data=PNG, mime="image/png", title="pool one", role="cover"),
+            MediaItem(data=b"note-two", mime="text/plain", title="pool two", role="attachment"),
+        ],
+    )
     os.environ["CATEGORY_CONFIG"] = str(root / "config.json")
     os.environ["CATEGORY_HISTORY_DIR"] = str(root / "history")
 
@@ -150,6 +159,39 @@ def main() -> int:
                 check("{{multae:2}}" in saved, "valid media saved")
             window._close_tab_now(window.tabs.index(tab))
 
+            window._open_multae(pool_file)
+            pool_tab = next(
+                t for t in window.tabs if t.get("multae_path") == str(pool_file.resolve())
+            )
+            pool_view = pool_tab["multae"]
+            pool_view._move_media_to_backup(2)
+            check(not pool_view._pool[2].backup,
+                  "referenced media cannot move to backup")
+            pool_view._source_buffer.set_text("{{multae:1}}")
+            check(2 in pool_view._pool and not pool_view._pool[2].backup,
+                  "unreferenced media stays in main pool")
+            pool_view._move_media_to_backup(2)
+            check(pool_view._pool[2].backup, "media moved to backup pool")
+            check(pool_view._backup_box is not None
+                  and pool_view._backup_box.get_first_child() is not None,
+                  "backup card visible after manual move")
+            pool_view._save_text()
+            with MultaeReader(pool_file) as reader:
+                check(len(reader.packets) == 2, "save writes only referenced media")
+            check(2 in pool_view._pool and pool_view._pool[2].backup,
+                  "manual backup survives save")
+            check(not pool_view.dirty, "backup does not keep document dirty")
+            pool_view._insert_media_token(2)
+            check(not pool_view._pool[2].backup, "inserting backup returns it to main pool")
+            pool_view._save_text()
+            with MultaeReader(pool_file) as reader:
+                check(len(reader.packets) == 3, "restored backup is written")
+            pool_view._source_buffer.set_text("{{multae:1}}")
+            pool_view._save_text()
+            check(2 not in pool_view._pool,
+                  "unreferenced main media is dropped after save")
+            window._close_tab_now(window.tabs.index(pool_tab))
+
             window._open_multae(v1)
             tab = next(t for t in window.tabs if t.get("multae_path") == str(v1.resolve()))
             view = tab["multae"]
@@ -211,49 +253,37 @@ def main() -> int:
                 saved = reader.read_packet(1).decode()
                 check(saved.count("{{multae:2}}") == 2, "duplicate anchors preserved")
             check(view._pool[1].media_id == 1, "duplicate keeps one pool item")
+            check(2 not in view._pool, "unreferenced duplicate media dropped after save")
 
             buffer.set_text("only bad {{multae:99}}\n")
             view._save_text()
             with MultaeReader(v1) as reader:
                 check(len(reader.packets) == 1, "invalid-only save is text")
                 check("{{multae:99}}" in reader.read_packet(1).decode(), "invalid literal saved")
-            check(1 in view._pool and 2 in view._pool,
-                  "unreferenced media kept in session backup")
-            check(not view.dirty, "backup alone does not make the document dirty")
+            check(not view._pool, "unreferenced main media dropped after save")
             check(view._backup_box is not None and view._backup_box.get_first_child() is not None,
-                  "backup pool card built")
-
-            # One backup item can be re-referenced; saving writes only the
-            # referenced media and keeps the other unreferenced item in memory.
-            view._insert_media_token(1)
-            check(view._editor_expanded, "inserting from pool reveals editor")
-            view._save_text()
-            with MultaeReader(v1) as reader:
-                check(len(reader.packets) == 2, "backup item saved after re-reference")
-                check("{{multae:2}}" in reader.read_packet(1).decode(), "backup anchor saved")
-            check(2 in view._pool, "unreferenced backup survives save")
-            check(not view.dirty, "backup-only change is not dirty after save")
+                  "empty backup pool placeholder built")
 
             new_id = view._add_media_from_bytes(PNG, "image/png", "again")
-            check(new_id == 3, "resource re-added with fresh shared id")
-            check(3 in view._pool, "resource re-added")
-            check("{{multae:3}}" in view._source_buffer.get_text(
+            check(new_id == 1, "resource added with fresh id after cleanup")
+            check(1 in view._pool, "resource re-added")
+            check("{{multae:1}}" in view._source_buffer.get_text(
                 view._source_buffer.get_start_iter(), view._source_buffer.get_end_iter(), True
             ), "resource token inserted")
             check(view._pool_box.get_first_child() is not None, "pool card visible")
-            view._fork_media_from_pool(3)
-            check(4 in view._pool, "fork added a second pool item")
-            check(view._pool[3].data == view._pool[4].data, "fork keeps media bytes")
-            check(view._pool[3] is not view._pool[4], "fork is an independent item")
+            view._fork_media_from_pool(1)
+            check(2 in view._pool, "fork added a second pool item")
+            check(view._pool[1].data == view._pool[2].data, "fork keeps media bytes")
+            check(view._pool[1] is not view._pool[2], "fork is an independent item")
             check(view._source_buffer.get_text(
                 view._source_buffer.get_start_iter(), view._source_buffer.get_end_iter(), True
-            ).count("{{multae:4}}") == 1, "fork token inserted")
-            view._remove_media_from_pool(4)
-            view._remove_media_from_pool(3)
-            check(3 not in view._pool and 4 not in view._pool, "resource removed")
+            ).count("{{multae:2}}") == 1, "fork token inserted")
+            view._remove_media_from_pool(2)
+            view._remove_media_from_pool(1)
+            check(1 not in view._pool and 2 not in view._pool, "resource removed")
             check(view._source_buffer.get_text(
                 view._source_buffer.get_start_iter(), view._source_buffer.get_end_iter(), True
-            ).count("{{multae:3}}") == 1, "removed token remains invalid")
+            ).count("{{multae:1}}") == 1, "removed token remains invalid")
 
             buffer.set_text("# manual\n")
             check(view._preview_stale, "edit marks preview stale")

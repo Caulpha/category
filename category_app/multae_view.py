@@ -60,6 +60,7 @@ _CSS = """
 .multae-pool-meta { opacity: 0.6; font-size: 0.8em; }
 .multae-pool-id { color: #1b6b32; font-family: monospace; font-weight: 700; }
 .multae-pool-remove { min-width: 22px; min-height: 22px; padding: 0; }
+.multae-pool-backup { min-width: 34px; min-height: 22px; padding: 0 4px; font-size: 0.78em; }
 .multae-token-valid { color: #176b32; font-weight: 700; }
 .multae-token-invalid { color: #b3261e; font-weight: 700; }
 .multae-recent { background-color: rgba(126, 190, 255, 0.30); }
@@ -217,6 +218,7 @@ class _PoolItem:
     proxy_path: Path | None = None
     proxy_key: str = ""
     proxy_legacy_key: str = ""
+    backup: bool = False
 
     @property
     def kind(self) -> str:
@@ -765,7 +767,7 @@ class MultaeView(Gtk.Box):
         backup_label.add_css_class("multae-title")
         backup_head.append(backup_label)
         backup_head.append(
-            self._dim("引用被删除后仍保留；仅本次会话有效，不写入 .multae")
+            self._dim("手动移入；仅本次会话有效，不写入 .multae")
         )
         panel.append(backup_head)
         self._backup_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
@@ -1699,6 +1701,10 @@ class MultaeView(Gtk.Box):
     def _insert_media_token(self, media_id: int) -> None:
         if self._source_buffer is None or media_id not in self._pool:
             return
+        item = self._pool[media_id]
+        if item.backup:
+            item.backup = False
+            self._rebuild_pool()
         if not self._editor_expanded:
             self._toggle_editor_expanded()
         self._source_buffer.insert_at_cursor("{{multae:" + str(media_id) + "}}")
@@ -1735,6 +1741,37 @@ class MultaeView(Gtk.Box):
         self._schedule_preview()
         self._set_status(f"已创建独立副本 #{new_id}；可分别调整尺寸")
 
+    def _has_media_token(self, media_id: int) -> bool:
+        if self._source_buffer is None:
+            return False
+        text = self._source_buffer.get_text(
+            self._source_buffer.get_start_iter(),
+            self._source_buffer.get_end_iter(),
+            True,
+        )
+        return any(found == media_id for _match, found, _suffix in self._tokens(text))
+
+    def _move_media_to_backup(self, media_id: int) -> None:
+        item = self._pool.get(media_id)
+        if item is None or item.backup:
+            return
+        if self._has_media_token(media_id):
+            self._set_status(f"资源 #{media_id} 仍在正文中引用；先删除引用再移入备用池")
+            return
+        item.backup = True
+        self._rebuild_pool()
+        self._update_dirty()
+        self._set_status(f"资源 #{media_id} 已移入备用资源池")
+
+    def _restore_media_from_backup(self, media_id: int) -> None:
+        item = self._pool.get(media_id)
+        if item is None or not item.backup:
+            return
+        item.backup = False
+        self._rebuild_pool()
+        self._update_dirty()
+        self._set_status(f"资源 #{media_id} 已移回资源池")
+
     def _remove_media_from_pool(self, media_id: int) -> None:
         if media_id not in self._pool:
             return
@@ -1756,16 +1793,29 @@ class MultaeView(Gtk.Box):
                 continue
             while (child := box.get_first_child()) is not None:
                 box.remove(child)
-        main_ids = tuple(self._referenced_ids())
-        self._pool_refs = main_ids
+        referenced = self._referenced_ids()
+        self._pool_refs = tuple(referenced)
+        # Typing a token by hand is also an explicit request to use the media;
+        # promote it out of the backup pool so save and preview agree.
+        for media_id in referenced:
+            item = self._pool.get(media_id)
+            if item is not None and item.backup:
+                item.backup = False
+        main_ids = [
+            media_id
+            for media_id in sorted(self._pool)
+            if not self._pool[media_id].backup
+        ]
         backup_ids = [
-            media_id for media_id in sorted(self._pool) if media_id not in main_ids
+            media_id
+            for media_id in sorted(self._pool)
+            if self._pool[media_id].backup
         ]
         if main_ids:
             for media_id in main_ids:
                 self._pool_box.append(self._build_pool_card(self._pool[media_id]))
         else:
-            self._pool_box.append(self._dim("正文当前没有引用媒体"))
+            self._pool_box.append(self._dim("资源池为空"))
         if self._backup_box is not None:
             if backup_ids:
                 for media_id in backup_ids:
@@ -1804,6 +1854,28 @@ class MultaeView(Gtk.Box):
         fork.set_tooltip_text("创建独立副本（可单独调整尺寸）")
         fork.connect("clicked", lambda _b, mid=item.media_id: self._fork_media_from_pool(mid))
         card.append(fork)
+        if item.backup:
+            restore = Gtk.Button(label="移回")
+            restore.add_css_class("multae-pool-backup")
+            restore.set_tooltip_text("移回资源池")
+            restore.connect(
+                "clicked", lambda _b, mid=item.media_id: self._restore_media_from_backup(mid)
+            )
+            card.append(restore)
+        else:
+            referenced = self._has_media_token(item.media_id)
+            backup = Gtk.Button(label="备用")
+            backup.add_css_class("multae-pool-backup")
+            backup.set_sensitive(not referenced)
+            backup.set_tooltip_text(
+                "正文仍在引用；先删除引用，再移入备用资源池（仅本次会话，不写入 .multae）"
+                if referenced
+                else "移入备用资源池（仅本次会话，不写入 .multae）"
+            )
+            backup.connect(
+                "clicked", lambda _b, mid=item.media_id: self._move_media_to_backup(mid)
+            )
+            card.append(backup)
         remove = Gtk.Button(label="×")
         remove.add_css_class("multae-pool-remove")
         remove.set_tooltip_text("从资源池移除")
@@ -2204,6 +2276,12 @@ class MultaeView(Gtk.Box):
         if self.reader is not None:
             self.reader.close()
         self.reader = multae.MultaeReader(self.path)
+        main_ids = set(self._referenced_ids(canonical))
+        for media_id, item in list(self._pool.items()):
+            if media_id not in main_ids and not item.backup:
+                item.close()
+                del self._pool[media_id]
+        self._next_media_id = (max(self._pool) + 1) if self._pool else 1
         self._saved_text = canonical
         self._saved_pool_sig = self._pool_signature(main_only=True)
         self._loaded_mtime_ns = self._mtime()
