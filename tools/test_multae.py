@@ -549,3 +549,16 @@ ready_html = render_body(
 assert "multae-video-pending" not in ready_html
 assert "<video" in ready_html and "http://127.0.0.1/proxy/1" in ready_html
 print("pending video ok")
+
+category_ref_html = render_body(
+    "see {{category:7}} and {{file:8}}",
+    file_refs={
+        7: ("notes.md", "text/markdown", 1234),
+        8: ("legacy.txt", "text/plain", 42),
+    },
+)
+assert 'data-file-id="7"' in category_ref_html, category_ref_html
+assert 'data-file-id="8"' in category_ref_html, category_ref_html
+assert "notes.md" in category_ref_html and "legacy.txt" in category_ref_html
+assert "{{category:7}}" not in category_ref_html
+print("category file refs ok")

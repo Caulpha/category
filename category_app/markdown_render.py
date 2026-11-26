@@ -25,7 +25,7 @@ VENDOR = Path(__file__).resolve().parent / "vendor" / "katex"
 _ASSET_CACHE: dict[str, str] = {}
 
 _EMBED_RE = re.compile(r"\{\{multae:(\d+)(?:\|([^{}]*))?\}\}")
-_FILE_REF_RE = re.compile(r"\{\{file:(\d+)\}\}")
+_FILE_REF_RE = re.compile(r"\{\{(?:file|category):(\d+)\}\}")
 Embed = tuple[str, bytes | None]
 FileRef = tuple[str, str, int]  # title, mime, size
 

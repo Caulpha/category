@@ -86,6 +86,10 @@ def main() -> int:
             MediaItem(data=b"note-two", mime="text/plain", title="pool two", role="attachment"),
         ],
     )
+    category_ref_file = root / "category-ref.multae"
+    write_v1_document(category_ref_file, "see {{category:101}}\n", [])
+    category_carpe_file = root / "category-ref.md"
+    category_carpe_file.write_text("see {{category:101}}\n", encoding="utf-8")
     os.environ["CATEGORY_CONFIG"] = str(root / "config.json")
     os.environ["CATEGORY_HISTORY_DIR"] = str(root / "history")
 
@@ -191,6 +195,101 @@ def main() -> int:
             check(2 not in pool_view._pool,
                   "unreferenced main media is dropped after save")
             window._close_tab_now(window.tabs.index(pool_tab))
+
+            old_file_refs = window.file_refs_for_text
+            old_category_refs = window.category_refs_for_text
+
+            def fake_file_refs(_text):
+                return {101: ("note.md", "text/markdown", 1234)}
+
+            window.file_refs_for_text = fake_file_refs
+            window.category_refs_for_text = fake_file_refs
+            try:
+                window._open_multae(category_ref_file)
+                cat_tab = next(
+                    t for t in window.tabs
+                    if t.get("multae_path") == str(category_ref_file.resolve())
+                )
+                cat_view = cat_tab["multae"]
+                check(101 in cat_view._category_pool, "category token enters pool")
+                check(not cat_view._category_pool[101].backup,
+                      "category reference starts in main pool")
+                check("category-file-card" in cat_view._render_text(),
+                      "category token renders as a file card")
+                cat_view._move_category_to_backup(101)
+                check(not cat_view._category_pool[101].backup,
+                      "referenced category cannot move to backup")
+                cat_view._source_buffer.set_text("see\n")
+                check(101 in cat_view._category_pool
+                      and not cat_view._category_pool[101].backup,
+                      "unreferenced category stays in main pool")
+                cat_view._move_category_to_backup(101)
+                check(cat_view._category_pool[101].backup,
+                      "category moved to backup pool")
+                check(cat_view._backup_box is not None
+                      and cat_view._backup_box.get_first_child() is not None,
+                      "backup category card visible")
+                cat_view._save_text()
+                with MultaeReader(category_ref_file) as reader:
+                    check(reader.version == 2, "category save is v1")
+                    check(len(reader.packets) == 1,
+                          "category refs do not add media packets")
+                    check(reader.read_packet(1).decode() == "see\n",
+                          "saved category token removed as text")
+                check(101 in cat_view._category_pool
+                      and cat_view._category_pool[101].backup,
+                      "manual category backup survives save")
+                check(not cat_view.dirty, "category backup does not dirty document")
+                cat_view._insert_category_token(101)
+                body = cat_view._source_buffer.get_text(
+                    cat_view._source_buffer.get_start_iter(),
+                    cat_view._source_buffer.get_end_iter(),
+                    True,
+                )
+                check("{{category:101}}" in body,
+                      "inserting category card writes the text token")
+                check(not cat_view._category_pool[101].backup,
+                      "inserting category restores it to main pool")
+                cat_view._save_text()
+                with MultaeReader(category_ref_file) as reader:
+                    check(len(reader.packets) == 1,
+                          "category reference still adds no media packet")
+                    check("{{category:101}}" in reader.read_packet(1).decode(),
+                          "category token is written back as text")
+                cat_view._source_buffer.set_text("see\n")
+                cat_view._save_text()
+                check(101 not in cat_view._category_pool,
+                      "unreferenced category is dropped after save")
+                with MultaeReader(category_ref_file) as reader:
+                    check(len(reader.packets) == 1,
+                          "dropping category adds no packet")
+                    check("category:101" not in reader.read_packet(1).decode(),
+                          "dropped category token is gone from disk")
+                window._close_tab_now(window.tabs.index(cat_tab))
+            finally:
+                window.file_refs_for_text = old_file_refs
+                window.category_refs_for_text = old_category_refs
+
+            window._open_editor(category_carpe_file)
+            carpe_tab = next(
+                t for t in window.tabs
+                if t.get("editor_path") == str(category_carpe_file.resolve())
+            )
+            carpe = carpe_tab["editor"]
+            opened: list[int] = []
+            old_open_new_tab = window._open_file_new_tab
+            window._open_file_new_tab = lambda file_id: opened.append(file_id)
+
+            class _CarpeValue:
+                def to_string(self):
+                    return "42"
+
+            try:
+                carpe._on_open_file(None, _CarpeValue())
+            finally:
+                window._open_file_new_tab = old_open_new_tab
+            check(opened == [42], "Carpe file reference opens in a new tab")
+            window._close_tab_now(window.tabs.index(carpe_tab))
 
             window._open_multae(v1)
             tab = next(t for t in window.tabs if t.get("multae_path") == str(v1.resolve()))

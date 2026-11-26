@@ -20,7 +20,7 @@ category的删除是硬删除, 处于代码的精简考虑与性能开销, 没�
 ### 内置编辑器 Carpe
 文件页对文本文件显示「编辑」，或用 `--editor PATH` 打开；原生编辑器名为 Carpe；同一路径复用同一编辑器标签页。左侧为 GtkSourceView 源码区（默认收起，点工具栏「展开编辑」显示），右侧为 WebKit 预览；预览将 Markdown、代码块（Pygments，按 ``` 语言）与 KaTeX 公式（`$...$`、`$$...$$`、`\(...\)`、`\[...\]`）渲染为 HTML，代码块右上角可复制。原始 HTML 不执行，链接交给系统浏览器。
 
-正文中的 `{{file:<file_id>}}` 会渲染成文件卡片（标题、MIME、大小），点击在应用中打开该文件；缺失文件显示占位。卡片与 `.multae` 的媒体 token 一样属于保留语法。
+正文中的 `{{file:<file_id>}}` 或 `{{category:<file_id>}}` 会渲染成文件卡片（标题、MIME、大小）；在 Carpe 中点击卡片会在新标签页打开该文件，在 Multae 中点击则在应用中定位该文件；缺失文件显示占位。卡片与 `.multae` 的媒体 token 一样属于保留语法。
 
 展开编辑后，源码区左侧显示行号；开启 Vim 模式后，编辑区最下方有独立的 Vim 命令/模式提示栏，输入 `2,3d`、`/pattern` 等长命令时不会看不到。支持 Normal/Insert/Visual/Visual-line/Command-line；移动 hjkl/w/b/e/W/B/E/0/^/$/gg/G/f/F/t/T/;/,/{/}/(/)/H/M/L/Ctrl+d/u/f/b 与计数；操作符 d/c/y 统一配合动作和文本对象（iw/aw/iW/aW、引号、括号、段落、dd/cc/yy、D/C/Y）；`.` 重复最后一次修改；Visual 支持 o/gv/>/</J/~/r/R；搜索 / ? n N * # g* g# 与高亮、`:noh`；命令行支持 :q/:q!/:w/:wq/:x/:e/:e!、上下历史与 Ctrl+A/E/U/W。范围命令支持 `1,3d`、`1,4y`、`%d`、`%y`、`.,$`、`/pattern/`、`?pattern?` 与 `:1,3s/old/new/g`。Ctrl+S 或工具栏「保存」写回原文件；保存前创建历史快照，未保存内容 900ms 后自动存为草稿，重新打开时提示恢复。关闭有未保存修改的编辑器标签页会确认。第一批不含块选择、命名寄存器、宏和 marks。
 

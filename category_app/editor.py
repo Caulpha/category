@@ -373,7 +373,9 @@ class CarpeEditor(Gtk.Box):
             file_id = int(value.to_string().strip())
         except (AttributeError, TypeError, ValueError):
             return
-        self.app._open_file(file_id)
+        # A reference in the preview is a navigation action, not an edit of
+        # the current Carpe document; open the target in its own tab.
+        self.app._open_file_new_tab(file_id)
 
     # -- 草稿与保存 -------------------------------------------------
     def _save_draft(self) -> bool:

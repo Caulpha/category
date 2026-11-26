@@ -2762,8 +2762,28 @@ class Window(Gtk.ApplicationWindow):
         self._refresh_tab_titles()
 
     def file_refs_for_text(self, text: str) -> dict[int, tuple[str, str, int]]:
-        """Resolve every ``{{file:N}}`` id in *text* for Markdown previews."""
-        ids = sorted({int(m.group(1)) for m in re.finditer(r"\{\{file:(\d+)\}\}", text or "")})
+        """Resolve every ``{{file:N}}`` or ``{{category:N}}`` id in *text*."""
+        ids = sorted(
+            {
+                int(m.group(1))
+                for m in re.finditer(r"\{\{(?:file|category):(\d+)\}\}", text or "")
+            }
+        )
+        return self._file_refs_for_ids(ids)
+
+    def category_refs_for_text(self, text: str) -> dict[int, tuple[str, str, int]]:
+        """Resolve only ``{{category:N}}`` ids, for the Multae reference pool."""
+        ids = sorted(
+            {
+                int(m.group(1))
+                for m in re.finditer(r"\{\{category:(\d+)\}\}", text or "")
+            }
+        )
+        return self._file_refs_for_ids(ids)
+
+    def _file_refs_for_ids(
+        self, ids: list[int]
+    ) -> dict[int, tuple[str, str, int]]:
         if not ids:
             return {}
         refs: dict[int, tuple[str, str, int]] = {}

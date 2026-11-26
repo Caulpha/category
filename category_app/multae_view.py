@@ -72,6 +72,7 @@ _CSS = """
 """
 
 _TOKEN_RE = re.compile(r"\{\{multae:(\d+)(?:\|([^{}]*))?\}\}")
+_CATEGORY_REF_RE = re.compile(r"\{\{category:(\d+)\}\}")
 _BUSY_MEDIA_BYTES = 512 * 1024
 _SAVE_BUSY_BYTES = 512 * 1024
 _BUSY_TEXTURE_PIXELS = 4_000_000
@@ -244,6 +245,30 @@ class _PoolItem:
             self.source = None
 
 
+@dataclass
+class _CategoryItem:
+    """A category.file reference kept in the session reference pool.
+
+    Unlike a media item this carries no bytes: the .multae body stores only
+    ``{{category:id}}`` and the referenced file stays outside the container.
+    """
+
+    file_id: int
+    title: str
+    mime: str
+    size: int
+    backup: bool = False
+
+    @property
+    def display_title(self) -> str:
+        return self.title or f"文件 #{self.file_id}"
+
+    @property
+    def meta_text(self) -> str:
+        kind = self.mime or "文件"
+        return f"{kind} · {_human_size(self.size)}"
+
+
 class _MediaRangeHandler(http.server.BaseHTTPRequestHandler):
     """Serve one .multae media packet over HTTP with byte ranges.
 
@@ -413,6 +438,7 @@ class MultaeView(Gtk.Box):
         self.reader: multae.MultaeReader | None = None
         self.dirty = False
         self._pool: dict[int, _PoolItem] = {}
+        self._category_pool: dict[int, _CategoryItem] = {}
         self._next_media_id = 1
         self._media_token = secrets.token_urlsafe(18)
         self._httpd: _MediaHTTPServer | None = None
@@ -496,6 +522,7 @@ class MultaeView(Gtk.Box):
         self._pool_box: Gtk.Box | None = None
         self._backup_box: Gtk.Box | None = None
         self._pool_refs: tuple[int, ...] = ()
+        self._category_refs: tuple[int, ...] = ()
         self._status: Gtk.Label | None = None
         self._text_view: GtkSource.View | None = None
         self._source_buffer: GtkSource.Buffer | None = None
@@ -857,6 +884,8 @@ class MultaeView(Gtk.Box):
         for item in self._pool.values():
             item.close()
         self._pool = {}
+        self._category_pool = {}
+        self._category_refs = ()
 
     def _load_reader(self) -> None:
         self._dispose_pool()
@@ -978,6 +1007,9 @@ class MultaeView(Gtk.Box):
             self._pool = pool
             self._next_media_id = (max(pool) + 1) if pool else 1
             self._set_body_text(text)
+            self._category_pool = {}
+            self._category_refs = ()
+            self._sync_category_pool(text)
             self._saved_text = text
             self._saved_pool_sig = self._pool_signature(main_only=True)
             self._loaded_mtime_ns = self._mtime()
@@ -989,8 +1021,13 @@ class MultaeView(Gtk.Box):
             self._preview_stale = False
             self._schedule_proxy_jobs()
             self._load_preview_html()
+            extra = (
+                f" · {len(self._category_pool)} 个文件引用"
+                if self._category_pool
+                else ""
+            )
             self._set_status(
-                f"{len(reader.packets)} 个 packet · {len(pool)} 个媒体"
+                f"{len(reader.packets)} 个 packet · {len(pool)} 个媒体{extra}"
             )
         except Exception as exc:
             self._error_text = str(exc)
@@ -1306,6 +1343,74 @@ class MultaeView(Gtk.Box):
                 result.append(media_id)
         return result
 
+    def _referenced_category_ids(self, text: str | None = None) -> list[int]:
+        if text is None:
+            if self._source_buffer is None:
+                return []
+            text = self._source_buffer.get_text(
+                self._source_buffer.get_start_iter(),
+                self._source_buffer.get_end_iter(),
+                True,
+            )
+        result: list[int] = []
+        seen: set[int] = set()
+        for match in _CATEGORY_REF_RE.finditer(text):
+            file_id = int(match.group(1))
+            if file_id not in seen:
+                seen.add(file_id)
+                result.append(file_id)
+        return result
+
+    def _sync_category_pool(self, text: str | None = None) -> bool:
+        """Keep session category references in sync with the body.
+
+        New ``{{category:id}}`` tokens get a pool card; a token typed for an
+        item parked in the backup pool promotes it back.  Removing a token
+        deliberately leaves the card in place until the next save.
+        """
+        if text is None:
+            if self._source_buffer is None:
+                return False
+            text = self._source_buffer.get_text(
+                self._source_buffer.get_start_iter(),
+                self._source_buffer.get_end_iter(),
+                True,
+            )
+        ids = self._referenced_category_ids(text)
+        if tuple(ids) == self._category_refs and all(
+            file_id in self._category_pool for file_id in ids
+        ):
+            return False
+        refs: dict[int, tuple[str, str, int]] = {}
+        if ids:
+            resolver = getattr(self.app, "category_refs_for_text", None)
+            if resolver is not None:
+                try:
+                    refs = resolver(text)
+                except Exception:
+                    refs = {}
+        changed = tuple(ids) != self._category_refs
+        for file_id in ids:
+            ref = refs.get(file_id)
+            title = ref[0] if ref is not None else f"文件 #{file_id}"
+            mime = ref[1] if ref is not None else ""
+            size = ref[2] if ref is not None else 0
+            item = self._category_pool.get(file_id)
+            if item is None:
+                self._category_pool[file_id] = _CategoryItem(
+                    file_id, title, mime, size
+                )
+                changed = True
+            else:
+                if item.backup:
+                    item.backup = False
+                    changed = True
+                if (item.title, item.mime, item.size) != (title, mime, size):
+                    item.title, item.mime, item.size = title, mime, size
+                    changed = True
+        self._category_refs = tuple(ids)
+        return changed
+
     def _pool_signature(self, *, main_only: bool = False) -> tuple:
         ids = self._referenced_ids() if main_only else sorted(self._pool)
         return tuple(
@@ -1326,7 +1431,9 @@ class MultaeView(Gtk.Box):
             return
         self._refresh_highlights()
         self._update_dirty()
-        if tuple(self._referenced_ids()) != self._pool_refs:
+        media_changed = tuple(self._referenced_ids()) != self._pool_refs
+        category_changed = self._sync_category_pool()
+        if media_changed or category_changed:
             self._rebuild_pool()
         self._schedule_preview()
 
@@ -1784,6 +1891,63 @@ class MultaeView(Gtk.Box):
         self._schedule_preview()
         self._set_status(f"已从资源池移除 #{media_id}；正文 token 现在为非法")
 
+    def _category_token_present(self, file_id: int) -> bool:
+        if self._source_buffer is None:
+            return False
+        text = self._source_buffer.get_text(
+            self._source_buffer.get_start_iter(),
+            self._source_buffer.get_end_iter(),
+            True,
+        )
+        return file_id in self._referenced_category_ids(text)
+
+    def _insert_category_token(self, file_id: int) -> None:
+        if self._source_buffer is None or file_id not in self._category_pool:
+            return
+        item = self._category_pool[file_id]
+        if item.backup:
+            item.backup = False
+            self._rebuild_pool()
+        if not self._editor_expanded:
+            self._toggle_editor_expanded()
+        self._source_buffer.insert_at_cursor("{{category:" + str(file_id) + "}}")
+        if self._text_view is not None:
+            self._text_view.grab_focus()
+        self._set_status(f"已插入文件引用 #{file_id}")
+
+    def _move_category_to_backup(self, file_id: int) -> None:
+        item = self._category_pool.get(file_id)
+        if item is None or item.backup:
+            return
+        if self._category_token_present(file_id):
+            self._set_status(f"文件引用 #{file_id} 仍在正文中；先删除引用再移入备用池")
+            return
+        item.backup = True
+        self._rebuild_pool()
+        self._update_dirty()
+        self._set_status(f"文件引用 #{file_id} 已移入备用资源池")
+
+    def _restore_category_from_backup(self, file_id: int) -> None:
+        item = self._category_pool.get(file_id)
+        if item is None or not item.backup:
+            return
+        item.backup = False
+        self._rebuild_pool()
+        self._update_dirty()
+        self._set_status(f"文件引用 #{file_id} 已移回资源池")
+
+    def _remove_category_from_pool(self, file_id: int) -> None:
+        if file_id not in self._category_pool:
+            return
+        del self._category_pool[file_id]
+        self._rebuild_pool()
+        self._refresh_highlights()
+        self._update_dirty()
+        self._schedule_preview()
+        self._set_status(
+            f"已从资源池移除文件引用 #{file_id}；正文 token 现在缺少文件"
+        )
+
     # -- resource pool ------------------------------------------------
     def _rebuild_pool(self) -> None:
         if self._pool_box is None:
@@ -1811,17 +1975,35 @@ class MultaeView(Gtk.Box):
             for media_id in sorted(self._pool)
             if self._pool[media_id].backup
         ]
-        if main_ids:
+        main_categories = [
+            file_id
+            for file_id in sorted(self._category_pool)
+            if not self._category_pool[file_id].backup
+        ]
+        backup_categories = [
+            file_id
+            for file_id in sorted(self._category_pool)
+            if self._category_pool[file_id].backup
+        ]
+        if main_ids or main_categories:
             for media_id in main_ids:
                 self._pool_box.append(self._build_pool_card(self._pool[media_id]))
+            for file_id in main_categories:
+                self._pool_box.append(
+                    self._build_category_card(self._category_pool[file_id])
+                )
         else:
             self._pool_box.append(self._dim("资源池为空"))
         if self._backup_box is not None:
-            if backup_ids:
+            if backup_ids or backup_categories:
                 for media_id in backup_ids:
                     self._backup_box.append(self._build_pool_card(self._pool[media_id]))
+                for file_id in backup_categories:
+                    self._backup_box.append(
+                        self._build_category_card(self._category_pool[file_id])
+                    )
             else:
-                self._backup_box.append(self._dim("没有备用媒体"))
+                self._backup_box.append(self._dim("没有备用资源"))
 
     def _build_pool_card(self, item: _PoolItem) -> Gtk.Widget:
         card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
@@ -1881,6 +2063,70 @@ class MultaeView(Gtk.Box):
         remove.set_tooltip_text("从资源池移除")
         remove.connect(
             "clicked", lambda _b, mid=item.media_id: self._remove_media_from_pool(mid)
+        )
+        card.append(remove)
+        return card
+
+    def _build_category_card(self, item: _CategoryItem) -> Gtk.Widget:
+        card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        card.add_css_class("multae-pool-card")
+        insert = Gtk.Button()
+        insert.add_css_class("multae-pool-insert")
+        insert.set_tooltip_text(f"在光标处插入 {{{{category:{item.file_id}}}}}")
+        insert.connect(
+            "clicked",
+            lambda _b, fid=item.file_id: self._insert_category_token(fid),
+        )
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        image = Gtk.Image.new_from_icon_name("text-x-generic-symbolic")
+        image.set_pixel_size(32)
+        image.set_size_request(40, 58)
+        box.append(image)
+        labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        title = Gtk.Label(label=item.display_title, xalign=0)
+        title.add_css_class("multae-pool-title")
+        title.set_ellipsize(Pango.EllipsizeMode.END)
+        title.set_max_width_chars(18)
+        labels.append(title)
+        meta = Gtk.Label(label=item.meta_text, xalign=0)
+        meta.add_css_class("multae-pool-meta")
+        labels.append(meta)
+        ident = Gtk.Label(label=f"{{{{category:{item.file_id}}}}}", xalign=0)
+        ident.add_css_class("multae-pool-id")
+        labels.append(ident)
+        box.append(labels)
+        insert.set_child(box)
+        card.append(insert)
+        if item.backup:
+            restore = Gtk.Button(label="移回")
+            restore.add_css_class("multae-pool-backup")
+            restore.set_tooltip_text("移回资源池")
+            restore.connect(
+                "clicked",
+                lambda _b, fid=item.file_id: self._restore_category_from_backup(fid),
+            )
+            card.append(restore)
+        else:
+            referenced = self._category_token_present(item.file_id)
+            backup = Gtk.Button(label="备用")
+            backup.add_css_class("multae-pool-backup")
+            backup.set_sensitive(not referenced)
+            backup.set_tooltip_text(
+                "正文仍在引用；先删除引用，再移入备用资源池（仅本次会话，不写入 .multae）"
+                if referenced
+                else "移入备用资源池（仅本次会话，不写入 .multae）"
+            )
+            backup.connect(
+                "clicked",
+                lambda _b, fid=item.file_id: self._move_category_to_backup(fid),
+            )
+            card.append(backup)
+        remove = Gtk.Button(label="×")
+        remove.add_css_class("multae-pool-remove")
+        remove.set_tooltip_text("从资源池移除")
+        remove.connect(
+            "clicked",
+            lambda _b, fid=item.file_id: self._remove_category_from_pool(fid),
         )
         card.append(remove)
         return card
@@ -2282,6 +2528,15 @@ class MultaeView(Gtk.Box):
                 item.close()
                 del self._pool[media_id]
         self._next_media_id = (max(self._pool) + 1) if self._pool else 1
+        category_ids = set(self._referenced_category_ids(canonical))
+        for file_id, item in list(self._category_pool.items()):
+            if file_id not in category_ids and not item.backup:
+                del self._category_pool[file_id]
+        self._category_refs = tuple(
+            file_id
+            for file_id in self._referenced_category_ids(canonical)
+            if file_id in self._category_pool
+        )
         self._saved_text = canonical
         self._saved_pool_sig = self._pool_signature(main_only=True)
         self._loaded_mtime_ns = self._mtime()
