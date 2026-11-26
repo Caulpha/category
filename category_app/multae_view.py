@@ -2280,13 +2280,45 @@ class MultaeView(Gtk.Box):
         self._end_busy()
         return False
 
-    def _save_text(self) -> None:
+    def _save_text(self, *, confirmed: bool = False) -> None:
         if (
             self.reader is None
             or self._source_buffer is None
             or self._saving
             or self._busy
         ):
+            return
+        # A large file can legitimately shrink, but an empty or near-empty
+        # rewrite is much more often an accidental Ctrl+S on a blank buffer.
+        # Ask before replacing a substantial file with <10% of its bytes.
+        try:
+            old_size = self.path.stat().st_size
+        except OSError:
+            old_size = 0
+        text = self._source_buffer.get_text(
+            self._source_buffer.get_start_iter(),
+            self._source_buffer.get_end_iter(),
+            True,
+        )
+        main_ids = self._referenced_ids(text)
+        new_total = len(text.encode("utf-8"))
+        for media_id in main_ids:
+            item = self._pool.get(media_id)
+            if item is not None:
+                new_total += item.size
+        if (
+            not confirmed
+            and old_size > 0
+            and (new_total == 0 or (old_size >= 1_000_000 and new_total * 10 < old_size))
+        ):
+            self.app._confirm(
+                "确认保存？",
+                f"当前文件约 {old_size / (1024 * 1024):.1f} MB，"
+                f"这次只会写入约 {new_total / (1024 * 1024):.2f} MB。"
+                "如果这是误操作，请取消；确认后原内容会被替换。",
+                lambda: self._save_text(confirmed=True),
+                yes="仍然保存",
+            )
             return
         self._saving = True
         try:

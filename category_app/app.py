@@ -188,6 +188,13 @@ class Window(Gtk.ApplicationWindow):
         self.btn_forward.set_sensitive(False)
         self.btn_forward.connect("clicked", lambda _b: self._go_history(1))
         mid.append(self.btn_forward)
+        self.btn_refresh = Gtk.Button(icon_name="view-refresh-symbolic")
+        self.btn_refresh.add_css_class("flat")
+        self.btn_refresh.set_tooltip_text("刷新当前标签页")
+        self.btn_refresh.set_can_focus(False)
+        self.btn_refresh.set_sensitive(False)
+        self.btn_refresh.connect("clicked", lambda _b: self._refresh_current_tab())
+        mid.append(self.btn_refresh)
         self.tabbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         self.tabbar.set_valign(Gtk.Align.CENTER)
         tabsw = Gtk.ScrolledWindow()
@@ -437,7 +444,7 @@ class Window(Gtk.ApplicationWindow):
         self._section_row("虚目录", 0, "virtual", self._add_virtual_root)
         if self.section_open["virtual"]:
             for root_id in vroots:
-                self._render_virtual(root_id, 1, f"v{root_id}", root_id, None)
+                self._render_virtual(root_id, 0, f"v{root_id}", root_id, None)
         self._suppress_select = False
         self.crumb.set_text("目录")
         expanded = len(self.expanded)
@@ -2313,6 +2320,7 @@ class Window(Gtk.ApplicationWindow):
         tab = self.tabs[self.current_tab] if 0 <= self.current_tab < len(self.tabs) else None
         self.btn_back.set_sensitive(bool(tab and tab["hindex"] > 0))
         self.btn_forward.set_sensitive(bool(tab and tab["hindex"] + 1 < len(tab["history"])))
+        self.btn_refresh.set_sensitive(tab is not None)
         child = self.tabbar.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
@@ -2424,6 +2432,48 @@ class Window(Gtk.ApplicationWindow):
             self._new_tab(title, key, page, spec=spec, side=side)
         else:
             self._replace_current(title, key, page, spec=spec, side=side)
+
+    def _refresh_current_tab(self) -> None:
+        if not (0 <= self.current_tab < len(self.tabs)):
+            return
+        tab = self.tabs[self.current_tab]
+        editor = tab.get("editor")
+        multae = tab.get("multae")
+        if editor is not None:
+            editor.reload(force=False)
+            self._refresh_tabbar()
+            return
+        if multae is not None:
+            if getattr(multae, "dirty", False):
+                self.status.set_text("有未保存修改，未刷新当前标签页")
+            elif getattr(multae, "_busy", False):
+                self.status.set_text("正在处理大体积数据，暂不刷新")
+            else:
+                refreshed = multae.reload_if_changed(force=True)
+                self.status.set_text("已刷新当前标签页" if refreshed else "当前标签页没有可刷新的内容")
+            self._refresh_tabbar()
+            return
+        if tab.get("search"):
+            self._do_search()
+            return
+        if tab.get("key") == "settings":
+            page = self._settings_page()
+            scroller = Gtk.ScrolledWindow()
+            scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            scroller.set_child(page)
+            self._replace_current("设置", "settings", scroller, record=False)
+            self.status.set_text("已刷新当前标签页")
+            return
+        history = tab.get("history") or []
+        index = tab.get("hindex", -1)
+        if 0 <= index < len(history) and history[index]:
+            spec = history[index]
+            title, page, side = self._spec_page(spec)
+            key = f"{spec.get('kind')}:{spec.get('id', spec.get('path', ''))}"
+            self._replace_current(title, key, page, record=False, side=side)
+            self.status.set_text("已刷新当前标签页")
+            return
+        self.status.set_text("当前标签页没有可刷新的内容")
 
     def _go_history(self, delta: int) -> None:
         if not (0 <= self.current_tab < len(self.tabs)):
@@ -5535,6 +5585,9 @@ class App(Gtk.Application):
         w.btn_dir.set_active(True)
         w._open_tag(1)
         w._open_tag(2)
+        assert w.btn_refresh.get_sensitive(), "刷新按钮应可用"
+        w._refresh_current_tab()
+        assert w.btn_refresh.get_sensitive(), "刷新后刷新按钮应仍可用"
         first_chip = w.tabbar.get_first_child()
         assert first_chip is not None and first_chip.has_css_class("tab-chip")
         w._set_right_mode("detail")
@@ -5594,6 +5647,8 @@ class App(Gtk.Application):
         w._settings()
         assert any(tab["key"] == "settings" for tab in w.tabs), "设置标签页没有打开"
         assert w.tabs[w.current_tab]["key"] == "settings", "设置标签页没有切换"
+        w._refresh_current_tab()
+        assert w.tabs[w.current_tab]["key"] == "settings", "设置页刷新后不应丢失"
         w._settings()
         assert sum(tab["key"] == "settings" for tab in w.tabs) == 1, "设置标签页重复"
         from . import markdown_render, vim

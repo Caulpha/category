@@ -463,6 +463,30 @@ def main() -> int:
                 check(reader.version == 2, "async save version")
                 check(reader.read_packet(2) == bulk, "async save preserves bytes")
             window._close_tab_now(window.tabs.index(async_tab))
+
+            guard_file = root / "guard-save.multae"
+            write_v1_document(
+                guard_file,
+                "keep " + token_for_index(0) + "\n",
+                [MediaItem(data=bulk, mime="application/octet-stream", title="keep", role="attachment")],
+            )
+            window._open_multae(guard_file)
+            guard_tab = next(t for t in window.tabs if t.get("multae_path") == str(guard_file.resolve()))
+            guard_view = guard_tab["multae"]
+            prompts = []
+            old_confirm = window._confirm
+            window._confirm = lambda title, message, on_yes, yes="删除": prompts.append((title, message, on_yes, yes))
+            try:
+                guard_view._source_buffer.set_text("")
+                guard_view._save_text()
+            finally:
+                window._confirm = old_confirm
+            check(bool(prompts), "empty rewrite asks for confirmation")
+            check(prompts and "MB" in prompts[0][1], "shrink prompt explains sizes")
+            with MultaeReader(guard_file) as reader:
+                check(reader.version == 2 and len(reader.packets) >= 2,
+                      "cancelled empty rewrite leaves file intact")
+            window._close_tab_now(window.tabs.index(guard_tab))
         except Exception:
             import traceback
             traceback.print_exc()
