@@ -8,6 +8,7 @@
 - `GUI.md` —— 界面与交互设计，以它为准。
 - `DESIGN.md` —— 数据模型、应用层状态、service 接口草案。
 - `category_app/` —— 实现（M2 实目录/登记/标签/opener/设置、M3 虚目录、M4 搜索、M5 语义）。
+- `PLUGINS.md` —— 公开插件 API（Host 接口、命令注册、entry point、生命周期）。
 
 ## 技术基线
 
@@ -76,6 +77,7 @@ xvfb-run -a python3 tools/test_vim.py                                # Vim 引�
 python3 tools/test_history.py                                        # 快照/保留/草稿断言
 python3 tools/test_multae.py                                         # .multae 容器读写/损坏检测/CLI 断言
 xvfb-run -a .venv/bin/python tools/test_multae_view.py               # .multae 标签页冒烟测试
+python3 tools/test_plugins.py                                        # 插件 API/命令命名空间/失败隔离
 ```
 
 ## 基线

@@ -32,11 +32,47 @@ from . import config as cfg  # noqa: E402
 from . import actions, db, history, openers, semantic, service  # noqa: E402
 from .command_palette import CommandPalette  # noqa: E402
 from .commands import Command, CommandRegistry  # noqa: E402
+from .plugin_api import PluginManager  # noqa: E402
 from .settings_page import SettingsPageMixin  # noqa: E402
 
 GLib.set_prgname("category")
 
 APP_ID = os.environ.get("CATEGORY_GUI_APP_ID", "local.category.dev")
+
+
+class WindowHost:
+    """Narrow adapter exposed to plugins instead of the GTK window.
+
+    Keep this class boring: every method here is part of the plugin contract,
+    and changing it needs a compatibility story.
+    """
+
+    def __init__(self, window: Window) -> None:
+        self._window = window
+
+    def open_file(self, file_id: int, *, new_tab: bool = True) -> None:
+        if new_tab:
+            self._window._open_file_new_tab(int(file_id))
+        else:
+            self._window._open_file(int(file_id))
+
+    def open_tag(self, tag_id: int, *, new_tab: bool = True) -> None:
+        if new_tab:
+            self._window._open_tag_new_tab(int(tag_id))
+        else:
+            self._window._open_tag(int(tag_id))
+
+    def open_editor(self, path: str) -> None:
+        self._window._open_editor(path)
+
+    def open_multae(self, path: str) -> None:
+        self._window._open_multae(path)
+
+    def refresh(self) -> None:
+        self._window._refresh_current_tab()
+
+    def notify(self, message: str) -> None:
+        self._window.status.set_text(str(message))
 
 
 class Window(SettingsPageMixin, Gtk.ApplicationWindow):
@@ -55,6 +91,8 @@ class Window(SettingsPageMixin, Gtk.ApplicationWindow):
         self.section_open = {"real": True, "virtual": True}
         self._commands = CommandRegistry()
         self._command_palette: CommandPalette | None = None
+        self._plugin_manager = PluginManager(self._commands)
+        self._plugins_loaded = False
 
         provider = Gtk.CssProvider()
         provider.load_from_string(
@@ -153,6 +191,18 @@ class Window(SettingsPageMixin, Gtk.ApplicationWindow):
         self._commands.add(Command("focus_search", "聚焦搜索", self._focus_search, detail="切换到搜索页"))
         self._commands.add(Command("toggle_left", "收起/展开左栏", self._toggle_left, detail="目录侧栏"))
         self._commands.add(Command("toggle_right", "收起/展开右栏", self._toggle_right_command, detail="详情侧栏"))
+
+    def load_plugins(self) -> None:
+        """Activate installed plugins once, after the window exists."""
+        if self._plugins_loaded:
+            return
+        self._plugins_loaded = True
+        loaded, failures = self._plugin_manager.load(WindowHost(self))
+        if failures:
+            detail = "；".join(f"{item.name}: {item.error}" for item in failures)
+            self.status.set_text(f"插件加载失败（{len(failures)}）：{detail}")
+        elif loaded:
+            self.status.set_text(f"已加载 {len(loaded)} 个插件")
 
     def _execute_command(self, ident: str) -> bool:
         command = self._commands.get(ident)
@@ -5014,6 +5064,7 @@ class App(Gtk.Application):
     def do_activate(self) -> None:
         if self.window is None:
             self.window = Window(self)
+        self.window.load_plugins()
         self.window.present()
         if "--opener-demo" in sys.argv:
             GLib.timeout_add(400, self._opener_demo)

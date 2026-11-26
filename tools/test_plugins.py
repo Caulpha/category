@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Offline checks for the public plugin contract."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from category_app.commands import CommandRegistry  # noqa: E402
+from category_app.plugin_api import (  # noqa: E402
+    PluginContext,
+    PluginFailure,
+    PluginManager,
+)
+
+
+class FakeHost:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, object]] = []
+
+    def open_file(self, file_id: int, *, new_tab: bool = True) -> None:
+        self.events.append(("open_file", (file_id, new_tab)))
+
+    def open_tag(self, tag_id: int, *, new_tab: bool = True) -> None:
+        self.events.append(("open_tag", (tag_id, new_tab)))
+
+    def open_editor(self, path: str) -> None:
+        self.events.append(("open_editor", path))
+
+    def open_multae(self, path: str) -> None:
+        self.events.append(("open_multae", path))
+
+    def refresh(self) -> None:
+        self.events.append(("refresh", None))
+
+    def notify(self, message: str) -> None:
+        self.events.append(("notify", message))
+
+
+class Entry:
+    def __init__(self, name: str, target) -> None:
+        self.name = name
+        self._target = target
+
+    def load(self):
+        return self._target
+
+
+def plugin(context: PluginContext) -> None:
+    context.register(
+        "hello",
+        "Say hello",
+        lambda: context.host.notify("hello"),
+        detail="plugin test",
+    )
+    context.register(
+        "open",
+        "Open file",
+        lambda: context.host.open_file(7, new_tab=False),
+    )
+
+
+class ClassPlugin:
+    def activate(self, context: PluginContext) -> None:
+        context.register("class", "From class", lambda: context.host.refresh())
+
+
+def broken_plugin(_context: PluginContext) -> None:
+    raise RuntimeError("boom")
+
+
+def main() -> None:
+    commands = CommandRegistry()
+    host = FakeHost()
+    manager = PluginManager(commands)
+    loaded, failures = manager.load(
+        host,
+        entries=[
+            Entry("demo", plugin),
+            Entry("broken", broken_plugin),
+            Entry("klass", ClassPlugin),
+        ],
+    )
+    assert not any(item.name == "broken" for item in loaded), loaded
+    assert [(item.name, item.command_ids) for item in loaded] == [
+        ("demo", ("demo.hello", "demo.open")),
+        ("klass", ("klass.class",)),
+    ], loaded
+    assert len(failures) == 1 and failures[0].name == "broken", failures
+    assert "RuntimeError: boom" in failures[0].error
+    assert commands.get("demo.hello") is not None
+    assert commands.get("klass.class") is not None
+    commands.get("demo.hello").run()
+    commands.get("demo.open").run()
+    commands.get("klass.class").run()
+    assert host.events == [
+        ("notify", "hello"),
+        ("open_file", (7, False)),
+        ("refresh", None),
+    ], host.events
+
+    # A collision is reported as a plugin failure, not a crash.
+    def duplicate(context: PluginContext) -> None:
+        context.register("same", "One", lambda: None)
+        context.register("same", "Two", lambda: None)
+
+    loaded, failures = PluginManager(CommandRegistry()).load(
+        host, entries=[Entry("collision", duplicate)]
+    )
+    assert not loaded and len(failures) == 1, (loaded, failures)
+    assert "duplicate command id" in failures[0].error
+
+    # Direct context registration also uses the plugin namespace.
+    context = PluginContext("my-plugin", host, CommandRegistry())
+    command = context.register("do", "Do", lambda: None)
+    assert command.ident == "my-plugin.do"
+    print("plugin api ok")
+
+
+if __name__ == "__main__":
+    main()
