@@ -18,7 +18,12 @@ from gi.repository import Gtk  # noqa: E402
 
 @dataclass(frozen=True)
 class PageSide:
-    """A lazily built widget for the right-hand detail pane."""
+    """A lazily built widget for the right-hand detail pane.
+
+    ``update`` is optional; when present it refreshes the existing widget
+    from current database state instead of rebuilding the whole pane.
+    """
 
     key: str
     build: Callable[[], Gtk.Widget]
+    update: Callable[[Gtk.Widget], None] | None = None

@@ -191,8 +191,28 @@ class TabsMixin:
         self._refresh_tabbar()
 
     # -- 页面 ---------------------------------------------------------
+    def _reuse_side(
+        self,
+        side: PageSide | Callable[[], Gtk.Widget] | None,
+    ) -> PageSide | Callable[[], Gtk.Widget] | None:
+        """Keep the current detail widget when refreshing the same entity."""
+        if not isinstance(side, PageSide) or side.update is None:
+            return side
+        if not (0 <= self.current_tab < len(self.tabs)):
+            return side
+        old = self.tabs[self.current_tab].get("side")
+        if (
+            isinstance(old, PageSide)
+            and old is not side
+            and old.key == side.key
+            and old.update is not None
+        ):
+            return old
+        return side
+
     def _reload_file_view(self, file_id: int) -> None:
         title, page, side = self._spec_page({"kind": "file", "id": file_id})
+        side = self._reuse_side(side)
         self._replace_current(
             title,
             f"file:{file_id}",
@@ -205,6 +225,7 @@ class TabsMixin:
 
     def _reload_tag_view(self, tag_id: int) -> None:
         title, page, side = self._spec_page({"kind": "tag", "id": tag_id})
+        side = self._reuse_side(side)
         self._replace_current(
             title,
             f"tag:{tag_id}",
@@ -247,6 +268,7 @@ class TabsMixin:
                 title, key, page, spec=spec, side=side, on_refresh=self._refresh_spec_tab
             )
         else:
+            side = self._reuse_side(side)
             self._replace_current(
                 title, key, page, spec=spec, side=side, on_refresh=self._refresh_spec_tab
             )
@@ -262,6 +284,7 @@ class TabsMixin:
             return
         spec = history[index]
         title, page, side = self._spec_page(spec)
+        side = self._reuse_side(side)
         key = f"{spec.get('kind')}:{spec.get('id', spec.get('path', ''))}"
         self._replace_current(
             title,

@@ -796,6 +796,7 @@ class Window(
             and cached is not None
             and cached.get_parent() is self.right_detail
         ):
+            self._update_right_side(side, cached)
             return
         child = self.right_detail.get_first_child()
         while child is not None:
@@ -815,6 +816,16 @@ class Window(
         self._right_side = side if isinstance(side, PageSide) else None
         self._right_side_widget = widget if isinstance(side, PageSide) else None
         self.right_detail.append(widget)
+        if isinstance(side, PageSide):
+            self._update_right_side(side, widget)
+
+    def _update_right_side(self, side: PageSide, widget: Gtk.Widget) -> None:
+        if side.update is None:
+            return
+        try:
+            side.update(widget)
+        except Exception as exc:
+            self.status.set_text(f"更新右栏详情失败：{exc}")
 
     def _switch_left(self, page: str) -> None:
         if not hasattr(self, "left_stack"):
@@ -1571,6 +1582,7 @@ class Window(
             return
         spec = tab["history"][tab["hindex"]]
         title, page, side = self._spec_page(spec)
+        side = self._reuse_side(side)
         key = f"{spec.get('kind')}:{spec.get('id', spec.get('path', ''))}"
         self._replace_current(
             title,
@@ -2378,18 +2390,28 @@ class App(Gtk.Application):
         w._open_tag(2)
         assert w.btn_refresh.get_sensitive(), "刷新按钮应可用"
         assert callable(w.tabs[w.current_tab].get("on_refresh")), "实体页应注册刷新回调"
+        from .page_side import PageSide
         w._refresh_current_tab()
         assert w.btn_refresh.get_sensitive(), "刷新后刷新按钮应仍可用"
         assert w.tabs[w.current_tab]["key"].startswith("tag:"), "实体页刷新后身份应保持"
         first_chip = w.tabbar.get_first_child()
         assert first_chip is not None and first_chip.has_css_class("tab-chip")
-        from .page_side import PageSide
-        w.tabs[w.current_tab]["side"] = PageSide("selftest", lambda: Gtk.Box())
+        updated_details = []
+        old_side = PageSide(
+            "selftest",
+            lambda: Gtk.Box(),
+            lambda widget: updated_details.append(widget),
+        )
+        w.tabs[w.current_tab]["side"] = old_side
         w._set_right_mode("detail")
         first_detail = w.right_detail.get_first_child()
         assert first_detail is not None, "标签页详情为空"
+        updated_details.clear()
         w._refresh_tabbar()
         assert w.right_detail.get_first_child() is first_detail, "同一详情被重复重建"
+        assert updated_details == [first_detail], "同一详情应原地更新"
+        replacement = PageSide("selftest", lambda: Gtk.Box(), lambda widget: None)
+        assert w._reuse_side(replacement) is old_side, "同一实体刷新应复用旧详情对象"
         w.tabs[w.current_tab]["side"] = PageSide("selftest2", lambda: Gtk.Box())
         w._refresh_tabbar()
         refreshed_detail = w.right_detail.get_first_child()

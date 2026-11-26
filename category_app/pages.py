@@ -144,7 +144,16 @@ class PagesMixin:
         tag_confirm.connect("clicked", add_tag)
         tag_field._entry.connect("activate", add_tag)
 
-        return box, PageSide(f"file:{file_id}", lambda: self._file_side(data))
+        def build_file_side() -> Gtk.Widget:
+            return self._file_side(data)
+
+        def update_file_side(widget: Gtk.Widget) -> None:
+            with db.connect() as conn:
+                latest = service.file_page(conn, file_id)
+            if latest is not None:
+                self._fill_file_side(widget, latest)
+
+        return box, PageSide(f"file:{file_id}", build_file_side, update_file_side)
 
     def _tag_page(self, tag_id: int) -> Gtk.Widget | tuple[Gtk.Widget, PageSide]:
         with db.connect() as conn:
@@ -236,15 +245,29 @@ class PagesMixin:
         file_confirm.connect("clicked", add_file)
         file_field._entry.connect("activate", add_file)
 
-        return box, PageSide(f"tag:{tag_id}", lambda: self._tag_side(data))
+        def build_tag_side() -> Gtk.Widget:
+            return self._tag_side(data)
+
+        def update_tag_side(widget: Gtk.Widget) -> None:
+            with db.connect() as conn:
+                latest = service.tag_page(conn, tag_id)
+            if latest is not None:
+                self._fill_tag_side(widget, latest)
+
+        return box, PageSide(f"tag:{tag_id}", build_tag_side, update_tag_side)
 
     def _file_side(self, data: dict[str, Any]) -> Gtk.Widget:
-        f = data["file"]
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         box.set_margin_start(10)
         box.set_margin_end(10)
         box.set_margin_top(8)
         box.set_margin_bottom(10)
+        self._fill_file_side(box, data)
+        return box
+
+    def _fill_file_side(self, box: Gtk.Widget, data: dict[str, Any]) -> None:
+        self._clear_side_box(box)
+        f = data["file"]
         self._append_edges(
             box, "出边", data["edges_out"], kind="file",
             self_id=int(f["file_id"]),
@@ -257,15 +280,19 @@ class PagesMixin:
             self_name=f["original_name"] or f["rel_path"],
             outgoing=False,
         )
-        return box
 
     def _tag_side(self, data: dict[str, Any]) -> Gtk.Widget:
-        t = data["tag"]
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         box.set_margin_start(10)
         box.set_margin_end(10)
         box.set_margin_top(8)
         box.set_margin_bottom(10)
+        self._fill_tag_side(box, data)
+        return box
+
+    def _fill_tag_side(self, box: Gtk.Widget, data: dict[str, Any]) -> None:
+        self._clear_side_box(box)
+        t = data["tag"]
         self._append_edges(
             box, "出边", data["edges_out"], kind="tag",
             self_id=int(t["tag_id"]), self_name=t["tag_name"], outgoing=True,
@@ -282,5 +309,12 @@ class PagesMixin:
             box, "作为关系：文件 → 文件", data.get("rel_file_edges", []), "file",
             rel_name=t["tag_name"],
         )
-        return box
+
+    @staticmethod
+    def _clear_side_box(box: Gtk.Widget) -> None:
+        child = box.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            box.remove(child)
+            child = nxt
 
