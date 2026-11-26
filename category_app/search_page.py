@@ -9,14 +9,14 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
-from . import db, semantic, service  # noqa: E402
+from . import actions, db, semantic, service  # noqa: E402
 
 
 class SearchPageMixin:
@@ -508,6 +508,185 @@ class SearchPageMixin:
         if last and self._search_tab_current():
             self._render_search_results(last["basic"], last["related"], last["positions"], [])
 
+    # -- 搜索结果右键菜单 ---------------------------------------------
+    def _show_result_menu(
+        self, anchor: Gtk.Widget, kind: str, entity_id: int, name: str
+    ) -> None:
+        previous = getattr(self, "_search_result_popover", None)
+        if previous is not None:
+            self._forget_search_result_popover(previous)
+        pop = Gtk.Popover()
+        pop.add_css_class("app-menu")
+        pop.set_parent(anchor)
+        self._search_result_popover = pop
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_margin_top(6)
+        box.set_margin_bottom(6)
+        box.set_margin_start(6)
+        box.set_margin_end(6)
+
+        items: list[tuple[str, Callable[[], None]]] = []
+        if kind == "file":
+            items.append(
+                ("添加到虚目录列表…", lambda: self._add_search_file_to_virtual(entity_id, name))
+            )
+            items.append(
+                ("删除标签…", lambda: self._remove_search_file_tag(entity_id, name))
+            )
+            items.append(("查看内容页", lambda: self._open_file_new_tab(entity_id)))
+        else:
+            items.append(
+                ("添加到虚目录列表", lambda: self._add_search_tag_root(entity_id, name))
+            )
+            items.append(
+                ("删除标签…", lambda: self._delete_search_tag(entity_id, name))
+            )
+            items.append(("查看标签", lambda: self._open_tag_new_tab(entity_id)))
+
+        for label, handler in items:
+            btn = Gtk.Button(label=label)
+            btn.add_css_class("flat")
+            btn.set_halign(Gtk.Align.FILL)
+            btn.connect("clicked", lambda _b, h=handler, p=pop: (p.popdown(), h()))
+            box.append(btn)
+        pop.set_child(box)
+        pop.connect("closed", lambda p: self._forget_search_result_popover(p))
+        pop.popup()
+
+    def _forget_search_result_popover(self, pop: Gtk.Popover) -> None:
+        if getattr(self, "_search_result_popover", None) is pop:
+            self._search_result_popover = None
+        try:
+            if pop.get_visible():
+                pop.popdown()
+        except Exception:
+            pass
+        parent = pop.get_parent()
+        if parent is not None:
+            pop.unparent()
+
+    def _add_search_file_to_virtual(self, file_id: int, name: str) -> None:
+        roots = [int(x) for x in self.config.data.get("virtual_roots", [])]
+        if not roots:
+            self.status.set_text("还没有虚目录，先在左栏添加虚根目录")
+            return
+        names: list[str] = []
+        with db.connect() as conn:
+            for root_id in roots:
+                tag = service.get_tag(conn, root_id)
+                if tag is not None:
+                    names.append(tag["tag_name"])
+        if not names:
+            self.status.set_text("没有可用的虚目录")
+            return
+        self._form(
+            "添加到虚目录列表",
+            [("虚目录 tag 名", names[0])],
+            lambda values: self._commit_search_file_to_virtual(
+                file_id, values["虚目录 tag 名"]
+            ),
+        )
+
+    def _commit_search_file_to_virtual(self, file_id: int, raw_name: str) -> None:
+        root_name = raw_name.strip()
+        with db.connect() as conn:
+            tag = actions.find_tag_by_name(conn, root_name)
+        roots = [int(x) for x in self.config.data.get("virtual_roots", [])]
+        if tag is None or int(tag["tag_id"]) not in roots:
+            self.status.set_text(f"不是虚目录：{root_name}")
+            return
+        tag_id = int(tag["tag_id"])
+        try:
+            with db.connect() as conn, conn.transaction():
+                actions.add_tag_to_file(conn, file_id, tag_id)
+        except Exception as exc:
+            self._error(f"添加失败：{exc}")
+            return
+        self.refresh()
+        self._schedule_semantic_refresh()
+        self.status.set_text(f"已添加到虚目录：{root_name}")
+
+    def _remove_search_file_tag(self, file_id: int, name: str) -> None:
+        with db.connect() as conn:
+            data = service.file_page(conn, file_id)
+        tags = list(data["tags"]) if data is not None else []
+        if not tags:
+            self.status.set_text(f"文件没有标签：{name}")
+            return
+        names = [str(tag["tag_name"]) for tag in tags]
+        self._form(
+            "删除标签",
+            [("标签名", names[0])],
+            lambda values: self._commit_remove_search_file_tag(
+                file_id, values["标签名"]
+            ),
+        )
+
+    def _commit_remove_search_file_tag(self, file_id: int, raw_name: str) -> None:
+        tag_name = raw_name.strip()
+        with db.connect() as conn:
+            tag = actions.find_tag_by_name(conn, tag_name)
+        if tag is None:
+            self.status.set_text(f"找不到标签：{tag_name}")
+            return
+        try:
+            with db.connect() as conn, conn.transaction():
+                actions.remove_tag_from_file(conn, file_id, int(tag["tag_id"]))
+        except Exception as exc:
+            self._error(f"删除失败：{exc}")
+            return
+        self.refresh()
+        self._schedule_semantic_refresh()
+        self.status.set_text(f"已从文件移除标签：{tag_name}")
+
+    def _add_search_tag_root(self, tag_id: int, name: str) -> None:
+        roots = [int(x) for x in self.config.data.get("virtual_roots", [])]
+        if tag_id in roots:
+            self.status.set_text(f"已经是虚目录：{name}")
+            return
+        try:
+            with db.connect() as conn, conn.transaction():
+                actions.ensure_relation(conn, tag_id)
+        except Exception as exc:
+            self._error(f"添加失败：{exc}")
+            return
+        self.config.add_virtual_root(tag_id)
+        try:
+            self.config.save()
+        except Exception as exc:
+            self._error(f"配置保存失败：{exc}")
+            return
+        self.expanded.add(f"v{tag_id}")
+        self.refresh()
+        self._schedule_semantic_refresh()
+        self.status.set_text(f"已添加到虚目录列表：{name}")
+
+    def _delete_search_tag(self, tag_id: int, name: str) -> None:
+        self._confirm(
+            "删除标签",
+            f"会删除标签「{name}」及其所有挂接与关系边；磁盘文件保留。",
+            lambda: self._do_delete_search_tag(tag_id, name),
+        )
+
+    def _do_delete_search_tag(self, tag_id: int, name: str) -> None:
+        try:
+            with db.connect() as conn, conn.transaction():
+                db.rows(conn, "delete from category.tag where tag_id = %s", (tag_id,))
+        except Exception as exc:
+            self._error(f"删除失败：{exc}")
+            return
+        self._forget_vectors(tag_ids=[tag_id])
+        if tag_id in [int(x) for x in self.config.data.get("virtual_roots", [])]:
+            self.config.remove_virtual_root(tag_id)
+            try:
+                self.config.save()
+            except Exception:
+                pass
+        self._invalidate_search_cache()
+        self.refresh()
+        self.status.set_text(f"已删除标签：{name}")
+        self._do_search()
+
     def _merge_file_entries(
         self, files: list[dict[str, Any]], sem_files: list[dict[str, Any]]
     ) -> dict[int, dict[str, Any]]:
@@ -669,6 +848,19 @@ class SearchPageMixin:
                 if tip:
                     btn.set_tooltip_text(tip)
                 btn.connect("clicked", lambda _b, h=handler: h())
+                kind = entry[4] if len(entry) > 4 else None
+                entity_id = entry[5] if len(entry) > 5 else None
+                if kind and entity_id is not None:
+                    gesture = Gtk.GestureClick()
+                    gesture.set_button(3)
+                    gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+                    gesture.connect(
+                        "pressed",
+                        lambda _g, _n, _x, _y, b=btn, k=kind, i=entity_id, n=name: (
+                            self._show_result_menu(b, k, int(i), n)
+                        ),
+                    )
+                    btn.add_controller(gesture)
                 flow.append(btn)
             container.append(flow)
 
@@ -693,7 +885,11 @@ class SearchPageMixin:
             f"文件（{len(file_entries)}）",
             len(file_entries),
             lambda body: entity_chips([
-                (entry["name"], entry["badges"], lambda fid=int(fid): self._open_file_new_tab(fid), None)
+                (
+                    entry["name"], entry["badges"],
+                    lambda fid=int(fid): self._open_file_new_tab(fid), None,
+                    "file", int(fid),
+                )
                 for fid, entry in file_entries.items()
             ], body),
         )
@@ -706,6 +902,7 @@ class SearchPageMixin:
                     entry["name"], entry["badges"],
                     lambda tid=int(tid): self._open_tag_new_tab(tid),
                     tag_tip(int(tid), entry["name"]),
+                    "tag", int(tid),
                 )
                 for tid, entry in tag_entries.items()
             ], body),

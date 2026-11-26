@@ -254,7 +254,13 @@ class PagesMixin:
             if latest is not None:
                 self._fill_tag_side(widget, latest)
 
-        return box, PageSide(f"tag:{tag_id}", build_tag_side, update_tag_side)
+        # The note preview grows to its full rendered height.  Scrolling must
+        # happen here, at the page level, not inside the small preview widget.
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_vexpand(True)
+        scroller.set_child(box)
+        return scroller, PageSide(f"tag:{tag_id}", build_tag_side, update_tag_side)
 
     def _file_side(self, data: dict[str, Any]) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)

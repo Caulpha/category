@@ -29,7 +29,8 @@ os.environ.setdefault(
 os.environ["CATEGORY_GUI_APP_ID"] = f"local.category.multaeview.t{os.getpid():x}"
 
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, Gio, GLib  # noqa: E402
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from category_app.app import App  # noqa: E402
 from category_app.multae import (  # noqa: E402
@@ -544,9 +545,15 @@ def main() -> int:
 
             from category_app.tag_note import TagNoteEditor
             note = TagNoteEditor("note", lambda: None)
-            check(not note.scroller.get_max_content_height() == 520, "tag note starts compact")
+            check(note.scroller.get_max_content_height() == 30, "tag note source is one line")
+            check(note.scroller.get_min_content_height() == 30, "tag note source min is one line")
+            check(note.preview.get_size_request().height == 120, "tag note preview starts small")
             note._toggle_expanded()
             check(note.scroller.get_max_content_height() == 520, "tag note expands")
+            note._set_preview_height(640)
+            check(note.preview.get_size_request().height == 640, "tag note preview grows in page")
+            note._toggle_expanded()
+            check(note.scroller.get_max_content_height() == 30, "tag note collapses to one line")
 
             from category_app.markdown_render import render_body
             html = render_body(
@@ -751,6 +758,49 @@ def main() -> int:
                 check(reader.version == 2 and len(reader.packets) >= 2,
                       "cancelled empty rewrite leaves file intact")
             window._close_tab_now(window.tabs.index(guard_tab))
+
+            # Search result chips carry a right-click menu.  Build both kinds
+            # without clicking anything (the actions would mutate the DB).
+            menu_host = Gtk.Window()
+            menu_host.set_default_size(240, 120)
+            menu_box = Gtk.Box()
+            anchor = Gtk.Button(label="anchor")
+            menu_box.append(anchor)
+            menu_host.set_child(menu_box)
+            menu_host.present()
+
+            def menu_labels(popover) -> list[str]:
+                found: list[str] = []
+
+                def walk(widget) -> None:
+                    if isinstance(widget, Gtk.Button):
+                        found.append(widget.get_label() or "")
+                    child = widget.get_first_child()
+                    while child is not None:
+                        walk(child)
+                        child = child.get_next_sibling()
+
+                child = popover.get_child()
+                if child is not None:
+                    walk(child)
+                return found
+
+            window._show_result_menu(anchor, "file", 1, "demo.txt")
+            file_menu = window._search_result_popover
+            check(file_menu is not None, "file result menu opens")
+            file_labels = menu_labels(file_menu)
+            check("添加到虚目录列表…" in file_labels, "file menu can add to virtual dir")
+            check("删除标签…" in file_labels, "file menu can remove a tag")
+            window._forget_search_result_popover(file_menu)
+
+            window._show_result_menu(anchor, "tag", 1, "demo")
+            tag_menu = window._search_result_popover
+            check(tag_menu is not None, "tag result menu opens")
+            tag_labels = menu_labels(tag_menu)
+            check("添加到虚目录列表" in tag_labels, "tag menu can add virtual root")
+            check("删除标签…" in tag_labels, "tag menu can delete tag")
+            window._forget_search_result_popover(tag_menu)
+            menu_host.destroy()
         except Exception:
             import traceback
             traceback.print_exc()

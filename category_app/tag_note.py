@@ -49,6 +49,7 @@ class TagNoteEditor(Gtk.Box):
         self.file_refs = file_refs
         self.open_file = open_file
         self._timer: int | None = None
+        self._height_timer: int | None = None
         self._loading = True
         self._install_css()
 
@@ -91,10 +92,17 @@ class TagNoteEditor(Gtk.Box):
             self._content_manager.connect(
                 "script-message-received::openFile", self._on_open_file
             )
+        self._content_manager.register_script_message_handler("noteHeight")
+        self._content_manager.connect(
+            "script-message-received::noteHeight", self._on_note_height
+        )
         self.preview.set_hexpand(True)
-        self.preview.set_size_request(-1, 170)
+        self.preview.set_vexpand(False)
+        self.preview.set_size_request(-1, 120)
         self.preview.set_can_focus(False)
         self.preview.add_css_class("tag-note-preview")
+        self.preview.connect("load-changed", self._on_preview_loaded)
+        self.preview.connect("notify::width", lambda *_a: self._schedule_measure())
         self.append(self.preview)
 
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -161,28 +169,88 @@ class TagNoteEditor(Gtk.Box):
 
     def _resize(self) -> None:
         text = self.get_text()
-        # A note is usually short.  Grow with lines and rough wrap count, but
-        # cap the editor so a huge note cannot push the tag page off-screen.
+        # Collapsed intentionally shows a single line.  Expanded grows with
+        # the note, but stays capped so a huge note does not push the preview
+        # out of reach.
+        if not self._expanded:
+            # Shrink the minimum first, then the maximum: GTK asserts if the
+            # new maximum is smaller than the current minimum.
+            self.scroller.set_min_content_height(30)
+            self.scroller.set_max_content_height(30)
+            return
         lines = text.count("\n") + 1 + len(text) // 72
-        rows = max(3, min(20 if self._expanded else 10, lines))
-        self.scroller.set_min_content_height(max(76, rows * 22))
-        self.scroller.set_max_content_height(520 if self._expanded else 260)
+        rows = max(3, min(20, lines))
+        # Grow the maximum first, then raise the minimum.
+        self.scroller.set_max_content_height(520)
+        self.scroller.set_min_content_height(max(180, rows * 22))
 
     def _toggle_expanded(self) -> None:
         self._expanded = not self._expanded
         self.expand_button.set_label("收起" if self._expanded else "展开")
         self.expand_button.set_tooltip_text("收起备注原文" if self._expanded else "展开备注原文")
         self._resize()
-        if self._expanded:
-            self.scroller.set_min_content_height(max(260, self.scroller.get_min_content_height()))
 
     def _render_preview(self) -> bool:
         self._timer = None
         text = self.get_text()
         refs = self.file_refs(text) if self.file_refs is not None else None
         html = markdown_render.render_document(text, file_refs=refs)
+        # `content-visibility: auto` keeps large documents cheap, but makes
+        # scrollHeight unreliable while off-screen blocks are skipped.  The
+        # note preview is sized from its content, so render every block.
+        html = html.replace(
+            "</head>",
+            "<style>article > * { content-visibility: visible !important; }"
+            "html, body { overflow: hidden; }</style></head>",
+            1,
+        )
         self.preview.load_html(html, None)
         return False
+
+    def _on_preview_loaded(self, _view, event) -> None:
+        if event == WebKit.LoadEvent.FINISHED:
+            # Images and fonts can settle after FINISHED.  Re-measure a couple
+            # of times instead of keeping the initial 120px placeholder.
+            self._schedule_measure()
+            GLib.timeout_add(300, self._schedule_measure)
+            GLib.timeout_add(800, self._schedule_measure)
+
+    def _schedule_measure(self) -> bool:
+        if self._height_timer is not None:
+            GLib.source_remove(self._height_timer)
+        self._height_timer = GLib.timeout_add(60, self._measure_preview)
+        return False
+
+    def _measure_preview(self) -> bool:
+        self._height_timer = None
+        script = (
+            "(() => {"
+            "const h = Math.max("
+            "document.body ? document.body.scrollHeight : 0,"
+            "document.documentElement ? document.documentElement.scrollHeight : 0"
+            ");"
+            "window.webkit.messageHandlers.noteHeight.postMessage(h);"
+            "})();"
+        )
+        try:
+            self.preview.evaluate_javascript(script, -1, None, None, None, None, None)
+        except Exception:
+            pass
+        return False
+
+    def _on_note_height(self, _manager, value) -> None:
+        try:
+            height = int(round(value.to_double()))
+        except (AttributeError, TypeError, ValueError):
+            return
+        self._set_preview_height(height)
+
+    def _set_preview_height(self, height: int) -> None:
+        # Never let a pathological document create an unbounded GTK widget.
+        height = max(120, min(20000, int(height)))
+        if self.preview.get_size_request().height == height:
+            return
+        self.preview.set_size_request(-1, height)
 
     def _commit(self) -> None:
         text = self.get_text()
