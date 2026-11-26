@@ -94,8 +94,50 @@ class Window(Gtk.ApplicationWindow):
             )
         self._build_titlebar()
         self._build_body()
+        self._shortcut_controller = Gtk.EventControllerKey()
+        self._shortcut_controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        self._shortcut_controller.connect("key-pressed", self._on_app_shortcut)
+        self.add_controller(self._shortcut_controller)
         self.connect("close-request", self._on_close)
         self.refresh()
+
+    # -- 应用快捷键 ---------------------------------------------------
+    def _shortcut_matches(self, action: str, keyval: int, state: int) -> bool:
+        shortcuts = self.config.data.get("shortcuts", {})
+        raw = shortcuts.get(action) if isinstance(shortcuts, dict) else None
+        if not isinstance(raw, str) or not raw.strip():
+            return False
+        valid, key, mods = Gtk.accelerator_parse(raw.strip())
+        if not valid or key == 0:
+            return False
+        return key == keyval and mods == (state & Gtk.accelerator_get_default_mod_mask())
+
+    def _on_app_shortcut(self, _controller, keyval: int, _keycode: int, state: int) -> bool:
+        if self._shortcut_matches("toggle_editor", keyval, state):
+            self._run_shortcut("toggle_editor")
+            return True
+        if self._shortcut_matches("refresh_page", keyval, state):
+            self._run_shortcut("refresh_page")
+            return True
+        return False
+
+    def _run_shortcut(self, action: str) -> None:
+        if action == "refresh_page":
+            self._refresh_current_tab()
+            return
+        if action != "toggle_editor":
+            return
+        if not self.tabs:
+            self.status.set_text("当前没有可折叠的编辑页")
+            return
+        tab = self.tabs[self.current_tab]
+        editor = tab.get("editor")
+        if editor is not None:
+            editor._toggle_source()
+        elif tab.get("multae") is not None:
+            tab["multae"]._toggle_editor_expanded()
+        else:
+            self.status.set_text("当前标签页没有可折叠的编辑页")
 
     # -- 标题栏 -------------------------------------------------------
     def _build_titlebar(self) -> None:
@@ -2304,6 +2346,12 @@ class Window(Gtk.ApplicationWindow):
             self._new_tab(title, key, page, spec=spec, side=side)
             return
         tab = self.tabs[self.current_tab]
+        # A tab can be reused for the file/tag metadata page after it held a
+        # Carpe or Multae editor.  Drop the old page bookkeeping; otherwise
+        # _open_editor()/_open_multae() find this tab by its stale path,
+        # "switch" to the tab it is already showing, and appear to do nothing.
+        for stale in ("editor", "editor_path", "multae", "multae_path"):
+            tab.pop(stale, None)
         old = tab["page"]
         name = self._unique_name()
         self.stack.add_named(page, name)
@@ -2761,7 +2809,27 @@ class Window(Gtk.ApplicationWindow):
         self._refresh_tag_vector(tag_id)
         self._refresh_tab_titles()
 
-    def file_refs_for_text(self, text: str) -> dict[int, tuple[str, str, int]]:
+    def file_id_for_path(self, path: Path | str) -> int | None:
+        """Return the category.file id for a registered path, if any."""
+        target = Path(path).expanduser().resolve(strict=False)
+        try:
+            with db.connect() as conn:
+                for root, rel_path in self._registration_targets(target):
+                    row = db.one(
+                        conn,
+                        "select file_id from category.file "
+                        "where root_key = %s and rel_path = %s",
+                        (str(root), rel_path),
+                    )
+                    if row is not None:
+                        return int(row["file_id"])
+        except Exception:
+            return None
+        return None
+
+    def file_refs_for_text(
+        self, text: str, *, exclude_file_id: int | None = None
+    ) -> dict[int, tuple[str, str, int]]:
         """Resolve every ``{{file:N}}`` or ``{{category:N}}`` id in *text*."""
         ids = sorted(
             {
@@ -2769,9 +2837,13 @@ class Window(Gtk.ApplicationWindow):
                 for m in re.finditer(r"\{\{(?:file|category):(\d+)\}\}", text or "")
             }
         )
+        if exclude_file_id is not None:
+            ids = [file_id for file_id in ids if file_id != int(exclude_file_id)]
         return self._file_refs_for_ids(ids)
 
-    def category_refs_for_text(self, text: str) -> dict[int, tuple[str, str, int]]:
+    def category_refs_for_text(
+        self, text: str, *, exclude_file_id: int | None = None
+    ) -> dict[int, tuple[str, str, int]]:
         """Resolve only ``{{category:N}}`` ids, for the Multae reference pool."""
         ids = sorted(
             {
@@ -2779,6 +2851,8 @@ class Window(Gtk.ApplicationWindow):
                 for m in re.finditer(r"\{\{category:(\d+)\}\}", text or "")
             }
         )
+        if exclude_file_id is not None:
+            ids = [file_id for file_id in ids if file_id != int(exclude_file_id)]
         return self._file_refs_for_ids(ids)
 
     def _file_refs_for_ids(
@@ -2836,6 +2910,12 @@ class Window(Gtk.ApplicationWindow):
         box.append(name_row)
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         path = Path(f["root_key"]) / f["rel_path"]
+        copy_id_btn = Gtk.Button(label="复制 ID")
+        copy_id_btn.set_tooltip_text(
+            f"复制 file_id {file_id}，可用于 {{{{category:{file_id}}}}}"
+        )
+        copy_id_btn.connect("clicked", lambda _b, fid=file_id: self._copy(str(fid)))
+        top.append(copy_id_btn)
         open_btn = Gtk.Button(label="用外部程序打开")
         open_btn.set_halign(Gtk.Align.START)
         open_btn.connect("clicked", lambda _b, p=path, m=f["mime"]: self._open_external(p, m))
@@ -2858,7 +2938,11 @@ class Window(Gtk.ApplicationWindow):
         )
         meta.add_css_class("dim-label")
         meta.set_wrap(True)
+        meta.set_tooltip_text("右键复制 ID 或路径")
         box.append(meta)
+        # Anywhere on the content page should offer the id/path copy menu,
+        # not only the two header rows.
+        self._attach_file_page_menu(box, file_id, path)
 
         tags_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         tags_head.append(self._section_label(f"标签（{len(data['tags'])}）"))
@@ -3390,6 +3474,11 @@ class Window(Gtk.ApplicationWindow):
                 ("删除…", lambda: self._delete(entry)),
                 ("复制路径", lambda: self._copy(entry["path"])),
             ]
+        # Registered files (and virtual-file rows that carry a file_id) can be
+        # referenced as {{category:<id>}}; make the id one click away.
+        if entry.get("file_id") is not None and entry.get("kind") in ("file", "vfile"):
+            file_id = int(entry["file_id"])
+            items.append(("复制 ID", lambda: self._copy(str(file_id))))
         if not items:
             return
         for label, handler in items:
@@ -3404,6 +3493,55 @@ class Window(Gtk.ApplicationWindow):
     def _on_context_menu_closed(self, pop: Gtk.Popover) -> None:
         if getattr(self, "_context_popover", None) is pop:
             self._context_popover = None
+
+    def _attach_file_page_menu(self, widget: Gtk.Widget, file_id: int, path: Path) -> None:
+        """Right-click menu on a content page header/meta row."""
+
+        gesture = Gtk.GestureClick()
+        gesture.set_button(3)
+        # The page body is made of labels and a text entry; capture the
+        # right-click before those children claim it for their own menus.
+        gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+        def show_popover(_gesture, _n_press, x: float, y: float) -> None:
+            if getattr(self, "_file_page_popover", None) is not None:
+                return
+            pop = Gtk.Popover()
+            pop.add_css_class("app-menu")
+            pop.set_parent(widget)
+            self._file_page_popover = pop
+
+            def closed(_pop) -> None:
+                if getattr(self, "_file_page_popover", None) is pop:
+                    self._file_page_popover = None
+
+            pop.connect("closed", closed)
+            content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            content.set_margin_top(6); content.set_margin_bottom(6)
+            content.set_margin_start(6); content.set_margin_end(6)
+            for label, handler in (
+                ("复制 ID", lambda: self._copy(str(file_id))),
+                ("复制路径", lambda: self._copy(str(path))),
+            ):
+                button = Gtk.Button(label=label)
+                button.add_css_class("flat")
+                button.set_halign(Gtk.Align.FILL)
+                button.connect(
+                    "clicked",
+                    lambda _b, h=handler, p=pop: (p.popdown(), h()),
+                )
+                content.append(button)
+            pop.set_child(content)
+            rect = Gdk.Rectangle()
+            rect.x = int(x)
+            rect.y = int(y)
+            rect.width = 1
+            rect.height = 1
+            pop.set_pointing_to(rect)
+            pop.popup()
+
+        gesture.connect("pressed", show_popover)
+        widget.add_controller(gesture)
 
     def _copy(self, text: str) -> None:
         self.get_clipboard().set(text)
@@ -4603,6 +4741,9 @@ class Window(Gtk.ApplicationWindow):
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroller.set_child(page)
         self._new_tab("设置", "settings", scroller)
+        # Focusing the first spin button can make GtkScrolledWindow show a
+        # scrolled position that hides the Cancel/Save row.
+        GLib.idle_add(lambda: (scroller.get_vadjustment().set_value(0.0), False)[1])
 
     def _settings_page(self) -> Gtk.Widget:
         draft = copy.deepcopy(self.config)
@@ -5031,11 +5172,32 @@ class Window(Gtk.ApplicationWindow):
         box.append(form_hint)
         rebuild()
 
+        shortcut_box, shortcut_entries = self._build_shortcut_settings(draft)
+
         cancel = Gtk.Button(label="取消")
         cancel.connect("clicked", lambda _b: self._close_settings_tab())
         save = Gtk.Button(label="保存")
         save.add_css_class("suggested-action")
         def do_save(_b=None):
+            seen_shortcuts: dict[str, str] = {}
+            for action, entry in shortcut_entries.items():
+                normalized = self._normalize_shortcut_input(entry.get_text())
+                if normalized is None:
+                    self._error(
+                        f"快捷键无效：{entry.get_text().strip()}；"
+                        "示例：Ctrl+E、Ctrl+Shift+R 或 <Control>e"
+                    )
+                    return
+                if normalized and normalized in seen_shortcuts:
+                    self._error(
+                        f"快捷键重复：{normalized} 同时用于"
+                        f"{cfg.SHORTCUT_LABELS[seen_shortcuts[normalized]]}和"
+                        f"{cfg.SHORTCUT_LABELS[action]}"
+                    )
+                    return
+                if normalized:
+                    seen_shortcuts[normalized] = action
+                draft.data.setdefault("shortcuts", {})[action] = normalized
             try:
                 draft._validate()
                 for item in draft.data["openers"]:
@@ -5088,8 +5250,134 @@ class Window(Gtk.ApplicationWindow):
         actions.append(cancel)
         actions.append(save)
         box.remove(actions)
-        box.prepend(actions)
-        return box
+
+        # The settings used to be one long flat column.  Split it at the
+        # separators we already emit, then put each group in an expander so
+        # semantic search, editor/history and file/openers can be folded
+        # independently.
+        children: list[Gtk.Widget] = []
+        child = box.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            children.append(child)
+            child = nxt
+        segments: list[list[Gtk.Widget]] = [[]]
+        for child in children:
+            if isinstance(child, Gtk.Separator):
+                segments.append([])
+            else:
+                segments[-1].append(child)
+
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        page.set_margin_top(14); page.set_margin_bottom(14)
+        page.set_margin_start(14); page.set_margin_end(14)
+        page.set_hexpand(True)
+        page.set_valign(Gtk.Align.START)
+        page.append(actions)
+        titles = ["语义搜索", "编辑器与历史", "文件快捷打开", "打开方式（opener）"]
+        for index, segment in enumerate(segments):
+            title = titles[index] if index < len(titles) else "其他设置"
+            expander = Gtk.Expander(label=title)
+            expander.set_expanded(True)
+            content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            content.set_margin_top(6)
+            for widget in segment:
+                box.remove(widget)
+                if isinstance(widget, Gtk.Label) and widget.has_css_class("heading"):
+                    continue
+                content.append(widget)
+            expander.set_child(content)
+            page.append(expander)
+        shortcut_expander = Gtk.Expander(label="快捷键")
+        shortcut_expander.set_expanded(True)
+        shortcut_expander.set_child(shortcut_box)
+        page.append(shortcut_expander)
+        return page
+
+    def _build_shortcut_settings(
+        self, draft: cfg.Config
+    ) -> tuple[Gtk.Widget, dict[str, Gtk.Entry]]:
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        hint = Gtk.Label(
+            label=(
+                "输入 GTK 快捷键，例如 Ctrl+E、Ctrl+Shift+R 或 <Control>e；"
+                "留空表示禁用。保存后立即生效。"
+            ),
+            xalign=0,
+        )
+        hint.add_css_class("dim-label")
+        hint.set_wrap(True)
+        body.append(hint)
+        entries: dict[str, Gtk.Entry] = {}
+        for action, label in cfg.SHORTCUT_LABELS.items():
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            name = Gtk.Label(label=label, xalign=0)
+            name.set_size_request(140, -1)
+            row.append(name)
+            entry = Gtk.Entry()
+            entry.set_hexpand(True)
+            entry.set_width_chars(18)
+            entry.set_text(
+                str(draft.data.get("shortcuts", {}).get(action, ""))
+            )
+            entry.set_placeholder_text(cfg.SHORTCUT_DEFAULTS[action])
+            row.append(entry)
+            entries[action] = entry
+            reset = Gtk.Button(label="默认")
+            reset.add_css_class("flat")
+            reset.set_tooltip_text(f"恢复 {cfg.SHORTCUT_DEFAULTS[action]}")
+            reset.connect(
+                "clicked",
+                lambda _b, e=entry, a=action: e.set_text(cfg.SHORTCUT_DEFAULTS[a]),
+            )
+            row.append(reset)
+            body.append(row)
+        return body, entries
+
+    def _normalize_shortcut_input(self, raw: str) -> str | None:
+        """Accept friendly ``Ctrl+E`` as well as GTK ``<Control>e`` syntax."""
+        text = (raw or "").strip()
+        if not text:
+            return ""
+        valid, key, mods = Gtk.accelerator_parse(text)
+        if valid and key:
+            if not mods and not (Gdk.keyval_name(key) or "").startswith("F"):
+                return None
+            return Gtk.accelerator_name(key, Gdk.ModifierType(mods))
+        parts = [part.strip() for part in text.split("+") if part.strip()]
+        if not parts:
+            return None
+        key_token = parts[-1]
+        mods = 0
+        for part in parts[:-1]:
+            lowered = part.lower()
+            if lowered in ("ctrl", "control"):
+                mods |= Gdk.ModifierType.CONTROL_MASK
+            elif lowered == "shift":
+                mods |= Gdk.ModifierType.SHIFT_MASK
+            elif lowered in ("alt", "mod1"):
+                mods |= Gdk.ModifierType.ALT_MASK
+            elif lowered in ("super", "meta", "win"):
+                mods |= Gdk.ModifierType.SUPER_MASK
+            else:
+                return None
+        if len(key_token) == 1:
+            key_token = key_token.lower()
+        elif key_token.lower() in ("esc", "escape"):
+            key_token = "Escape"
+        elif key_token.lower() in ("enter", "return"):
+            key_token = "Return"
+        elif key_token.lower() in ("space", "spacebar"):
+            key_token = "space"
+        if mods == 0 and len(key_token) == 1:
+            # A bare letter would swallow normal typing in every text field.
+            return None
+        valid, key, parsed_mods = Gtk.accelerator_parse(key_token)
+        if not valid or not key or parsed_mods != 0:
+            return None
+        if not mods and not key_token.upper().startswith("F"):
+            return None
+        return Gtk.accelerator_name(key, Gdk.ModifierType(mods))
 
     def _clear_all_history(self) -> None:
         try:
@@ -5717,6 +6005,36 @@ class App(Gtk.Application):
         assert view.get_buffer().get_text(
             view.get_buffer().get_start_iter(), view.get_buffer().get_end_iter(), False
         ) == "X X", "Vim ciw/重复失败"
+        settings_page = w._settings_page()
+        settings_expanders = find_expanders(settings_page)
+        assert len(settings_expanders) >= 5, "设置页应按功能分组为可展栏"
+        assert any(
+            (expander.get_label() or "") == "快捷键" for expander in settings_expanders
+        ), "设置页应有快捷键分组"
+        assert w._normalize_shortcut_input("Ctrl+E") == "<Control>e"
+        assert w._normalize_shortcut_input("Ctrl+Shift+R") == "<Shift><Control>r"
+        assert w._normalize_shortcut_input("E") is None, "无修饰键的字母不应作为全局快捷键"
+        assert w._shortcut_matches(
+            "toggle_editor", Gdk.KEY_e, Gdk.ModifierType.CONTROL_MASK
+        ), "默认 Ctrl+E 应匹配展开编辑器"
+        assert w._shortcut_matches(
+            "refresh_page", Gdk.KEY_r, Gdk.ModifierType.CONTROL_MASK
+        ), "默认 Ctrl+R 应匹配刷新"
+        # _replace_current must not keep a stale editor/multae path, otherwise
+        # opening the same file from a content page finds the wrong tab.
+        w._new_tab("probe", "file", Gtk.Label(label="probe"))
+        probe_tab = w.tabs[w.current_tab]
+        probe_tab["editor"] = object()
+        probe_tab["editor_path"] = "/tmp/stale.md"
+        probe_tab["multae"] = object()
+        probe_tab["multae_path"] = "/tmp/stale.multae"
+        w._replace_current("probe2", "file", Gtk.Label(label="probe2"))
+        probe_tab = w.tabs[w.current_tab]
+        assert all(
+            key not in probe_tab
+            for key in ("editor", "editor_path", "multae", "multae_path")
+        ), "替换标签页时应清除旧编辑器引用"
+        w._close_tab(w.current_tab)
         print("selftest ok")
         self.quit()
         return False

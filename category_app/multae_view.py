@@ -435,6 +435,11 @@ class MultaeView(Gtk.Box):
         self.app = app
         self.path = Path(path)
         self.on_title_changed = on_title_changed
+        self._file_id: int | None = None
+        try:
+            self._file_id = app.file_id_for_path(self.path)
+        except Exception:
+            self._file_id = None
         self.reader: multae.MultaeReader | None = None
         self.dirty = False
         self._pool: dict[int, _PoolItem] = {}
@@ -1361,6 +1366,15 @@ class MultaeView(Gtk.Box):
                 result.append(file_id)
         return result
 
+    def _self_category_refs(self, text: str | None = None) -> list[int]:
+        if self._file_id is None:
+            return []
+        return [
+            file_id
+            for file_id in self._referenced_category_ids(text)
+            if file_id == self._file_id
+        ]
+
     def _sync_category_pool(self, text: str | None = None) -> bool:
         """Keep session category references in sync with the body.
 
@@ -1376,7 +1390,11 @@ class MultaeView(Gtk.Box):
                 self._source_buffer.get_end_iter(),
                 True,
             )
-        ids = self._referenced_category_ids(text)
+        ids = [
+            file_id
+            for file_id in self._referenced_category_ids(text)
+            if self._file_id is None or file_id != self._file_id
+        ]
         if tuple(ids) == self._category_refs and all(
             file_id in self._category_pool for file_id in ids
         ):
@@ -1386,6 +1404,8 @@ class MultaeView(Gtk.Box):
             resolver = getattr(self.app, "category_refs_for_text", None)
             if resolver is not None:
                 try:
+                    refs = resolver(text, exclude_file_id=self._file_id)
+                except TypeError:
                     refs = resolver(text)
                 except Exception:
                     refs = {}
@@ -1904,6 +1924,9 @@ class MultaeView(Gtk.Box):
     def _insert_category_token(self, file_id: int) -> None:
         if self._source_buffer is None or file_id not in self._category_pool:
             return
+        if self._file_id is not None and file_id == self._file_id:
+            self._set_status("不能引用当前 .multae 自身")
+            return
         item = self._category_pool[file_id]
         if item.backup:
             item.backup = False
@@ -2260,7 +2283,7 @@ class MultaeView(Gtk.Box):
                 True,
             )
         embeds, options = self._embeds(text)
-        refs = self.app.file_refs_for_text(text)
+        refs = self.app.file_refs_for_text(text, exclude_file_id=self._file_id)
         return render_document(
             text,
             embeds,
@@ -2274,7 +2297,7 @@ class MultaeView(Gtk.Box):
 
     def _render_body_text(self, text: str) -> str:
         embeds, options = self._embeds(text)
-        refs = self.app.file_refs_for_text(text)
+        refs = self.app.file_refs_for_text(text, exclude_file_id=self._file_id)
         return self._body_cache.render(
             text,
             embeds,
@@ -2633,6 +2656,14 @@ class MultaeView(Gtk.Box):
             self._source_buffer.get_end_iter(),
             True,
         )
+        self_refs = self._self_category_refs(text)
+        if self_refs:
+            self.app._error(
+                "不能引用当前 .multae 自身："
+                + "、".join(f"{{{{category:{file_id}}}}}" for file_id in self_refs)
+            )
+            self._set_status("保存已取消：不能引用自身")
+            return
         main_ids = self._referenced_ids(text)
         new_total = len(text.encode("utf-8"))
         for media_id in main_ids:

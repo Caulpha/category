@@ -32,6 +32,14 @@ RECENT_HIGHLIGHT_MIN = 0
 RECENT_HIGHLIGHT_MAX = 50
 RECENT_HIGHLIGHT_DEFAULT = 5
 RECENT_HIGHLIGHT_MODES = ("timed", "persistent")
+SHORTCUT_DEFAULTS = {
+    "toggle_editor": "<Control>e",
+    "refresh_page": "<Control>r",
+}
+SHORTCUT_LABELS = {
+    "toggle_editor": "收起/展开编辑页",
+    "refresh_page": "刷新当前页",
+}
 
 
 class ConfigError(Exception):
@@ -73,6 +81,7 @@ def _defaults() -> dict[str, Any]:
             {"mime": "md", "builtin": "carpe", "label": "Carpe"},
             {"mime": "txt", "builtin": "carpe", "label": "Carpe"},
         ],
+        "shortcuts": dict(SHORTCUT_DEFAULTS),
         "openers": [],
         "opener_groups": [],
         "real_roots": [],
@@ -214,6 +223,14 @@ class Config:
             editor = {}
             self.data["editor"] = editor
         editor["vim_mode"] = bool(editor.get("vim_mode", False))
+
+        shortcuts = self.data.setdefault("shortcuts", {})
+        if not isinstance(shortcuts, dict):
+            shortcuts = {}
+            self.data["shortcuts"] = shortcuts
+        for key, default in SHORTCUT_DEFAULTS.items():
+            value = shortcuts.get(key, default)
+            shortcuts[key] = value.strip() if isinstance(value, str) else default
 
         history = self.data.setdefault("history", {})
         if not isinstance(history, dict):

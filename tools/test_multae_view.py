@@ -199,7 +199,9 @@ def main() -> int:
             old_file_refs = window.file_refs_for_text
             old_category_refs = window.category_refs_for_text
 
-            def fake_file_refs(_text):
+            def fake_file_refs(_text, *, exclude_file_id=None):
+                if exclude_file_id == 101:
+                    return {}
                 return {101: ("note.md", "text/markdown", 1234)}
 
             window.file_refs_for_text = fake_file_refs
@@ -290,6 +292,58 @@ def main() -> int:
                 window._open_file_new_tab = old_open_new_tab
             check(opened == [42], "Carpe file reference opens in a new tab")
             window._close_tab_now(window.tabs.index(carpe_tab))
+
+            # A file must not be able to reference itself: otherwise saving
+            # would create a self-loop in the category graph.
+            old_file_id_for_path = window.file_id_for_path
+            old_error = window._error
+            errors: list[str] = []
+            category_carpe_file.write_text("{{category:101}}\n", encoding="utf-8")
+            window.file_id_for_path = lambda p: (
+                101 if Path(p).resolve() in {
+                    category_carpe_file.resolve(),
+                    category_ref_file.resolve(),
+                } else None
+            )
+            window._error = lambda message: errors.append(str(message))
+            try:
+                window._open_editor(category_carpe_file)
+                self_carpe_tab = next(
+                    t for t in window.tabs
+                    if t.get("editor_path") == str(category_carpe_file.resolve())
+                )
+                self_carpe = self_carpe_tab["editor"]
+                check(self_carpe._file_id == 101, "Carpe resolves its own file id")
+                before = category_carpe_file.read_bytes()
+                check(self_carpe.save() is False, "Carpe refuses self reference")
+                check(category_carpe_file.read_bytes() == before,
+                      "Carpe self reference leaves file unchanged")
+                window._close_tab_now(window.tabs.index(self_carpe_tab))
+
+                write_v1_document(
+                    category_ref_file,
+                    "{{category:101}}\n",
+                    [],
+                )
+                window._open_multae(category_ref_file)
+                self_multae_tab = next(
+                    t for t in window.tabs
+                    if t.get("multae_path") == str(category_ref_file.resolve())
+                )
+                self_multae = self_multae_tab["multae"]
+                check(self_multae._file_id == 101,
+                      "Multae resolves its own file id")
+                check(101 not in self_multae._category_pool,
+                      "self reference is not added to the category pool")
+                before = category_ref_file.read_bytes()
+                self_multae._save_text()
+                check(errors, "Multae reports the self reference")
+                check(category_ref_file.read_bytes() == before,
+                      "Multae self reference leaves file unchanged")
+                window._close_tab_now(window.tabs.index(self_multae_tab))
+            finally:
+                window.file_id_for_path = old_file_id_for_path
+                window._error = old_error
 
             window._open_multae(v1)
             tab = next(t for t in window.tabs if t.get("multae_path") == str(v1.resolve()))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -46,6 +47,11 @@ class CarpeEditor(Gtk.Box):
         self.app = app
         self.path = Path(path).expanduser().resolve(strict=False)
         self.on_title_changed = on_title_changed
+        self._file_id: int | None = None
+        try:
+            self._file_id = app.file_id_for_path(self.path)
+        except Exception:
+            self._file_id = None
         self._loading = True
         self.dirty = False
         self._draft_timer: int | None = None
@@ -355,11 +361,23 @@ class CarpeEditor(Gtk.Box):
             self.split.set_position(int(width * 0.55))
         self._update_preview()
 
+    def _self_category_refs(self, text: str) -> list[int]:
+        if self._file_id is None:
+            return []
+        ids: list[int] = []
+        for match in re.finditer(r"\{\{category:(\d+)\}\}", text or ""):
+            file_id = int(match.group(1))
+            if file_id == self._file_id and file_id not in ids:
+                ids.append(file_id)
+        return ids
+
     def _update_preview(self) -> bool:
         self._preview_timer = None
         text = self._text()
         try:
-            refs = self.app.file_refs_for_text(text)
+            refs = self.app.file_refs_for_text(
+                text, exclude_file_id=self._file_id
+            )
             html = markdown_render.render_document(text, file_refs=refs)
         except Exception as exc:
             self.preview.load_html(f"<pre>预览失败：{exc}</pre>", None)
@@ -409,6 +427,13 @@ class CarpeEditor(Gtk.Box):
 
     def save(self) -> bool:
         text = self._text()
+        self_refs = self._self_category_refs(text)
+        if self_refs:
+            self.app._error(
+                "不能引用当前文件自身："
+                + "、".join(f"{{{{category:{file_id}}}}}" for file_id in self_refs)
+            )
+            return False
         if text == self._saved_text:
             self.dirty = False
             self.buffer.set_modified(False)
