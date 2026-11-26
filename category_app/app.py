@@ -1558,7 +1558,14 @@ class Window(
         spec = tab["history"][tab["hindex"]]
         title, page, side = self._spec_page(spec)
         key = f"{spec.get('kind')}:{spec.get('id', spec.get('path', ''))}"
-        self._replace_current(title, key, page, record=False, side=side)
+        self._replace_current(
+            title,
+            key,
+            page,
+            record=False,
+            side=side,
+            on_refresh=self._refresh_spec_tab,
+        )
 
     def _refresh_tag_vector(self, tag_id: int) -> None:
         if not semantic.status(self.config)["available"]:
@@ -2353,10 +2360,13 @@ class App(Gtk.Application):
         assert w.left_stack.get_visible_child_name() == "plugin"
         w.btn_dir.set_active(True)
         w._open_tag(1)
+        assert not w.tabs[w.current_tab].get("search"), "从搜索页跳到实体后应清除搜索标记"
         w._open_tag(2)
         assert w.btn_refresh.get_sensitive(), "刷新按钮应可用"
+        assert callable(w.tabs[w.current_tab].get("on_refresh")), "实体页应注册刷新回调"
         w._refresh_current_tab()
         assert w.btn_refresh.get_sensitive(), "刷新后刷新按钮应仍可用"
+        assert w.tabs[w.current_tab]["key"].startswith("tag:"), "实体页刷新后身份应保持"
         first_chip = w.tabbar.get_first_child()
         assert first_chip is not None and first_chip.has_css_class("tab-chip")
         w._set_right_mode("detail")

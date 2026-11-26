@@ -69,7 +69,16 @@ class TabsMixin:
         plugin_page: str | None = None,
     ) -> None:
         if self.current_tab < 0:
-            self._new_tab(title, key, page, spec=spec, side=side)
+            self._new_tab(
+                title,
+                key,
+                page,
+                spec=spec,
+                side=side,
+                on_refresh=on_refresh,
+                on_close=on_close,
+                plugin_page=plugin_page,
+            )
             return
         tab = self.tabs[self.current_tab]
         # A tab can be reused for the file/tag metadata page after it held a
@@ -96,6 +105,8 @@ class TabsMixin:
                 "plugin_page": plugin_page,
             }
         )
+        if key != "search":
+            tab.pop("search", None)
         if record and spec is not None:
             tab["history"] = tab["history"][: tab["hindex"] + 1] + [spec]
             tab["hindex"] = len(tab["history"]) - 1
@@ -181,12 +192,26 @@ class TabsMixin:
     # -- 页面 ---------------------------------------------------------
     def _reload_file_view(self, file_id: int) -> None:
         title, page, side = self._spec_page({"kind": "file", "id": file_id})
-        self._replace_current(title, f"file:{file_id}", page, record=False, side=side)
+        self._replace_current(
+            title,
+            f"file:{file_id}",
+            page,
+            record=False,
+            side=side,
+            on_refresh=self._refresh_spec_tab,
+        )
         self._refresh_right_detail()
 
     def _reload_tag_view(self, tag_id: int) -> None:
         title, page, side = self._spec_page({"kind": "tag", "id": tag_id})
-        self._replace_current(title, f"tag:{tag_id}", page, record=False, side=side)
+        self._replace_current(
+            title,
+            f"tag:{tag_id}",
+            page,
+            record=False,
+            side=side,
+            on_refresh=self._refresh_spec_tab,
+        )
         self._refresh_right_detail()
 
     def _spec_page(self, spec: dict[str, Any]) -> tuple[str, Gtk.Widget, Callable[[], Gtk.Widget] | None]:
@@ -217,9 +242,35 @@ class TabsMixin:
         title, page, side = self._spec_page(spec)
         key = f"{spec.get('kind')}:{spec.get('id', spec.get('path', ''))}"
         if new_tab or self.current_tab < 0:
-            self._new_tab(title, key, page, spec=spec, side=side)
+            self._new_tab(
+                title, key, page, spec=spec, side=side, on_refresh=self._refresh_spec_tab
+            )
         else:
-            self._replace_current(title, key, page, spec=spec, side=side)
+            self._replace_current(
+                title, key, page, spec=spec, side=side, on_refresh=self._refresh_spec_tab
+            )
+
+    def _refresh_spec_tab(self) -> None:
+        if not (0 <= self.current_tab < len(self.tabs)):
+            return
+        tab = self.tabs[self.current_tab]
+        history = tab.get("history") or []
+        index = tab.get("hindex", -1)
+        if not (0 <= index < len(history)) or not history[index]:
+            self.status.set_text("当前标签页没有可刷新的内容")
+            return
+        spec = history[index]
+        title, page, side = self._spec_page(spec)
+        key = f"{spec.get('kind')}:{spec.get('id', spec.get('path', ''))}"
+        self._replace_current(
+            title,
+            key,
+            page,
+            record=False,
+            side=side,
+            on_refresh=self._refresh_spec_tab,
+        )
+        self.status.set_text("已刷新当前标签页")
 
     def _refresh_current_tab(self) -> None:
         if not (0 <= self.current_tab < len(self.tabs)):
@@ -249,15 +300,6 @@ class TabsMixin:
                 self.status.set_text("已刷新当前标签页" if refreshed else "当前标签页没有可刷新的内容")
             self._refresh_tabbar()
             return
-        history = tab.get("history") or []
-        index = tab.get("hindex", -1)
-        if 0 <= index < len(history) and history[index]:
-            spec = history[index]
-            title, page, side = self._spec_page(spec)
-            key = f"{spec.get('kind')}:{spec.get('id', spec.get('path', ''))}"
-            self._replace_current(title, key, page, record=False, side=side)
-            self.status.set_text("已刷新当前标签页")
-            return
         self.status.set_text("当前标签页没有可刷新的内容")
 
     def _go_history(self, delta: int) -> None:
@@ -271,5 +313,12 @@ class TabsMixin:
         spec = tab["history"][index]
         title, page, side = self._spec_page(spec)
         key = f"{spec.get('kind')}:{spec.get('id', spec.get('path', ''))}"
-        self._replace_current(title, key, page, record=False, side=side)
+        self._replace_current(
+            title,
+            key,
+            page,
+            record=False,
+            side=side,
+            on_refresh=self._refresh_spec_tab,
+        )
 
