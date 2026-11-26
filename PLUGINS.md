@@ -84,21 +84,23 @@ def activate(context):
 - 一个 `Gtk.Widget`；或
 - `(Gtk.Widget, side_factory)`，其中 `side_factory()` 返回右栏控件。
 
-`PageContext` 只包含 `plugin_name` 和 `host`，不包含主窗口。页面在打开时构建一次；刷新当前页目前不会重建插件页面，需要插件自己提供刷新按钮/命令。
+`PageContext` 只包含 `plugin_name` 和 `host`（`PageHost` 协议），不包含主窗口。页面在打开时构建；按 `Ctrl+R` 或「刷新当前标签页」时会再次调用工厂，在原标签页内重建。工厂应只做轻量构建，不要把长期状态放在页面控件里；需要保留的状态放到插件自己的模块变量或命令中。
 
 如果插件同时注册了页面和自定义命令，建议用 `context.host.open_page("demo.dashboard")` 打开，而不是重复实现标签页逻辑。
 
 ## Host 接口（API_VERSION 1）
 
 ```python
-class Host(Protocol):
+class PageHost(Protocol):
     def open_file(self, file_id: int, *, new_tab: bool = True) -> None: ...
     def open_tag(self, tag_id: int, *, new_tab: bool = True) -> None: ...
     def open_editor(self, path: str) -> None: ...
     def open_multae(self, path: str) -> None: ...
-    def open_page(self, page_id: str) -> None: ...
     def refresh(self) -> None: ...
     def notify(self, message: str) -> None: ...
+
+class Host(PageHost, Protocol):
+    def open_page(self, page_id: str) -> None: ...
 ```
 
 约束：
@@ -106,7 +108,7 @@ class Host(Protocol):
 - 所有方法都在 GTK 主线程调用；插件命令本身也在主线程执行。
 - 大计算、网络或磁盘任务请插件自己放到线程/进程，再通过 `GLib.idle_add` 回到主线程更新 UI。
 - `host` 故意不暴露 `Window`、`Gtk.Widget`、数据库连接或私有方法。需要新能力时，应新增 Host 方法，而不是让插件拿窗口。
-- 页面工厂可以返回 GTK 控件，因为自定义页面本来就需要 GTK；但工厂拿到的仍然只有 `PageContext`，不能借机拿到 `Window`。
+- 页面工厂可以返回 GTK 控件，因为自定义页面本来就需要 GTK；但工厂拿到的仍然只有 `PageContext`，不能借机拿到 `Window`。页面拿到的 `PageHost` 比命令的 `Host` 少一个 `open_page`，避免页面递归打开插件页面。
 - 不要依赖 `category_app.app.Window` 的以下划线开头的方法；它们不是 API。
 
 ## 生命周期

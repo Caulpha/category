@@ -27,6 +27,10 @@ class TabsMixin:
         page: Gtk.Widget,
         spec: dict[str, Any] | None = None,
         side: Callable[[], Gtk.Widget] | None = None,
+        *,
+        on_refresh: Callable[[], object] | None = None,
+        on_close: Callable[[], bool] | None = None,
+        plugin_page: str | None = None,
     ) -> None:
         if len(self.tabs) >= 15:
             self.status.set_text("标签页已达上限（15），请先关闭一个")
@@ -42,6 +46,9 @@ class TabsMixin:
                 "history": [spec] if spec else [],
                 "hindex": 0 if spec else -1,
                 "side": side,
+                "on_refresh": on_refresh,
+                "on_close": on_close,
+                "plugin_page": plugin_page,
             }
         )
         self.current_tab = len(self.tabs) - 1
@@ -56,6 +63,10 @@ class TabsMixin:
         spec: dict[str, Any] | None = None,
         record: bool = True,
         side: Callable[[], Gtk.Widget] | None = None,
+        *,
+        on_refresh: Callable[[], object] | None = None,
+        on_close: Callable[[], bool] | None = None,
+        plugin_page: str | None = None,
     ) -> None:
         if self.current_tab < 0:
             self._new_tab(title, key, page, spec=spec, side=side)
@@ -73,7 +84,18 @@ class TabsMixin:
         if old.get_parent() is self.stack:
             self.stack.remove(old)
         self.stack.set_visible_child_name(name)
-        tab.update({"title": title, "key": key, "page": page, "name": name, "side": side})
+        tab.update(
+            {
+                "title": title,
+                "key": key,
+                "page": page,
+                "name": name,
+                "side": side,
+                "on_refresh": on_refresh,
+                "on_close": on_close,
+                "plugin_page": plugin_page,
+            }
+        )
         if record and spec is not None:
             tab["history"] = tab["history"][: tab["hindex"] + 1] + [spec]
             tab["hindex"] = len(tab["history"]) - 1
@@ -122,6 +144,9 @@ class TabsMixin:
         if not (0 <= index < len(self.tabs)):
             return
         tab = self.tabs[index]
+        on_close = tab.get("on_close")
+        if callable(on_close) and on_close() is False:
+            return
         page = tab.get("editor") or tab.get("multae")
         if page is not None and getattr(page, "dirty", False):
             name = getattr(page, "path", "文件")
@@ -200,6 +225,14 @@ class TabsMixin:
         if not (0 <= self.current_tab < len(self.tabs)):
             return
         tab = self.tabs[self.current_tab]
+        on_refresh = tab.get("on_refresh")
+        if callable(on_refresh):
+            try:
+                on_refresh()
+            except Exception as exc:
+                self._error(f"刷新当前标签页失败：{exc}")
+            self._refresh_tabbar()
+            return
         editor = tab.get("editor")
         multae = tab.get("multae")
         if editor is not None:

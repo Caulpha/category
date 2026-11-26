@@ -20,11 +20,12 @@ API_VERSION = 1
 
 
 @runtime_checkable
-class Host(Protocol):
-    """The application services a plugin is allowed to call.
+class PageHost(Protocol):
+    """The small service surface available to a page.
 
-    This protocol is the contract.  It is deliberately made of intents (open,
-    refresh, notify) rather than widgets or database handles.
+    Internal pages and plugin pages should both use these intents instead of
+    reaching into the window.  ``Host`` below adds the one method only a
+    top-level plugin command may need: opening another plugin page.
     """
 
     def open_file(self, file_id: int, *, new_tab: bool = True) -> None:
@@ -39,13 +40,22 @@ class Host(Protocol):
     def open_multae(self, path: str) -> None:
         ...
 
-    def open_page(self, page_id: str) -> None:
-        ...
-
     def refresh(self) -> None:
         ...
 
     def notify(self, message: str) -> None:
+        ...
+
+
+@runtime_checkable
+class Host(PageHost, Protocol):
+    """The application services a plugin command is allowed to call.
+
+    This protocol is the contract.  It is deliberately made of intents (open,
+    refresh, notify) rather than widgets or database handles.
+    """
+
+    def open_page(self, page_id: str) -> None:
         ...
 
 
@@ -64,7 +74,7 @@ class PageContext:
     """Context passed to a page factory when the page is opened."""
 
     plugin_name: str
-    host: Host
+    host: PageHost
 
 
 class PageRegistry:

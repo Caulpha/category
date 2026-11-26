@@ -14,6 +14,7 @@ from category_app.plugin_api import (  # noqa: E402
     PluginFailure,
     PluginManager,
     PageContext,
+    PageHost,
 )
 
 
@@ -83,6 +84,7 @@ def broken_plugin(_context: PluginContext) -> None:
 def main() -> None:
     commands = CommandRegistry()
     host = FakeHost()
+    assert isinstance(host, PageHost), "Host 应满足 PageHost 的最小协议"
     manager = PluginManager(commands)
     loaded, failures = manager.load(
         host,

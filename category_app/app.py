@@ -40,7 +40,7 @@ from .pages import PagesMixin  # noqa: E402
 from .search_page import SearchPageMixin  # noqa: E402
 from .sidebar import SidebarMixin  # noqa: E402
 from .tabs import TabsMixin  # noqa: E402
-from .plugin_api import PageContext, PluginManager  # noqa: E402
+from .plugin_api import PageContext, PageSpec, PluginManager  # noqa: E402
 from .settings_page import SettingsPageMixin  # noqa: E402
 
 GLib.set_prgname("category")
@@ -237,24 +237,60 @@ class Window(
         elif loaded:
             self.status.set_text(f"已加载 {len(loaded)} 个插件")
 
-    def _open_plugin_page(self, page_id: str) -> bool:
+    def _build_plugin_page(
+        self, page_id: str
+    ) -> tuple[PageSpec, Gtk.Widget, Callable[[], Gtk.Widget] | None] | None:
         spec = self._plugin_manager.pages.get(str(page_id))
         if spec is None:
             self.status.set_text(f"插件页面不存在：{page_id}")
-            return False
+            return None
         try:
             result = spec.factory(PageContext(spec.plugin_name, WindowHost(self)))
         except Exception as exc:
             self._error(f"打开插件页面失败：{exc}")
-            return False
+            return None
         side = None
         page = result
         if isinstance(result, tuple) and len(result) == 2:
             page, side = result
         if not isinstance(page, Gtk.Widget):
             self._error("插件页面工厂必须返回 Gtk.Widget 或 (Gtk.Widget, side_factory)")
+            return None
+        return spec, page, side
+
+    def _plugin_refresh(self, page_id: str):
+        return lambda: self._refresh_plugin_page(page_id)
+
+    def _open_plugin_page(self, page_id: str) -> bool:
+        built = self._build_plugin_page(page_id)
+        if built is None:
             return False
-        self._new_tab(spec.title, f"plugin:{spec.ident}", page, side=side)
+        spec, page, side = built
+        self._new_tab(
+            spec.title,
+            f"plugin:{spec.ident}",
+            page,
+            side=side,
+            on_refresh=self._plugin_refresh(spec.ident),
+            plugin_page=spec.ident,
+        )
+        return True
+
+    def _refresh_plugin_page(self, page_id: str) -> bool:
+        built = self._build_plugin_page(page_id)
+        if built is None:
+            return False
+        spec, page, side = built
+        self._replace_current(
+            spec.title,
+            f"plugin:{spec.ident}",
+            page,
+            record=False,
+            side=side,
+            on_refresh=self._plugin_refresh(spec.ident),
+            plugin_page=spec.ident,
+        )
+        self.status.set_text("已刷新插件页面")
         return True
 
     def _execute_command(self, ident: str) -> bool:
@@ -2458,6 +2494,27 @@ class App(Gtk.Application):
             for key in ("editor", "editor_path", "multae", "multae_path")
         ), "替换标签页时应清除旧编辑器引用"
         w._close_tab(w.current_tab)
+
+        # Plugin pages use the same tab lifecycle as built-in pages.  Refresh
+        # must rebuild in place and keep the page identity so the command
+        # palette cannot accumulate duplicate tabs.
+        w._plugin_manager.pages.add(
+            PageSpec(
+                "selftest.page",
+                "selftest",
+                "插件探针",
+                lambda _ctx: Gtk.Label(label="plugin probe"),
+            )
+        )
+        assert w._open_plugin_page("selftest.page"), "插件页面没有打开"
+        plugin_tab = w.tabs[w.current_tab]
+        assert plugin_tab["plugin_page"] == "selftest.page"
+        assert callable(plugin_tab["on_refresh"]), "插件页面应注册刷新回调"
+        assert w._refresh_current_tab() is None
+        assert w.tabs[w.current_tab]["plugin_page"] == "selftest.page"
+        assert w._refresh_plugin_page("selftest.page"), "插件页面刷新失败"
+        assert w.tabs[w.current_tab]["plugin_page"] == "selftest.page"
+        w._close_tab_now(w.current_tab)
         print("selftest ok")
         self.quit()
         return False
