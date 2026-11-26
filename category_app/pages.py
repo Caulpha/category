@@ -1,0 +1,285 @@
+"""File and tag content pages.
+
+These pages still use the window's small UI helpers (``_section_label``,
+``_run``, ...), but their layout and actions live here instead of in the
+already crowded window module.  A later plugin page API can use the same
+direction without importing the whole application window.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Callable
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk  # noqa: E402
+
+from . import actions, db, service  # noqa: E402
+
+
+class PagesMixin:
+    """Content-page builders for files and tags."""
+
+    def _file_page(self, file_id: int) -> Gtk.Widget | tuple[Gtk.Widget, Callable[[], Gtk.Widget]]:
+        with db.connect() as conn:
+            data = service.file_page(conn, file_id)
+        if data is None:
+            return self._plain_page("文件不存在", [f"file_id = {file_id}"])
+        f = data["file"]
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_start(16)
+        box.set_margin_end(16)
+        box.set_margin_top(14)
+        name_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        name_entry = None
+
+        def submit_name():
+            if name_entry is not None:
+                self._submit_file_rename(file_id, name_entry)
+
+        name_entry = self._title_entry(f["original_name"] or "", submit_name)
+        name_row.append(name_entry)
+        hint = Gtk.Label(label="回车 / Ctrl+S 保存", xalign=0)
+        hint.add_css_class("dim-label")
+        name_row.append(hint)
+        box.append(name_row)
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        path = Path(f["root_key"]) / f["rel_path"]
+        copy_id_btn = Gtk.Button(label="复制 ID")
+        copy_id_btn.set_tooltip_text(
+            f"复制 file_id {file_id}，可用于 {{{{category:{file_id}}}}}"
+        )
+        copy_id_btn.connect("clicked", lambda _b, fid=file_id: self._copy(str(fid)))
+        top.append(copy_id_btn)
+        open_btn = Gtk.Button(label="用外部程序打开")
+        open_btn.set_halign(Gtk.Align.START)
+        open_btn.connect("clicked", lambda _b, p=path, m=f["mime"]: self._open_external(p, m))
+        top.append(open_btn)
+        if path.suffix.lower() == ".multae" or (f["mime"] or "") == "application/x-multae":
+            multae_btn = Gtk.Button(label="打开 .multae")
+            multae_btn.add_css_class("suggested-action")
+            multae_btn.set_tooltip_text("在内置多模态查看/编辑标签页中打开")
+            multae_btn.connect("clicked", lambda _b, p=path: self._open_multae(p))
+            top.append(multae_btn)
+        if (f["mime"] or "").startswith("text/") or path.suffix.lower() in (".md", ".markdown"):
+            edit_btn = Gtk.Button(label="编辑")
+            edit_btn.set_tooltip_text("在内置 Markdown 编辑器中打开")
+            edit_btn.connect("clicked", lambda _b, p=path: self._open_editor(p))
+            top.append(edit_btn)
+        box.append(top)
+        meta = Gtk.Label(
+            label=f"{f['rel_path']} · {f['mime'] or '未知类型'} · id {f['file_id']}",
+            xalign=0,
+        )
+        meta.add_css_class("dim-label")
+        meta.set_wrap(True)
+        meta.set_tooltip_text("右键复制 ID 或路径")
+        box.append(meta)
+        # Anywhere on the content page should offer the id/path copy menu,
+        # not only the two header rows.
+        self._attach_file_page_menu(box, file_id, path)
+
+        tags_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        tags_head.append(self._section_label(f"标签（{len(data['tags'])}）"))
+        add_tag_btn = Gtk.Button(icon_name="list-add-symbolic")
+        add_tag_btn.add_css_class("flat")
+        add_tag_btn.set_tooltip_text("添加标签")
+        tags_head.append(add_tag_btn)
+        box.append(tags_head)
+        if data["tags"]:
+            flow = Gtk.FlowBox()
+            flow.set_selection_mode(Gtk.SelectionMode.NONE)
+            flow.set_max_children_per_line(12)
+            for tag in data["tags"]:
+                btn = Gtk.Button(label=tag["tag_name"])
+                btn.add_css_class("pill")
+                btn.connect("clicked", lambda _b, t=tag["tag_id"]: self._open_tag(t))
+                flow.append(btn)
+            box.append(flow)
+        else:
+            box.append(self._dim("没有标签"))
+
+        add_tag_area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        add_tag_area.set_visible(False)
+        tag_field = self._candidate_entry("tag", "搜索要添加的标签…")
+        tag_field.set_hexpand(True)
+        tag_confirm = Gtk.Button(label="添加")
+        tag_confirm.set_valign(Gtk.Align.START)
+        tag_confirm.set_tooltip_text("添加")
+        tag_confirm.add_css_class("suggested-action")
+        tag_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        tag_row.append(tag_field)
+        tag_row.append(tag_confirm)
+        add_tag_area.append(tag_row)
+        box.append(add_tag_area)
+
+        def toggle_tag_add(*_args):
+            add_tag_area.set_visible(not add_tag_area.get_visible())
+            if add_tag_area.get_visible():
+                tag_field._entry.grab_focus()
+
+        def add_tag(*_args):
+            chosen = getattr(tag_field._entry, "_sel", None)
+            if chosen is not None and any(int(tag["tag_id"]) == int(chosen[0]) for tag in data["tags"]):
+                self.status.set_text("该标签已经在文件中")
+                return
+            try:
+                tag_id = self._pick_tag(tag_field)
+                tag_name = tag_field._entry.get_text().strip()
+            except actions.ActionError as exc:
+                self.status.set_text(str(exc))
+                return
+
+            def work(conn):
+                actions.add_tag_to_file(conn, file_id, tag_id)
+
+            if self._run(work, success=f"已添加标签：{tag_name}"):
+                self._reload_file_view(file_id)
+                self.status.set_text(f"已添加标签：{tag_name}")
+
+        add_tag_btn.connect("clicked", toggle_tag_add)
+        tag_confirm.connect("clicked", add_tag)
+        tag_field._entry.connect("activate", add_tag)
+
+        return box, lambda: self._file_side(data)
+
+    def _tag_page(self, tag_id: int) -> Gtk.Widget | tuple[Gtk.Widget, Callable[[], Gtk.Widget]]:
+        with db.connect() as conn:
+            data = service.tag_page(conn, tag_id)
+        if data is None:
+            return self._plain_page("标签不存在", [f"tag_id = {tag_id}"])
+        t = data["tag"]
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_start(16)
+        box.set_margin_end(16)
+        box.set_margin_top(14)
+        name_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        name_entry = None
+
+        def submit_name():
+            if name_entry is not None:
+                self._submit_tag_rename(tag_id, name_entry)
+
+        name_entry = self._title_entry(t["tag_name"], submit_name)
+        name_row.append(name_entry)
+        hint = Gtk.Label(label="回车 / Ctrl+S 保存", xalign=0)
+        hint.add_css_class("dim-label")
+        name_row.append(hint)
+        box.append(name_row)
+        info_entry = None
+
+        def submit_info():
+            if info_entry is not None:
+                self._submit_tag_info(tag_id, info_entry)
+
+        info_entry = self._info_entry(t["tag_info"] or "", submit_info)
+        box.append(info_entry)
+
+        files_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        files_head.append(self._section_label(f"文件（{len(data['files'])}）"))
+        add_file_btn = Gtk.Button(icon_name="list-add-symbolic")
+        add_file_btn.add_css_class("flat")
+        add_file_btn.set_tooltip_text("添加文件")
+        files_head.append(add_file_btn)
+        box.append(files_head)
+        if data["files"]:
+            for f in data["files"]:
+                btn = Gtk.Button(label=f["original_name"] or f["rel_path"])
+                btn.add_css_class("flat")
+                btn.set_halign(Gtk.Align.START)
+                btn.connect("clicked", lambda _b, fid=f["file_id"]: self._open_file(fid))
+                box.append(btn)
+        else:
+            box.append(self._dim("没有文件"))
+
+        add_file_area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        add_file_area.set_visible(False)
+        file_field = self._candidate_entry("file", "搜索要添加的文件…")
+        file_field.set_hexpand(True)
+        file_confirm = Gtk.Button(label="添加")
+        file_confirm.set_valign(Gtk.Align.START)
+        file_confirm.set_tooltip_text("添加")
+        file_confirm.add_css_class("suggested-action")
+        file_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        file_row.append(file_field)
+        file_row.append(file_confirm)
+        add_file_area.append(file_row)
+        box.append(add_file_area)
+
+        def toggle_file_add(*_args):
+            add_file_area.set_visible(not add_file_area.get_visible())
+            if add_file_area.get_visible():
+                file_field._entry.grab_focus()
+
+        def add_file(*_args):
+            try:
+                file_id = self._pick_file(file_field)
+                if any(int(f["file_id"]) == int(file_id) for f in data["files"]):
+                    self.status.set_text("该文件已经在标签中")
+                    return
+                file_name = file_field._entry.get_text().strip()
+            except actions.ActionError as exc:
+                self.status.set_text(str(exc))
+                return
+
+            def work(conn):
+                actions.add_tag_to_file(conn, file_id, tag_id)
+
+            if self._run(work, success=f"已添加文件：{file_name}"):
+                self._reload_tag_view(tag_id)
+                self.status.set_text(f"已添加文件：{file_name}")
+
+        add_file_btn.connect("clicked", toggle_file_add)
+        file_confirm.connect("clicked", add_file)
+        file_field._entry.connect("activate", add_file)
+
+        return box, lambda: self._tag_side(data)
+
+    def _file_side(self, data: dict[str, Any]) -> Gtk.Widget:
+        f = data["file"]
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
+        box.set_margin_top(8)
+        box.set_margin_bottom(10)
+        self._append_edges(
+            box, "出边", data["edges_out"], kind="file",
+            self_id=int(f["file_id"]),
+            self_name=f["original_name"] or f["rel_path"],
+            outgoing=True,
+        )
+        self._append_edges(
+            box, "入边", data["edges_in"], kind="file",
+            self_id=int(f["file_id"]),
+            self_name=f["original_name"] or f["rel_path"],
+            outgoing=False,
+        )
+        return box
+
+    def _tag_side(self, data: dict[str, Any]) -> Gtk.Widget:
+        t = data["tag"]
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
+        box.set_margin_top(8)
+        box.set_margin_bottom(10)
+        self._append_edges(
+            box, "出边", data["edges_out"], kind="tag",
+            self_id=int(t["tag_id"]), self_name=t["tag_name"], outgoing=True,
+        )
+        self._append_edges(
+            box, "入边", data["edges_in"], kind="tag",
+            self_id=int(t["tag_id"]), self_name=t["tag_name"], outgoing=False,
+        )
+        self._relation_type_section(
+            box, "作为关系：标签 → 标签", data.get("rel_tag_edges", []), "tag",
+            rel_name=t["tag_name"],
+        )
+        self._relation_type_section(
+            box, "作为关系：文件 → 文件", data.get("rel_file_edges", []), "file",
+            rel_name=t["tag_name"],
+        )
+        return box
+
