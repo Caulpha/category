@@ -1,0 +1,730 @@
+"""Modal forms, pickers and confirmations used across the window.
+
+Keeping these dialogs in one module makes their lifecycle (transient windows,
+entry validation, candidate search) independent from the pages that open
+them.  Callers still provide only callbacks; the dialog never reaches into a
+page's widgets.
+"""
+
+from __future__ import annotations
+
+import threading
+from typing import Any, Callable
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib, Gtk, Pango  # noqa: E402
+
+from . import actions, db, semantic, service  # noqa: E402
+
+
+class DialogsMixin:
+    """Small modal dialogs: forms, pickers and yes/no confirmations."""
+
+    def _form(self, title: str, fields: list[tuple[str, str]], on_ok) -> None:
+        win = Gtk.Window(transient_for=self, modal=True, title=title)
+        win.set_default_size(380, -1)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12); box.set_margin_bottom(12)
+        box.set_margin_start(12); box.set_margin_end(12)
+        entries: dict[str, Gtk.Entry] = {}
+        for label, default in fields:
+            row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            cap = Gtk.Label(label=label, xalign=0)
+            cap.add_css_class("caption")
+            entry = Gtk.Entry()
+            entry.set_text(default)
+            row.append(cap)
+            row.append(entry)
+            box.append(row)
+            entries[label] = entry
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        buttons.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label="取消")
+        cancel.connect("clicked", lambda _b: win.close())
+        ok = Gtk.Button(label="确定")
+        ok.add_css_class("suggested-action")
+        def submit(_b=None):
+            values = {k: e.get_text() for k, e in entries.items()}
+            win.close()
+            on_ok(values)
+        ok.connect("clicked", submit)
+        for entry in entries.values():
+            entry.connect("activate", submit)
+        buttons.append(cancel)
+        buttons.append(ok)
+        box.append(buttons)
+        win.set_child(box)
+        win.present()
+        if entries:
+            next(iter(entries.values())).grab_focus()
+
+    # -- 新建标签与关系 -----------------------------------------------
+    def _entry_of(self, field) -> Gtk.Entry:
+        return getattr(field, "_entry", field)
+
+    def _select_candidate(self, field, ident: int, name: str) -> None:
+        entry = self._entry_of(field)
+        entry._suppress = True
+        entry.set_text(name)
+        entry._suppress = False
+        entry._sel = (int(ident), name)
+        if hasattr(field, "_sel"):
+            field._sel = entry._sel
+        scroller = getattr(field, "_scroller", None)
+        if scroller is not None:
+            scroller.set_visible(False)
+
+    def _candidate_entry(self, kind: str, placeholder: str = "", on_pick=None):
+        field = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        entry = Gtk.Entry()
+        entry.set_placeholder_text(placeholder)
+        entry.set_valign(Gtk.Align.CENTER)
+        entry.set_vexpand(False)
+        entry._sel = None
+        entry._suppress = False
+        field._entry = entry
+        field._sel = None
+
+        listbox = Gtk.ListBox()
+        listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        listbox.add_css_class("candidate-list")
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.add_css_class("candidate-scroller")
+        scroller.set_propagate_natural_height(True)
+        scroller.set_max_content_height(160)
+        scroller.set_min_content_height(0)
+        scroller.set_visible(False)
+        scroller.set_child(listbox)
+        field._listbox = listbox
+        field._scroller = scroller
+        entry.set_hexpand(True)
+        entry_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        entry_row.append(entry)
+        semantic_star = self._semantic_star_toggle()
+        sem_state = semantic.status(self.config)
+        semantic_star.set_sensitive(bool(sem_state.get("available")))
+        semantic_star.set_tooltip_text(
+            "同时进行语义搜索" if sem_state.get("available")
+            else f"语义搜索不可用：{sem_state.get('reason') or '未启用'}"
+        )
+        field._semantic_star = semantic_star
+        entry_row.append(semantic_star)
+        expand_btn = Gtk.Button(icon_name="view-grid-symbolic")
+        expand_btn.add_css_class("flat")
+        expand_btn.set_tooltip_text("展开候选列表")
+        expand_btn.set_can_focus(False)
+        entry_row.append(expand_btn)
+        field._expand_btn = expand_btn
+        field._entry_row = entry_row
+        field.append(entry_row)
+        field.append(scroller)
+
+        state: dict[str, Any] = {"seq": 0, "items": {}}
+
+        def select(ident: int, name: str) -> None:
+            self._select_candidate(field, ident, name)
+            if on_pick is not None:
+                on_pick(int(ident), name)
+
+        def add_item(item_kind: str, ident: int, name: str, badges: list[str], tip: str = "") -> None:
+            key = (item_kind, int(ident))
+            item = state["items"].get(key)
+            if item is None:
+                item = {"name": name, "badges": [], "tip": tip}
+                state["items"][key] = item
+            for badge in badges:
+                if badge not in item["badges"]:
+                    item["badges"].append(badge)
+            if tip and not item.get("tip"):
+                item["tip"] = tip
+
+        def render() -> None:
+            listbox.remove_all()
+            expand_btn.set_sensitive(bool(state["items"]))
+            if not state["items"]:
+                scroller.set_visible(False)
+                return
+            for (_item_kind, ident), item in state["items"].items():
+                row = Gtk.ListBoxRow()
+                row._ident = ident
+                row._name = item["name"]
+                hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                label = Gtk.Label(label=item["name"], xalign=0)
+                label.set_hexpand(True)
+                label.set_ellipsize(Pango.EllipsizeMode.END)
+                hbox.append(label)
+                for badge in item["badges"]:
+                    badge_label = Gtk.Label(label=badge)
+                    badge_label.add_css_class("match-badge")
+                    hbox.append(badge_label)
+                if item.get("tip"):
+                    hbox.set_tooltip_text(item["tip"])
+                row.set_child(hbox)
+                listbox.append(row)
+            scroller.set_visible(True)
+
+        def on_selected(_listbox, row) -> None:
+            if row is not None:
+                select(row._ident, row._name)
+
+        listbox.connect("row-selected", on_selected)
+
+        def open_expanded() -> None:
+            win = Gtk.Window(transient_for=self, modal=True, title="选择文件" if kind == "file" else "选择标签")
+            win.set_default_size(max(760, self.get_width() - 80), max(480, self.get_height() - 100))
+            header = Gtk.HeaderBar()
+            close = Gtk.Button(label="关闭")
+            close.connect("clicked", lambda _b: win.close())
+            header.pack_end(close)
+            win.set_titlebar(header)
+            scroller_big = Gtk.ScrolledWindow()
+            scroller_big.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            flow = Gtk.FlowBox()
+            flow.set_selection_mode(Gtk.SelectionMode.NONE)
+            flow.set_max_children_per_line(2)
+            flow.set_min_children_per_line(1)
+            flow.set_column_spacing(8)
+            flow.set_row_spacing(8)
+            flow.set_valign(Gtk.Align.START)
+            flow.set_margin_top(8)
+            flow.set_margin_bottom(8)
+            flow.set_margin_start(8)
+            flow.set_margin_end(8)
+            for (_item_kind, ident), item in state["items"].items():
+                chip = Gtk.Button()
+                chip.add_css_class("chip")
+                chip.add_css_class("candidate-chip")
+                chip.set_hexpand(False)
+                chip.set_vexpand(False)
+                chip.set_halign(Gtk.Align.START)
+                chip.set_valign(Gtk.Align.START)
+                hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                name_label = Gtk.Label(label=item["name"], xalign=0)
+                name_label.set_hexpand(True)
+                name_label.set_ellipsize(Pango.EllipsizeMode.END)
+                name_label.set_max_width_chars(40)
+                hbox.append(name_label)
+                for badge in item["badges"]:
+                    badge_label = Gtk.Label(label=badge)
+                    badge_label.add_css_class("match-badge")
+                    hbox.append(badge_label)
+                chip.set_child(hbox)
+                if item.get("tip"):
+                    chip.set_tooltip_text(item["tip"])
+                chip.connect("clicked", lambda _b, i=ident, n=item["name"]: (select(i, n), win.close()))
+                flow.append(chip)
+            if not flow.get_first_child():
+                empty = Gtk.Label(label="没有候选，请先在输入框中输入内容", xalign=0)
+                empty.add_css_class("dim-label")
+                empty.set_margin_top(12)
+                empty.set_margin_start(12)
+                flow.append(empty)
+            scroller_big.set_child(flow)
+            win.set_child(scroller_big)
+            field._expanded_window = win
+            field._expanded_flow = flow
+            win.present()
+
+        expand_btn.connect("clicked", lambda _b: open_expanded())
+
+        def apply_semantic(seq: int, hits: list[dict[str, Any]]) -> bool:
+            if state["seq"] != seq or not semantic_star.get_active():
+                return False
+            tag_ids = {int(h["id"]) for h in hits if h["kind"] in ("tag_name", "tag_info") and kind == "tag"}
+            file_ids = {int(h["id"]) for h in hits if h["kind"] == "file" and kind == "file"}
+            tags: dict[int, Any] = {}
+            files: dict[int, Any] = {}
+            try:
+                with db.connect() as conn:
+                    if tag_ids:
+                        for row in db.rows(
+                            conn,
+                            "select tag_id, tag_name, tag_info from category.tag where tag_id = any(%s)",
+                            (list(tag_ids),),
+                        ):
+                            tags[int(row["tag_id"])] = row
+                    if file_ids:
+                        for row in db.rows(
+                            conn,
+                            "select file_id, coalesce(original_name, rel_path) as name, rel_path "
+                            "from category.file where file_id = any(%s)",
+                            (list(file_ids),),
+                        ):
+                            files[int(row["file_id"])] = row
+            except Exception:
+                return False
+            for hit in hits:
+                ident = int(hit["id"])
+                pct = f"{float(hit['score']) * 100:.1f}%"
+                if kind == "file" and hit["kind"] == "file":
+                    row = files.get(ident)
+                    name = row["name"] if row is not None else (hit.get("text") or f"file {ident}")
+                    add_item("file", ident, name, [f"语义匹配 {pct}"])
+                elif kind == "tag" and hit["kind"] in ("tag_name", "tag_info"):
+                    row = tags.get(ident)
+                    if row is None:
+                        continue
+                    prefix = "名称语义匹配 " if hit["kind"] == "tag_name" else "备注语义匹配 "
+                    info = row.get("tag_info") or "（无备注）"
+                    add_item(
+                        "tag", ident, row["tag_name"], [prefix + pct],
+                        f"名称：{row['tag_name']}\n备注：{info}",
+                    )
+            render()
+            return False
+
+        def semantic_fill(text: str, seq: int) -> None:
+            if not self.config.data.get("semantic", {}).get("enabled"):
+                return
+            if not semantic.status(self.config).get("available"):
+                return
+
+            def worker() -> None:
+                try:
+                    hits = semantic.search(self.config, text, top_k=10)
+                except Exception:
+                    hits = []
+                GLib.idle_add(apply_semantic, seq, hits)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def basic_fill(text: str, seq: int) -> None:
+            try:
+                with db.connect() as conn:
+                    result = service.basic_search(conn, text)
+            except Exception:
+                return
+            if state["seq"] != seq:
+                return
+            state["items"] = {}
+            needle = text.casefold()
+            if kind == "file":
+                for row in result["files"][:10]:
+                    name = row["original_name"] or row["rel_path"]
+                    add_item("file", int(row["file_id"]), name, ["匹配"])
+            else:
+                name_ids = {int(r["tag_id"]) for r in result["tags_name"]}
+                info_ids = {int(r["tag_id"]) for r in result["tags_info"]}
+                for row in result["tags"][:10]:
+                    tag_id = int(row["tag_id"])
+                    badges: list[str] = []
+                    if tag_id in name_ids or needle in (row["tag_name"] or "").casefold():
+                        badges.append("名称匹配")
+                    if tag_id in info_ids or needle in (row.get("tag_info") or "").casefold():
+                        badges.append("备注匹配")
+                    if not badges:
+                        badges.append("匹配")
+                    info = row.get("tag_info") or "（无备注）"
+                    add_item(
+                        "tag", tag_id, row["tag_name"], badges,
+                        f"名称：{row['tag_name']}\n备注：{info}",
+                    )
+            render()
+            expand_btn.set_sensitive(bool(state["items"]))
+            if semantic_star.get_active():
+                semantic_fill(text, seq)
+
+        def changed(_entry) -> None:
+            if entry._suppress:
+                return
+            text = entry.get_text().strip()
+            if entry._sel is not None and text != entry._sel[1]:
+                entry._sel = None
+                field._sel = None
+            state["seq"] += 1
+            seq = state["seq"]
+            if not text:
+                state["items"] = {}
+                render()
+                return
+
+            def later() -> bool:
+                if state["seq"] == seq:
+                    basic_fill(text, seq)
+                return False
+
+            GLib.timeout_add(180, later)
+
+        entry.connect("changed", changed)
+        semantic_star.connect("toggled", lambda _b: changed(entry))
+        return field
+
+    def _pick_file(self, field) -> int:
+        entry = self._entry_of(field)
+        sel = getattr(entry, "_sel", None)
+        if sel is None or entry.get_text().strip() != sel[1]:
+            raise actions.ActionError("请先从候选中选择文件")
+        return int(sel[0])
+
+    def _pick_tag(self, field) -> int:
+        entry = self._entry_of(field)
+        sel = getattr(entry, "_sel", None)
+        if sel is None or entry.get_text().strip() != sel[1]:
+            raise actions.ActionError("请先从候选中选择标签")
+        return int(sel[0])
+
+    def _tag_or_prompt(self, field) -> int | None:
+        try:
+            return self._pick_tag(field)
+        except actions.ActionError:
+            entry = self._entry_of(field)
+            name = entry.get_text().strip()
+            if not name:
+                self._error("请选择标签，或输入新标签名后新建")
+                return None
+            self._confirm(
+                "新建标签",
+                f"没有选中的标签「{name}」，要新建它吗？",
+                yes="新建",
+                on_yes=lambda: self._tag_create_dialog(
+                    initial_name=name,
+                    on_created=lambda tid, tname: self._select_candidate(field, tid, tname),
+                ),
+            )
+            return None
+
+    def _tag_create_dialog(self, *, initial_name: str = "", on_created=None) -> None:
+        win = Gtk.Window(transient_for=self, modal=True, title="新建标签")
+        win.set_default_size(420, 320)
+        header = Gtk.HeaderBar()
+        win.set_titlebar(header)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12); box.set_margin_bottom(12)
+        box.set_margin_start(12); box.set_margin_end(12)
+        name_entry = Gtk.Entry(placeholder_text="标签名", text=initial_name)
+        info_entry = Gtk.Entry(placeholder_text="备注（可选）")
+        box.append(Gtk.Label(label="标签名", xalign=0)); box.append(name_entry)
+        box.append(Gtk.Label(label="备注", xalign=0)); box.append(info_entry)
+        flags_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        checks = {}
+        for key, label in (
+            ("transitive", "可传递"),
+            ("reflexive", "自反"),
+            ("is_symmetric", "对称"),
+        ):
+            check = Gtk.CheckButton(label=label)
+            checks[key] = check
+            flags_box.append(check)
+        box.append(Gtk.Label(label="作为关系时", xalign=0)); box.append(flags_box)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        buttons.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label="取消")
+        create = Gtk.Button(label="新建")
+        create.add_css_class("suggested-action")
+        buttons.append(cancel); buttons.append(create)
+        box.append(buttons)
+        win.set_child(box)
+
+        def commit() -> None:
+            name = name_entry.get_text().strip()
+            if not name:
+                self._error("标签名不能为空")
+                return
+            flags = {key: check.get_active() for key, check in checks.items()}
+            info = info_entry.get_text().strip() or None
+            try:
+                with db.connect() as conn, conn.transaction():
+                    existing = actions.find_tag_by_name(conn, name)
+                    if existing is not None:
+                        tag_id = int(existing["tag_id"])
+                    elif any(flags.values()):
+                        tag_id = actions.create_relation_tag(conn, name, **flags, info=info)
+                    else:
+                        tag_id = actions.create_tag(conn, name, info)
+            except Exception as exc:
+                self._error(str(exc))
+                return
+            self._invalidate_search_cache()
+            win.close()
+            if on_created is not None:
+                on_created(tag_id, name)
+
+        cancel.connect("clicked", lambda _b: win.close())
+        create.connect("clicked", lambda _b: commit())
+        win.present()
+
+    def _add_dialog(self, tab: str = "tag", mode: int = 0) -> None:
+        win = Gtk.Window(transient_for=self, modal=True, title="添加")
+        win.set_default_size(880, 520)
+        header = Gtk.HeaderBar()
+        win.set_titlebar(header)
+        stack = Gtk.Stack()
+        stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        switcher = Gtk.StackSwitcher(stack=stack)
+        header.set_title_widget(switcher)
+        close_btn = Gtk.Button(label="关闭")
+        header.pack_end(close_btn)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        outer.set_margin_top(12); outer.set_margin_bottom(12)
+        outer.set_margin_start(14); outer.set_margin_end(14)
+
+        # 标签页
+        tag_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        tag_name = Gtk.Entry(placeholder_text="标签名")
+        tag_info = Gtk.Entry(placeholder_text="备注（可选）")
+        tag_flags = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        tag_checks = {}
+        for key, label in (
+            ("transitive", "可传递"), ("reflexive", "自反"),
+            ("is_symmetric", "对称"),
+        ):
+            check = Gtk.CheckButton(label=label)
+            tag_checks[key] = check
+            tag_flags.append(check)
+        tag_btn = Gtk.Button(label="新建标签")
+        tag_btn.add_css_class("suggested-action")
+        tag_btn.set_halign(Gtk.Align.END)
+        tag_page.append(Gtk.Label(label="标签名", xalign=0)); tag_page.append(tag_name)
+        tag_page.append(Gtk.Label(label="备注", xalign=0)); tag_page.append(tag_info)
+        tag_page.append(Gtk.Label(label="作为关系时", xalign=0)); tag_page.append(tag_flags)
+        tag_page.append(tag_btn)
+        stack.add_titled(tag_page, "tag", "标签")
+
+        def create_tag_inline() -> None:
+            name = tag_name.get_text().strip()
+            if not name:
+                self._error("标签名不能为空")
+                return
+            flags = {key: check.get_active() for key, check in tag_checks.items()}
+            info = tag_info.get_text().strip() or None
+            try:
+                with db.connect() as conn, conn.transaction():
+                    existing = actions.find_tag_by_name(conn, name)
+                    if existing is not None:
+                        tag_id = int(existing["tag_id"])
+                    elif any(flags.values()):
+                        tag_id = actions.create_relation_tag(conn, name, **flags, info=info)
+                    else:
+                        tag_id = actions.create_tag(conn, name, info)
+            except Exception as exc:
+                self._error(str(exc))
+                return
+            self._invalidate_search_cache()
+            self.status.set_text(f"已新建标签「{name}」")
+            win.close()
+
+        tag_btn.connect("clicked", lambda _b: create_tag_inline())
+
+        # 关系页
+        rel_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        modes = Gtk.DropDown.new_from_strings([
+            "文件 · 标签",
+            "文件 → 文件 · 标签",
+            "标签 → 标签 · 标签",
+        ])
+        forms = Gtk.Stack()
+        forms.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+
+        file_tag_page = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        file_tag_page.set_valign(Gtk.Align.START)
+        ft_file = self._candidate_entry("file", "文件")
+        ft_tag = self._candidate_entry("tag", "标签")
+        file_tag_page.append(ft_file)
+        file_tag_page.append(Gtk.Label(label="·"))
+        file_tag_page.append(ft_tag)
+        forms.add_titled(file_tag_page, "file_tag", "文件 · 标签")
+
+        ff_page = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        ff_page.set_valign(Gtk.Align.START)
+        ff_tag = self._candidate_entry("tag", "关系标签")
+        ff_src = self._candidate_entry("file", "文件 A")
+        ff_dst = self._candidate_entry("file", "文件 B")
+        for fld in (ff_tag, ff_src, ff_dst):
+            fld.set_hexpand(True)
+        for fld in (ff_src, ff_dst):
+            fld._entry_row.add_css_class("triple-frame")
+        ff_arrow = Gtk.Label(label="→")
+        ff_arrow.add_css_class("title-2")
+        ff_arrow.set_valign(Gtk.Align.CENTER)
+        ff_page.append(ff_tag)
+        ff_page.append(Gtk.Label(label=":"))
+        ff_page.append(ff_src)
+        ff_page.append(ff_arrow)
+        ff_page.append(ff_dst)
+        forms.add_titled(ff_page, "file_file_tag", "文件 → 文件 · 标签")
+
+        tt_page = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        tt_page.set_valign(Gtk.Align.START)
+        tt_tag = self._candidate_entry("tag", "关系标签")
+        tt_src = self._candidate_entry("tag", "标签 A")
+        tt_dst = self._candidate_entry("tag", "标签 B")
+        for fld in (tt_tag, tt_src, tt_dst):
+            fld.set_hexpand(True)
+        for fld in (tt_src, tt_dst):
+            fld._entry_row.add_css_class("triple-frame")
+        tt_arrow = Gtk.Label(label="→")
+        tt_arrow.add_css_class("title-2")
+        tt_arrow.set_valign(Gtk.Align.CENTER)
+        tt_page.append(tt_tag)
+        tt_page.append(Gtk.Label(label=":"))
+        tt_page.append(tt_src)
+        tt_page.append(tt_arrow)
+        tt_page.append(tt_dst)
+        forms.add_titled(tt_page, "tag_tag_tag", "标签 → 标签 · 标签")
+
+        # 简化：直接监听 changed 更新箭头
+        def arrow_updater(tag_entry: Gtk.Entry, arrow: Gtk.Label):
+            def update(*_args) -> None:
+                sel = getattr(tag_entry, "_sel", None)
+                if not sel:
+                    arrow.set_text("→")
+                    return
+                try:
+                    with db.connect() as conn:
+                        flags = actions.relation_flags(conn, int(sel[0]))
+                except Exception:
+                    flags = None
+                arrow.set_text("↔" if (flags and flags.get("is_symmetric")) else "→")
+            tag_entry._entry.connect("changed", update)
+            return update
+
+        arrow_updater(ff_tag, ff_arrow)
+        arrow_updater(tt_tag, tt_arrow)
+
+        rel_page.append(modes)
+        rel_page.append(forms)
+        rel_btn = Gtk.Button(label="添加关系")
+        rel_btn.add_css_class("suggested-action")
+        rel_btn.set_halign(Gtk.Align.END)
+        rel_page.append(rel_btn)
+        stack.add_titled(rel_page, "relation", "关系")
+        outer.append(stack)
+        win.set_child(outer)
+
+        def switch_mode(*_args) -> None:
+            forms.set_visible_child_name([
+                "file_tag", "file_file_tag", "tag_tag_tag",
+            ][modes.get_selected()])
+        modes.connect("notify::selected", switch_mode)
+
+        def add_relation() -> None:
+            mode = modes.get_selected()
+            try:
+                if mode == 0:
+                    file_id = self._pick_file(ft_file)
+                    tag_id = self._tag_or_prompt(ft_tag)
+                    if tag_id is None:
+                        return
+                elif mode == 1:
+                    src = self._pick_file(ff_src)
+                    dst = self._pick_file(ff_dst)
+                    rel = self._tag_or_prompt(ff_tag)
+                    if rel is None:
+                        return
+                else:
+                    src = self._tag_or_prompt(tt_src)
+                    if src is None:
+                        return
+                    dst = self._tag_or_prompt(tt_dst)
+                    if dst is None:
+                        return
+                    rel = self._tag_or_prompt(tt_tag)
+                    if rel is None:
+                        return
+            except actions.ActionError as exc:
+                self._error(str(exc))
+                return
+            try:
+                with db.connect() as conn, conn.transaction():
+                    if mode == 0:
+                        actions.add_tag_to_file(conn, file_id, tag_id)
+                        text = "已添加文件-标签挂接"
+                    elif mode == 1:
+                        actions.ensure_relation(conn, rel)
+                        actions.add_file_edge(conn, src, dst, rel)
+                        text = "已添加文件-文件关系"
+                    else:
+                        actions.ensure_relation(conn, rel)
+                        actions.add_tag_edge(conn, src, dst, rel)
+                        text = "已添加标签-标签关系"
+            except actions.ActionError as exc:
+                self._error(str(exc))
+                return
+            except Exception as exc:
+                self._error(str(exc))
+                return
+            self._invalidate_search_cache()
+            self.status.set_text(text)
+            win.close()
+
+        rel_btn.connect("clicked", lambda _b: add_relation())
+        close_btn.connect("clicked", lambda _b: win.close())
+        def bind_arrow(tag_entry: Gtk.Entry, arrow: Gtk.Label) -> None:
+            def update(*_args) -> None:
+                sel = getattr(tag_entry, "_sel", None)
+                if not sel:
+                    arrow.set_text("→")
+                    return
+                try:
+                    with db.connect() as conn:
+                        flags = actions.relation_flags(conn, int(sel[0]))
+                except Exception:
+                    flags = None
+                symmetric = bool(flags and flags.get("is_symmetric"))
+                arrow.set_text("↔" if symmetric else "→")
+
+            tag_entry._entry.connect("changed", update)
+
+        bind_arrow(ff_tag, ff_arrow)
+        bind_arrow(tt_tag, tt_arrow)
+
+        switch_mode()
+        if mode:
+            modes.set_selected(mode)
+            switch_mode()
+        stack.set_visible_child_name(tab)
+        win.present()
+        self._add_widgets = {
+            "win": win, "mode": modes, "stack": stack, "forms": forms,
+            "ft_file": ft_file, "ft_tag": ft_tag,
+            "ff_src": ff_src, "ff_dst": ff_dst, "ff_tag": ff_tag,
+            "tt_src": tt_src, "tt_dst": tt_dst, "tt_tag": tt_tag,
+            "ff_arrow": ff_arrow, "tt_arrow": tt_arrow,
+            "add": rel_btn,
+        }
+        return win
+
+    def _confirm(self, title: str, message: str, on_yes, yes: str = "删除") -> None:
+        win = Gtk.Window(transient_for=self, modal=True, title=title)
+        win.set_default_size(400, -1)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(14); box.set_margin_bottom(14)
+        box.set_margin_start(14); box.set_margin_end(14)
+        label = Gtk.Label(label=message, xalign=0, wrap=True)
+        box.append(label)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        buttons.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label="取消")
+        cancel.connect("clicked", lambda _b: win.close())
+        ok = Gtk.Button(label=yes)
+        ok.add_css_class("destructive-action")
+        def submit(_b=None):
+            win.close()
+            on_yes()
+        ok.connect("clicked", submit)
+        buttons.append(cancel)
+        buttons.append(ok)
+        box.append(buttons)
+        win.set_child(box)
+        win.present()
+
+    def _error(self, message: str) -> None:
+        win = Gtk.Window(transient_for=self, modal=True, title="出错了")
+        win.set_default_size(420, -1)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(14); box.set_margin_bottom(14)
+        box.set_margin_start(14); box.set_margin_end(14)
+        label = Gtk.Label(label=message, xalign=0, wrap=True)
+        label.set_selectable(True)
+        box.append(label)
+        close = Gtk.Button(label="关闭")
+        close.set_halign(Gtk.Align.END)
+        close.connect("clicked", lambda _b: win.close())
+        box.append(close)
+        win.set_child(box)
+        win.present()
+
+    # -- 设置 ---------------------------------------------------------
