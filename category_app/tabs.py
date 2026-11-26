@@ -249,17 +249,6 @@ class TabsMixin:
                 self.status.set_text("已刷新当前标签页" if refreshed else "当前标签页没有可刷新的内容")
             self._refresh_tabbar()
             return
-        if tab.get("search"):
-            self._do_search()
-            return
-        if tab.get("key") == "settings":
-            page = self._settings_page()
-            scroller = Gtk.ScrolledWindow()
-            scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-            scroller.set_child(page)
-            self._replace_current("设置", "settings", scroller, record=False)
-            self.status.set_text("已刷新当前标签页")
-            return
         history = tab.get("history") or []
         index = tab.get("hindex", -1)
         if 0 <= index < len(history) and history[index]:

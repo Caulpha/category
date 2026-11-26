@@ -1909,6 +1909,10 @@ class Window(
     def _open_tag_new_tab(self, tag_id: int) -> None:
         self._navigate_to({"kind": "tag", "id": tag_id}, new_tab=True)
 
+    def _refresh_search_tab(self) -> None:
+        if self._search_tab_current():
+            self._do_search()
+
     def _show_search_tab(self, page: Gtk.Widget, title: str) -> None:
         for index, tab in enumerate(self.tabs):
             if tab.get("search"):
@@ -1917,15 +1921,26 @@ class Window(
                 self.stack.add_named(page, name)
                 if old.get_parent() is self.stack:
                     self.stack.remove(old)
-                tab.update({"title": title, "page": page, "name": name, "key": "search", "side": None})
+                tab.update(
+                    {
+                        "title": title,
+                        "page": page,
+                        "name": name,
+                        "key": "search",
+                        "side": None,
+                        "on_refresh": self._refresh_search_tab,
+                    }
+                )
                 self.current_tab = index
                 self.stack.set_visible_child_name(name)
                 self._refresh_tabbar()
                 return
         before = len(self.tabs)
-        self._new_tab(title, "search", page)
+        self._new_tab(title, "search", page, on_refresh=self._refresh_search_tab)
         if len(self.tabs) == before:
-            self._replace_current(title, "search", page, side=None)
+            self._replace_current(
+                title, "search", page, side=None, on_refresh=self._refresh_search_tab
+            )
         for tab in self.tabs:
             tab["search"] = False
         self.tabs[self.current_tab]["search"] = True
@@ -2309,6 +2324,10 @@ class App(Gtk.Application):
         w._do_search()
         assert len([t for t in w.tabs if t.get("search")]) == 1, "重复搜索应复用结果标签页"
         assert w.tabs[w.current_tab]["title"].endswith("y")
+        assert callable(w.tabs[w.current_tab]["on_refresh"]), "搜索页应注册刷新回调"
+        w._refresh_current_tab()
+        assert w.tabs[w.current_tab]["key"] == "search", "搜索页刷新后不应丢失"
+        assert len([t for t in w.tabs if t.get("search")]) == 1, "刷新搜索页不应重复开标签"
         node = w.search_nodes[0]
         w._add_child_node(node)
         assert node["children"]

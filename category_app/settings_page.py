@@ -28,10 +28,28 @@ class SettingsPageMixin:
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroller.set_child(page)
-        self._new_tab("设置", "settings", scroller)
+        self._new_tab("设置", "settings", scroller, on_refresh=self._reload_settings_tab)
         # Focusing the first spin button can make GtkScrolledWindow show a
         # scrolled position that hides the Cancel/Save row.
         GLib.idle_add(lambda: (scroller.get_vadjustment().set_value(0.0), False)[1])
+
+    def _reload_settings_tab(self) -> None:
+        for index, tab in enumerate(self.tabs):
+            if tab["key"] != "settings":
+                continue
+            page = self._settings_page()
+            scroller = Gtk.ScrolledWindow()
+            scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            scroller.set_child(page)
+            self._replace_current(
+                "设置",
+                "settings",
+                scroller,
+                record=False,
+                on_refresh=self._reload_settings_tab,
+            )
+            self.status.set_text("已刷新设置")
+            return
 
     def _settings_page(self) -> Gtk.Widget:
         draft = copy.deepcopy(self.config)
