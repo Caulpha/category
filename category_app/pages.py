@@ -9,7 +9,7 @@ direction without importing the whole application window.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import gi
 
@@ -17,12 +17,13 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk  # noqa: E402
 
 from . import actions, db, service  # noqa: E402
+from .page_side import PageSide  # noqa: E402
 
 
 class PagesMixin:
     """Content-page builders for files and tags."""
 
-    def _file_page(self, file_id: int) -> Gtk.Widget | tuple[Gtk.Widget, Callable[[], Gtk.Widget]]:
+    def _file_page(self, file_id: int) -> Gtk.Widget | tuple[Gtk.Widget, PageSide]:
         with db.connect() as conn:
             data = service.file_page(conn, file_id)
         if data is None:
@@ -143,9 +144,9 @@ class PagesMixin:
         tag_confirm.connect("clicked", add_tag)
         tag_field._entry.connect("activate", add_tag)
 
-        return box, lambda: self._file_side(data)
+        return box, PageSide(f"file:{file_id}", lambda: self._file_side(data))
 
-    def _tag_page(self, tag_id: int) -> Gtk.Widget | tuple[Gtk.Widget, Callable[[], Gtk.Widget]]:
+    def _tag_page(self, tag_id: int) -> Gtk.Widget | tuple[Gtk.Widget, PageSide]:
         with db.connect() as conn:
             data = service.tag_page(conn, tag_id)
         if data is None:
@@ -235,7 +236,7 @@ class PagesMixin:
         file_confirm.connect("clicked", add_file)
         file_field._entry.connect("activate", add_file)
 
-        return box, lambda: self._tag_side(data)
+        return box, PageSide(f"tag:{tag_id}", lambda: self._tag_side(data))
 
     def _file_side(self, data: dict[str, Any]) -> Gtk.Widget:
         f = data["file"]

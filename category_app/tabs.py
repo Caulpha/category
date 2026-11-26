@@ -15,6 +15,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk  # noqa: E402
 
 from . import db, service  # noqa: E402
+from .page_side import PageSide  # noqa: E402
 
 
 class TabsMixin:
@@ -26,7 +27,7 @@ class TabsMixin:
         key: str,
         page: Gtk.Widget,
         spec: dict[str, Any] | None = None,
-        side: Callable[[], Gtk.Widget] | None = None,
+        side: PageSide | Callable[[], Gtk.Widget] | None = None,
         *,
         on_refresh: Callable[[], object] | None = None,
         on_close: Callable[[], bool] | None = None,
@@ -62,7 +63,7 @@ class TabsMixin:
         page: Gtk.Widget,
         spec: dict[str, Any] | None = None,
         record: bool = True,
-        side: Callable[[], Gtk.Widget] | None = None,
+        side: PageSide | Callable[[], Gtk.Widget] | None = None,
         *,
         on_refresh: Callable[[], object] | None = None,
         on_close: Callable[[], bool] | None = None,
@@ -214,7 +215,7 @@ class TabsMixin:
         )
         self._refresh_right_detail()
 
-    def _spec_page(self, spec: dict[str, Any]) -> tuple[str, Gtk.Widget, Callable[[], Gtk.Widget] | None]:
+    def _spec_page(self, spec: dict[str, Any]) -> tuple[str, Gtk.Widget, PageSide | Callable[[], Gtk.Widget] | None]:
         kind = spec.get("kind")
         if kind == "file":
             file_id = int(spec["id"])

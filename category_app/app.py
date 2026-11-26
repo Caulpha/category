@@ -36,6 +36,7 @@ from .dialogs import DialogsMixin  # noqa: E402
 from .menus import MenusMixin  # noqa: E402
 from .directory_actions import DirectoryActionsMixin  # noqa: E402
 from .file_actions import FileActionsMixin  # noqa: E402
+from .page_side import PageSide  # noqa: E402
 from .pages import PagesMixin  # noqa: E402
 from .search_page import SearchPageMixin  # noqa: E402
 from .sidebar import SidebarMixin  # noqa: E402
@@ -786,21 +787,34 @@ class Window(
     def _refresh_right_detail(self) -> None:
         if not hasattr(self, "right_detail"):
             return
+        tab = self.tabs[self.current_tab] if 0 <= self.current_tab < len(self.tabs) else None
+        side = tab.get("side") if tab else None
+        cached = getattr(self, "_right_side_widget", None)
+        if (
+            isinstance(side, PageSide)
+            and getattr(self, "_right_side", None) is side
+            and cached is not None
+            and cached.get_parent() is self.right_detail
+        ):
+            return
         child = self.right_detail.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
             self.right_detail.remove(child)
             child = nxt
-        tab = self.tabs[self.current_tab] if 0 <= self.current_tab < len(self.tabs) else None
-        builder = tab.get("side") if tab else None
-        if builder is None:
+        if side is None:
+            self._right_side = None
+            self._right_side_widget = None
             hint = Gtk.Label(label="当前内容页没有详情", xalign=0)
             hint.add_css_class("dim-label")
             hint.set_margin_start(10)
             hint.set_margin_top(8)
             self.right_detail.append(hint)
             return
-        self.right_detail.append(builder())
+        widget = side.build() if isinstance(side, PageSide) else side()
+        self._right_side = side if isinstance(side, PageSide) else None
+        self._right_side_widget = widget if isinstance(side, PageSide) else None
+        self.right_detail.append(widget)
 
     def _switch_left(self, page: str) -> None:
         if not hasattr(self, "left_stack"):
@@ -2369,8 +2383,17 @@ class App(Gtk.Application):
         assert w.tabs[w.current_tab]["key"].startswith("tag:"), "实体页刷新后身份应保持"
         first_chip = w.tabbar.get_first_child()
         assert first_chip is not None and first_chip.has_css_class("tab-chip")
+        from .page_side import PageSide
+        w.tabs[w.current_tab]["side"] = PageSide("selftest", lambda: Gtk.Box())
         w._set_right_mode("detail")
-        assert w.right_detail.get_first_child() is not None, "标签页详情为空"
+        first_detail = w.right_detail.get_first_child()
+        assert first_detail is not None, "标签页详情为空"
+        w._refresh_tabbar()
+        assert w.right_detail.get_first_child() is first_detail, "同一详情被重复重建"
+        w.tabs[w.current_tab]["side"] = PageSide("selftest2", lambda: Gtk.Box())
+        w._refresh_tabbar()
+        refreshed_detail = w.right_detail.get_first_child()
+        assert refreshed_detail is not None and refreshed_detail is not first_detail, "侧栏对象变化应重建详情"
 
         def find_self_ref(widget):
             if isinstance(widget, Gtk.Label) and widget.has_css_class("self-ref"):
