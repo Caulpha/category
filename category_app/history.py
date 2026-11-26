@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 import time
 import zlib
@@ -17,6 +18,11 @@ from typing import Any
 from threading import RLock
 
 MAX_SNAPSHOT_BYTES = 10 * 1024 * 1024
+# A hardlink is the normal snapshot mechanism.  If the history and target
+# directories live on different filesystems, only small files are copied;
+# copying a multi-gigabyte container on every save would be worse than a
+# missing optional snapshot.
+MAX_FILE_SNAPSHOT_COPY_BYTES = 64 * 1024 * 1024
 _SECONDS_PER_DAY = 24 * 60 * 60
 
 
@@ -87,6 +93,7 @@ class HistoryStore:
         self.root = Path(root).expanduser() if root else history_root()
         self.files = self.root / "files"
         self.blobs = self.root / "blobs"
+        self.multae = self.root / "multae"
         self.drafts_dir = self.root / "drafts"
         self._lock = RLock()
 
@@ -165,6 +172,223 @@ class HistoryStore:
             self._save_manifest(path, manifest)
             return True
 
+    # -- .multae 文件快照 -------------------------------------------
+    # Text snapshots live as compressed blobs.  A .multae can contain
+    # hundreds of megabytes of media, so its history is a hardlink to the
+    # previous inode: the save itself is atomic and replaces the inode, so
+    # the link remains a byte-exact copy while costing almost no disk space.
+    # The snapshot is intentionally optional if the filesystem cannot link
+    # across devices; callers can still save atomically.
+    def _multae_dir(self, path: Path | str) -> Path:
+        return self.root / "multae" / _file_key(path)
+
+    def _multae_manifest_path(self, path: Path | str) -> Path:
+        return self._multae_dir(path) / "manifest.json"
+
+    def _read_multae_manifest(
+        self, manifest_path: Path, fallback_path: Path | str | None = None
+    ) -> dict[str, Any]:
+        try:
+            raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            fallback = (
+                str(Path(fallback_path).expanduser().resolve(strict=False))
+                if fallback_path
+                else ""
+            )
+            return {"path": fallback, "entries": []}
+        if not isinstance(raw, dict):
+            return {"path": str(fallback_path or ""), "entries": []}
+        entries = raw.get("entries")
+        if not isinstance(entries, list):
+            entries = []
+        clean: list[dict[str, Any]] = []
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            if not isinstance(name, str) or not name or Path(name).name != name:
+                continue
+            try:
+                saved_at = float(item.get("saved_at", 0))
+            except (TypeError, ValueError):
+                continue
+            size = item.get("size")
+            if not isinstance(size, int) or size < 0:
+                size = 0
+            entry = {"name": name, "saved_at": saved_at, "size": size}
+            inode = item.get("inode")
+            device = item.get("device")
+            if isinstance(inode, int) and isinstance(device, int):
+                entry["inode"] = inode
+                entry["device"] = device
+            clean.append(entry)
+        clean.sort(key=lambda e: e["saved_at"], reverse=True)
+        return {"path": str(raw.get("path") or fallback_path or ""), "entries": clean}
+
+    def _load_multae_manifest(self, path: Path | str) -> dict[str, Any]:
+        return self._read_multae_manifest(self._multae_manifest_path(path), path)
+
+    def _save_multae_manifest(self, path: Path | str, manifest: dict[str, Any]) -> None:
+        data = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+        _atomic_write(self._multae_manifest_path(path), data.encode("utf-8"))
+
+    def snapshot_file(
+        self,
+        path: Path | str,
+        *,
+        now: float | None = None,
+        max_versions: int = 3,
+        max_days: int = 7,
+    ) -> bool:
+        """保存一次文件快照；优先硬链接，跨文件系统时仅复制小文件。"""
+        source = Path(path).expanduser().resolve(strict=False)
+        try:
+            stat = source.stat()
+        except OSError:
+            return False
+        if not source.is_file() or stat.st_size <= 0:
+            return False
+        with self._lock:
+            manifest = self._load_multae_manifest(source)
+            entries: list[dict[str, Any]] = manifest["entries"]
+            # The same inode means the file has not been replaced since the
+            # last snapshot; do not create a duplicate hardlink.
+            for entry in entries:
+                if (
+                    entry.get("inode") == stat.st_ino
+                    and entry.get("device") == stat.st_dev
+                ):
+                    return False
+            directory = self._multae_dir(source)
+            _mkdir_private(directory)
+            stamp = time.time() if now is None else float(now)
+            stamp_ns = int(stamp * 1_000_000_000)
+            base = f"{stamp_ns}-{stat.st_size}.multae"
+            name = base
+            counter = 1
+            while (directory / name).exists():
+                name = f"{stamp_ns}-{stat.st_size}-{counter}.multae"
+                counter += 1
+            destination = directory / name
+            try:
+                os.link(source, destination)
+            except OSError as link_error:
+                if stat.st_size > MAX_FILE_SNAPSHOT_COPY_BYTES:
+                    raise OSError(
+                        "历史目录与文件不在同一文件系统，"
+                        "且文件过大，无法创建快照"
+                    ) from link_error
+                try:
+                    shutil.copy2(source, destination)
+                except BaseException:
+                    destination.unlink(missing_ok=True)
+                    raise
+            try:
+                entries.insert(
+                    0,
+                    {
+                        "name": name,
+                        "saved_at": stamp,
+                        "size": stat.st_size,
+                        "inode": stat.st_ino,
+                        "device": stat.st_dev,
+                    },
+                )
+                kept = _prune_entries(
+                    entries,
+                    max(1, int(max_versions)),
+                    max(1, int(max_days)),
+                    stamp,
+                )
+                manifest["entries"] = kept
+                self._save_multae_manifest(source, manifest)
+                kept_names = {entry["name"] for entry in kept}
+                for entry in entries:
+                    if entry["name"] not in kept_names:
+                        (directory / entry["name"]).unlink(missing_ok=True)
+            except BaseException:
+                destination.unlink(missing_ok=True)
+                raise
+            return True
+
+    def file_versions(self, path: Path | str) -> list[dict[str, Any]]:
+        """返回仍然存在的 .multae 快照，最新在前。"""
+        with self._lock:
+            manifest = self._load_multae_manifest(path)
+            directory = self._multae_dir(path)
+            found: list[dict[str, Any]] = []
+            for entry in manifest["entries"]:
+                if (directory / entry["name"]).is_file():
+                    found.append(dict(entry))
+            return found
+
+    def file_snapshot_path(self, path: Path | str, name: str) -> Path:
+        """返回指定快照路径；名称必须是 manifest 中的 basename。"""
+        if not name or Path(name).name != name:
+            raise ValueError("历史快照名称非法")
+        with self._lock:
+            manifest = self._load_multae_manifest(path)
+            if not any(entry["name"] == name for entry in manifest["entries"]):
+                raise FileNotFoundError("历史快照不存在")
+            candidate = self._multae_dir(path) / name
+            if not candidate.is_file():
+                raise FileNotFoundError("历史快照文件已被删除")
+            return candidate
+
+    def prune_files(
+        self,
+        path: Path | str,
+        *,
+        max_versions: int,
+        max_days: int,
+        now: float | None = None,
+    ) -> int:
+        stamp = time.time() if now is None else float(now)
+        with self._lock:
+            manifest = self._load_multae_manifest(path)
+            before = manifest["entries"]
+            kept = _prune_entries(
+                list(before),
+                max(1, int(max_versions)),
+                max(1, int(max_days)),
+                stamp,
+            )
+            kept_names = {entry["name"] for entry in kept}
+            removed = 0
+            for entry in before:
+                if entry["name"] not in kept_names:
+                    (self._multae_dir(path) / entry["name"]).unlink(missing_ok=True)
+                    removed += 1
+            if removed:
+                manifest["entries"] = kept
+                self._save_multae_manifest(path, manifest)
+            return removed
+
+    def prune_multae_all(self, *, max_versions: int, max_days: int, now: float | None = None) -> int:
+        removed = 0
+        if not self.multae.exists():
+            return 0
+        for manifest_path in list(self.multae.glob("*/manifest.json")):
+            manifest = self._read_multae_manifest(manifest_path)
+            original = str(manifest.get("path") or "")
+            if not original:
+                continue
+            removed += self.prune_files(
+                original,
+                max_versions=max_versions,
+                max_days=max_days,
+                now=now,
+            )
+        return removed
+
+    def clear_files(self, path: Path | str | None = None) -> None:
+        with self._lock:
+            if path is not None:
+                shutil.rmtree(self._multae_dir(path), ignore_errors=True)
+            elif self.multae.exists():
+                shutil.rmtree(self.multae, ignore_errors=True)
+
     def versions(self, path: Path | str) -> list[dict[str, Any]]:
         with self._lock:
             return list(self._load_manifest(path)["entries"])
@@ -226,9 +450,12 @@ class HistoryStore:
             if path is not None:
                 manifest_path = self._manifest_path(path)
                 manifest_path.parent.joinpath("manifest.json").unlink(missing_ok=True)
-            elif self.files.exists():
-                for manifest_path in list(self.files.glob("*/manifest.json")):
-                    manifest_path.unlink(missing_ok=True)
+                self.clear_files(path)
+            else:
+                if self.files.exists():
+                    for manifest_path in list(self.files.glob("*/manifest.json")):
+                        manifest_path.unlink(missing_ok=True)
+                self.clear_files()
             self.gc()
 
     def gc(self) -> int:

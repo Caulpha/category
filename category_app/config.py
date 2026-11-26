@@ -28,6 +28,12 @@ HISTORY_VERSIONS_DEFAULT = 10
 HISTORY_DAYS_MIN = 2
 HISTORY_DAYS_MAX = 365
 HISTORY_DAYS_DEFAULT = 7
+MULTAE_HISTORY_VERSIONS_MIN = 1
+MULTAE_HISTORY_VERSIONS_MAX = 20
+MULTAE_HISTORY_VERSIONS_DEFAULT = 3
+MULTAE_HISTORY_DAYS_MIN = 1
+MULTAE_HISTORY_DAYS_MAX = 90
+MULTAE_HISTORY_DAYS_DEFAULT = 7
 RECENT_HIGHLIGHT_MIN = 0
 RECENT_HIGHLIGHT_MAX = 50
 RECENT_HIGHLIGHT_DEFAULT = 5
@@ -63,6 +69,8 @@ def _defaults() -> dict[str, Any]:
             "auto_preview": False,
             "recent_highlight_count": RECENT_HIGHLIGHT_DEFAULT,
             "recent_highlight_mode": "timed",
+            "history_versions": MULTAE_HISTORY_VERSIONS_DEFAULT,
+            "history_days": MULTAE_HISTORY_DAYS_DEFAULT,
         },
         "history": {
             "max_versions": HISTORY_VERSIONS_DEFAULT,
@@ -249,6 +257,23 @@ class Config:
             HISTORY_DAYS_DEFAULT,
         )
 
+        multae = self.data.setdefault("multae", {})
+        if not isinstance(multae, dict):
+            multae = {}
+            self.data["multae"] = multae
+        multae["history_versions"] = _clamp_int(
+            multae.get("history_versions"),
+            MULTAE_HISTORY_VERSIONS_MIN,
+            MULTAE_HISTORY_VERSIONS_MAX,
+            MULTAE_HISTORY_VERSIONS_DEFAULT,
+        )
+        multae["history_days"] = _clamp_int(
+            multae.get("history_days"),
+            MULTAE_HISTORY_DAYS_MIN,
+            MULTAE_HISTORY_DAYS_MAX,
+            MULTAE_HISTORY_DAYS_DEFAULT,
+        )
+
         semantic = self.data.setdefault("semantic", {})
         if semantic.get("backend") not in BACKENDS:
             semantic["backend"] = "local"
@@ -403,6 +428,32 @@ class Config:
             HISTORY_DAYS_MIN,
             HISTORY_DAYS_MAX,
             HISTORY_DAYS_DEFAULT,
+        )
+
+    @property
+    def multae_history_versions(self) -> int:
+        return int(self.data["multae"]["history_versions"])
+
+    @multae_history_versions.setter
+    def multae_history_versions(self, value: int) -> None:
+        self.data["multae"]["history_versions"] = _clamp_int(
+            value,
+            MULTAE_HISTORY_VERSIONS_MIN,
+            MULTAE_HISTORY_VERSIONS_MAX,
+            MULTAE_HISTORY_VERSIONS_DEFAULT,
+        )
+
+    @property
+    def multae_history_days(self) -> int:
+        return int(self.data["multae"]["history_days"])
+
+    @multae_history_days.setter
+    def multae_history_days(self, value: int) -> None:
+        self.data["multae"]["history_days"] = _clamp_int(
+            value,
+            MULTAE_HISTORY_DAYS_MIN,
+            MULTAE_HISTORY_DAYS_MAX,
+            MULTAE_HISTORY_DAYS_DEFAULT,
         )
 
     @property

@@ -46,6 +46,10 @@ PNG = base64.b64decode(
 )
 
 
+def _raise(exc: Exception):
+    raise exc
+
+
 def main() -> int:
     tmp = tempfile.TemporaryDirectory(prefix="multae-view-test-")
     root = Path(tmp.name)
@@ -646,6 +650,83 @@ def main() -> int:
                 check(reader.version == 2, "async save version")
                 check(reader.read_packet(2) == bulk, "async save preserves bytes")
             window._close_tab_now(window.tabs.index(async_tab))
+
+            history_file = root / "history.multae"
+            write_v1_document(
+                history_file,
+                "old " + token_for_index(0) + "\n",
+                [MediaItem(data=PNG, mime="image/png", title="old", role="cover")],
+            )
+            window._open_multae(history_file)
+            history_tab = next(
+                t for t in window.tabs
+                if t.get("multae_path") == str(history_file.resolve())
+            )
+            history_view = history_tab["multae"]
+            history_view._save_text()
+            history_view._source_buffer.set_text("new " + token_for_index(0) + "\n")
+            history_view._save_text()
+            history_versions = window.history.file_versions(history_file)
+            check(bool(history_versions), "multae save creates history snapshot")
+            history_view._history_button.emit("clicked")
+            check(history_view._history_popover is not None,
+                  "history popover is created")
+            check(history_view._history_popover.get_visible(),
+                  "history popover is visible")
+            history_view._history_popover.popdown()
+            if history_versions:
+                restored = None
+                for item in history_versions:
+                    try:
+                        snap_path = window.history.file_snapshot_path(history_file, item["name"])
+                        with MultaeReader(snap_path) as reader:
+                            if b"old " in reader.read_packet(1):
+                                restored = item
+                                break
+                    except Exception:
+                        continue
+                check(restored is not None, "history contains previous body")
+                if restored is not None:
+                    history_view._restore_history_version(restored)
+                    text = history_view._source_buffer.get_text(
+                        history_view._source_buffer.get_start_iter(),
+                        history_view._source_buffer.get_end_iter(),
+                        True,
+                    )
+                    check("old " in text, "restore brings back old body")
+                    check(history_view.reader is not None and len(history_view.reader.packets) == 2,
+                          "restore keeps media packet")
+            window._close_tab_now(window.tabs.index(history_tab))
+
+            fail_file = root / "snapshot-fail.multae"
+            write_v1_document(
+                fail_file,
+                "before " + token_for_index(0) + "\n",
+                [MediaItem(data=PNG, mime="image/png", title="before", role="cover")],
+            )
+            window._open_multae(fail_file)
+            fail_tab = next(
+                t for t in window.tabs
+                if t.get("multae_path") == str(fail_file.resolve())
+            )
+            fail_view = fail_tab["multae"]
+            original_snapshot = window.history.snapshot_file
+            prompts = []
+            old_confirm = window._confirm
+            window.history.snapshot_file = lambda *_a, **_k: (_raise(OSError("no history")))
+            window._confirm = lambda title, message, on_yes, yes="删除": prompts.append((title, message, on_yes, yes))
+            try:
+                fail_view._source_buffer.set_text("after " + token_for_index(0) + "\n")
+                fail_view._save_text()
+            finally:
+                window.history.snapshot_file = original_snapshot
+                window._confirm = old_confirm
+            check(bool(prompts) and "快照" in prompts[0][0],
+                  "snapshot failure asks before saving")
+            with MultaeReader(fail_file) as reader:
+                check(b"before " in reader.read_packet(1),
+                      "cancelled snapshot warning leaves file intact")
+            window._close_tab_now(window.tabs.index(fail_tab))
 
             guard_file = root / "guard-save.multae"
             write_v1_document(

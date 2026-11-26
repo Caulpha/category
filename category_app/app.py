@@ -4846,6 +4846,25 @@ class Window(Gtk.ApplicationWindow):
         hist_hint.set_wrap(True)
         box.append(hist_hint)
 
+        multae_hist_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        multae_hist_row.append(Gtk.Label(label=".multae 历史快照", xalign=0))
+        multae_versions = Gtk.SpinButton.new_with_range(1, 20, 1)
+        multae_versions.set_value(draft.multae_history_versions)
+        multae_versions.set_tooltip_text("每次保存前保留的旧 .multae 版本数")
+        multae_hist_row.append(multae_versions)
+        multae_hist_row.append(Gtk.Label(label="个；保留天数", xalign=0))
+        multae_days = Gtk.SpinButton.new_with_range(1, 90, 1)
+        multae_days.set_value(draft.multae_history_days)
+        multae_hist_row.append(multae_days)
+        box.append(multae_hist_row)
+        multae_hist_hint = Gtk.Label(
+            label="保存前用硬链接保留旧文件；在 Multae 工具栏「历史」里恢复。",
+            xalign=0,
+        )
+        multae_hist_hint.add_css_class("dim-label")
+        multae_hist_hint.set_wrap(True)
+        box.append(multae_hist_hint)
+
         def clear_history(_button=None):
             self._confirm(
                 "清空历史",
@@ -5221,6 +5240,8 @@ class Window(Gtk.ApplicationWindow):
                     view.apply_recent_settings()
             draft.history_max_versions = int(hist_versions.get_value())
             draft.history_max_days = int(hist_days.get_value())
+            draft.multae_history_versions = int(multae_versions.get_value())
+            draft.multae_history_days = int(multae_days.get_value())
             try:
                 draft.save()
             except Exception as exc:
@@ -5236,6 +5257,10 @@ class Window(Gtk.ApplicationWindow):
                 removed = self.history.prune_all(
                     max_versions=draft.history_max_versions,
                     max_days=draft.history_max_days,
+                )
+                removed += self.history.prune_multae_all(
+                    max_versions=draft.multae_history_versions,
+                    max_days=draft.multae_history_days,
                 )
             except Exception as exc:
                 self.status.set_text(f"设置已保存，但历史清理失败：{exc}")
@@ -6014,6 +6039,8 @@ class App(Gtk.Application):
         assert w._normalize_shortcut_input("Ctrl+E") == "<Control>e"
         assert w._normalize_shortcut_input("Ctrl+Shift+R") == "<Shift><Control>r"
         assert w._normalize_shortcut_input("E") is None, "无修饰键的字母不应作为全局快捷键"
+        assert 1 <= w.config.multae_history_versions <= 20
+        assert 1 <= w.config.multae_history_days <= 90
         assert w._shortcut_matches(
             "toggle_editor", Gdk.KEY_e, Gdk.ModifierType.CONTROL_MASK
         ), "默认 Ctrl+E 应匹配展开编辑器"
