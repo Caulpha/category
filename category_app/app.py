@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -34,6 +35,7 @@ from .command_palette import CommandPalette  # noqa: E402
 from .commands import Command, CommandRegistry  # noqa: E402
 from .dialogs import DialogsMixin  # noqa: E402
 from .menus import MenusMixin  # noqa: E402
+from .migrate import apply_migrations  # noqa: E402
 from .directory_actions import DirectoryActionsMixin  # noqa: E402
 from .file_actions import FileActionsMixin  # noqa: E402
 from .page_side import PageSide  # noqa: E402
@@ -1087,6 +1089,7 @@ class App(Gtk.Application):
             app_id = f"{APP_ID}.selftest.t{os.getpid():x}"
         super().__init__(application_id=app_id, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.window: Window | None = None
+        self._startup_failed = False
         self.demo_search = ""
         self._pending_search = ""
         if "--search" in sys.argv:
@@ -1094,7 +1097,40 @@ class App(Gtk.Application):
             if index + 1 < len(sys.argv):
                 self.demo_search = sys.argv[index + 1]
 
+    def _show_startup_error(self, message: str) -> None:
+        window = Gtk.ApplicationWindow(application=self, title="category 无法启动")
+        window.set_default_size(560, 220)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_margin_top(18)
+        box.set_margin_bottom(18)
+        box.set_margin_start(18)
+        box.set_margin_end(18)
+        label = Gtk.Label(label=message, xalign=0, selectable=True, wrap=True)
+        box.append(label)
+        hint = Gtk.Label(
+            label="正常升级请运行：python -m category_app.migrate",
+            xalign=0,
+            selectable=True,
+        )
+        hint.add_css_class("dim-label")
+        box.append(hint)
+        button = Gtk.Button(label="退出")
+        button.set_halign(Gtk.Align.END)
+        button.connect("clicked", lambda _b: self.quit())
+        box.append(button)
+        window.set_child(box)
+        window.present()
+
     def do_activate(self) -> None:
+        if self._startup_failed:
+            return
+        try:
+            with db.connect() as conn:
+                apply_migrations(conn)
+        except Exception as exc:
+            self._startup_failed = True
+            self._show_startup_error(f"数据库初始化失败：{exc}")
+            return
         if self.window is None:
             self.window = Window(self)
         self.window.load_plugins()
@@ -1214,22 +1250,24 @@ class App(Gtk.Application):
         dlg = w._add_dialog("relation", 1)
         assert dlg is not None
         dlg.close()
-        assert w.config.opener_for("text/markdown", ".md") is None
-        w.config.set_opener("md", "code")
-        assert (w.config.opener_for("text/markdown", ".md") or {}).get("command") == "code"
-        w.config.remove_opener("md")
-        w.config.add_opener("md", "true")
-        w.config.add_opener("md", "false")
-        assert [x["command"] for x in w.config.openers_for("text/markdown", ".md")] == ["true", "false"]
-        w.config.move_opener(0, 1)
-        assert [x["command"] for x in w.config.openers_for("text/markdown", ".md")] == ["false", "true"]
-        indices = [i for i, x in enumerate(w.config.data["openers"]) if x["mime"] == "md"]
-        assert w._reorder_opener_drop(w.config, "md", indices[1], indices[0], False)
-        assert [x["command"] for x in w.config.openers_for("text/markdown", ".md")] == ["true", "false"]
-        w.config.add_opener_group("empty-test")
-        assert "empty-test" in w.config.opener_keys()
-        w.config.remove_opener("md")
-        assert "md" in w.config.opener_keys()
+        with tempfile.TemporaryDirectory() as opener_tmp:
+            test_config = cfg.Config(Path(opener_tmp) / "config.json")
+            assert test_config.opener_for("text/markdown", ".md") is None
+            test_config.set_opener("md", "code")
+            assert (test_config.opener_for("text/markdown", ".md") or {}).get("command") == "code"
+            test_config.remove_opener("md")
+            test_config.add_opener("md", "true")
+            test_config.add_opener("md", "false")
+            assert [x["command"] for x in test_config.openers_for("text/markdown", ".md")] == ["true", "false"]
+            test_config.move_opener(0, 1)
+            assert [x["command"] for x in test_config.openers_for("text/markdown", ".md")] == ["false", "true"]
+            indices = [i for i, x in enumerate(test_config.data["openers"]) if x["mime"] == "md"]
+            assert w._reorder_opener_drop(test_config, "md", indices[1], indices[0], False)
+            assert [x["command"] for x in test_config.openers_for("text/markdown", ".md")] == ["true", "false"]
+            test_config.add_opener_group("empty-test")
+            assert "empty-test" in test_config.opener_keys()
+            test_config.remove_opener("md")
+            assert "md" in test_config.opener_keys()
         try:
             cfg.normalize_opener_key("bad key")
             raise AssertionError("非法 opener 键应被拒绝")

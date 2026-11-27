@@ -2,7 +2,7 @@
 
 单机单用户的知识库：文件、标签、关系，以及由它们派生的目录与虚目录。
 
-当前是**重建版**：旧实现（expdb / category 第一版）已全部移除，数据库为空。
+当前是**重建版**：旧实现（expdb / category 第一版）已全部移除；库结构由 versioned migration 创建。
 设计与契约先于代码：
 
 - `GUI.md` —— 界面与交互设计，以它为准。
@@ -16,9 +16,20 @@
 |---|---|
 | 语言 | Python 3.12 |
 | 界面 | GTK 4（PyGObject） |
-| 数据库 | PostgreSQL 16，库名 `category`（空库） |
+| 数据库 | PostgreSQL 16，库名 `category`，结构由迁移管理 |
 | 应用状态 | `~/.config/category/config.json`，`CATEGORY_CONFIG` 可覆盖 |
 | 语义向量 | LanceDB（可选依赖，未安装时自动降级） |
+
+## 数据库迁移
+
+启动时会自动应用 `migrations/` 下的迁移；也可以手动运行：
+
+```bash
+python3 -m category_app.migrate
+python3 -m category_app.migrate --status
+```
+
+已应用的版本和校验和记录在 `category.schema_migrations`。修改已应用的迁移会被拒绝，新的结构变更请新增一个 `NNN_name.sql`，不要修改旧文件。`schema.sql` 只是首次安装入口；`schema_reset.sql` 会删除整个 schema，**只用于可丢弃的本地库**。
 
 ## 语义搜索（可选）
 
