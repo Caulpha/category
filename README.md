@@ -89,7 +89,10 @@ python3 tools/test_history.py                                        # 快照/�
 python3 tools/test_multae.py                                         # .multae 容器读写/损坏检测/CLI 断言
 xvfb-run -a .venv/bin/python tools/test_multae_view.py               # .multae 标签页冒烟测试
 python3 tools/test_plugins.py                                        # 插件 API/命令命名空间/失败隔离
+.venv/bin/python -m pytest -q                                       # 纯逻辑单测（无需 GTK/数据库）
 ```
+
+`pytest.ini` + `tests/` 是纯逻辑测试层，CI 用 `.github/workflows/tests.yml` 跑这一层；依赖见 `requirements-dev.txt`。需要 GTK/WebKit/PostgreSQL 的验收脚本仍按上面的命令在开发机运行。
 
 ## 基线
 
