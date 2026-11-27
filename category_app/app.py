@@ -1369,7 +1369,10 @@ class App(Gtk.Application):
         assert len(merged_files) == 1, "同一文件应合并为一条结果"
         assert merged_files[2]["badges"] == ["匹配", "语义匹配 50.0%"], merged_files[2]["badges"]
         sample_basic = {
-            "files": [{"file_id": 1, "original_name": "a.md", "rel_path": "a.md"}],
+            "files": [
+                {"file_id": 1, "original_name": "a.md", "rel_path": "a.md"},
+                {"file_id": 2, "original_name": "b.md", "rel_path": "b.md"},
+            ],
             "tags_name": [],
             "tags_info": [],
         }
@@ -1425,6 +1428,12 @@ class App(Gtk.Application):
         assert file_button.has_css_class("batch-selected"), "选中的结果条目没有高亮"
         assert w._result_batch_actions["files"].get_label() == "删除文件 (1)"
         assert w._result_batch_actions["tags"].get_sensitive() is False
+        assert len(w._result_batch_order) >= 2, "拖动范围需要至少两个结果"
+        w._batch_drag_anchor = w._result_batch_order[0]
+        w._batch_drag_base = set()
+        w._apply_batch_range("result", w._result_batch_order[1])
+        assert w._result_batch_order[0] in w._result_batch_selected
+        assert w._result_batch_order[1] in w._result_batch_selected, "拖动范围没有选中相邻结果"
         assert w._on_app_shortcut(w._shortcut_controller, Gdk.KEY_Escape, 0, 0)
         assert not w._result_batch_mode, "Esc 没有退出搜索结果批量删除模式"
         assert not w._result_batch_selected, "退出后搜索结果选择未清空"
@@ -1644,6 +1653,12 @@ class App(Gtk.Application):
         w._set_tree_batch_selected(sibling, True)
         assert len(w._tree_batch_selected) == 3, "批量删除选择状态不正确"
         assert w.tree_bulk_button.get_label() == "删除所选 (3)", "批量删除按钮没有显示选择数"
+        assert len(w._tree_batch_order) >= 2, "拖动范围需要至少两个搜索节点"
+        w._batch_drag_anchor = w._tree_batch_order[-2]
+        w._batch_drag_base = set()
+        w._apply_batch_range("tree", w._tree_batch_order[-1])
+        assert w._tree_batch_order[-2] in w._tree_batch_selected
+        assert w._tree_batch_order[-1] in w._tree_batch_selected, "拖动范围没有选中相邻搜索节点"
         assert w._on_app_shortcut(w._shortcut_controller, Gdk.KEY_Escape, 0, 0)
         assert not w._tree_batch_mode, "Esc 没有退出搜索树批量删除模式"
         assert not w._tree_batch_selected, "退出批量删除后选择未清空"

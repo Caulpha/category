@@ -83,10 +83,19 @@ class SearchPageMixin:
         self.current_search_node: dict[str, Any] | None = None
         self._tree_batch_mode = False
         self._tree_batch_selected: set[str] = set()
+        self._tree_batch_order: list[str] = []
+        self._tree_batch_buttons: dict[str, Gtk.ToggleButton] = {}
         self._result_batch_mode = False
         self._result_batch_selected: set[tuple[str, int]] = set()
+        self._result_batch_order: list[tuple[str, int]] = []
         self._result_chip_buttons: dict[tuple[str, int], Gtk.Button] = {}
         self._result_batch_actions: dict[str, Gtk.Button] = {}
+        self._batch_drag_kind: str | None = None
+        self._batch_drag_host: Gtk.Widget | None = None
+        self._batch_drag_start: tuple[float, float] = (0.0, 0.0)
+        self._batch_drag_anchor: str | tuple[str, int] | None = None
+        self._batch_drag_base: set[Any] = set()
+        self._syncing_batch_selection = False
         self.tree_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         tree_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         self.tree_title = Gtk.Label(label="搜索树", xalign=0)
@@ -95,7 +104,7 @@ class SearchPageMixin:
         tree_head.append(self.tree_title)
         self.tree_bulk_button = Gtk.Button(label="批量删除")
         self.tree_bulk_button.add_css_class("flat")
-        self.tree_bulk_button.set_tooltip_text("批量删除搜索树节点，不影响文件或标签")
+        self.tree_bulk_button.set_tooltip_text("批量删除搜索树节点；进入后可点击或拖动范围选择")
         self.tree_bulk_button.connect("clicked", lambda _b: self._on_tree_bulk_clicked())
         tree_head.append(self.tree_bulk_button)
         self.tree_batch_exit = Gtk.Button(label="退出")
@@ -110,6 +119,7 @@ class SearchPageMixin:
         tree_scroll.set_vexpand(True)
         tree_scroll.set_child(self.tree_box)
         page.append(tree_scroll)
+        self._tree_batch_drag = self._attach_batch_drag(self.tree_box, "tree")
         self._render_search_tree()
         self._search_root = page
         return page
@@ -161,6 +171,8 @@ class SearchPageMixin:
             child = nxt
 
         self._update_tree_batch_controls()
+        self._tree_batch_order = []
+        self._tree_batch_buttons = {}
 
         def walk(nodes: list[dict[str, Any]], depth: int) -> None:
             for node in nodes:
@@ -177,10 +189,13 @@ class SearchPageMixin:
                     toggle.add_css_class("batch-row")
                     toggle.set_hexpand(True)
                     toggle.set_halign(Gtk.Align.FILL)
-                    toggle.set_active(str(node.get("id", "")) in self._tree_batch_selected)
+                    node_id = str(node.get("id", ""))
+                    toggle.set_active(node_id in self._tree_batch_selected)
                     toggle.connect(
                         "toggled", lambda b, n=node: self._on_tree_batch_toggled(b, n)
                     )
+                    self._tree_batch_order.append(node_id)
+                    self._tree_batch_buttons[node_id] = toggle
                     row.append(toggle)
                     self.tree_box.append(row)
                     if children:
@@ -254,16 +269,18 @@ class SearchPageMixin:
         if not self.search_nodes:
             self.status.set_text("搜索树为空")
             return
+        self._reset_batch_drag()
         self._tree_batch_mode = True
         self._tree_batch_selected.clear()
         self._render_search_tree()
-        self.status.set_text("批量删除：点击节点选中，再点“删除所选”；Esc 退出")
+        self.status.set_text("批量删除：点击或拖动节点选中，再点“删除所选”；Esc 退出")
 
     def _exit_tree_batch_mode(self, *, message: str | None = "已退出批量删除") -> None:
         if not self._tree_batch_mode:
             return
         self._tree_batch_mode = False
         self._tree_batch_selected.clear()
+        self._reset_batch_drag()
         self._render_search_tree()
         if message is not None:
             self.status.set_text(message)
@@ -286,6 +303,8 @@ class SearchPageMixin:
             self.tree_title.set_text("搜索树")
 
     def _on_tree_batch_toggled(self, button: Gtk.ToggleButton, node: dict[str, Any]) -> None:
+        if getattr(self, "_syncing_batch_selection", False):
+            return
         self._set_tree_batch_selected(node, button.get_active())
 
     def _set_tree_batch_selected(self, node: dict[str, Any], selected: bool) -> None:
@@ -299,7 +318,142 @@ class SearchPageMixin:
         if count:
             self.status.set_text(f"已选择 {count} 个搜索节点；再点“删除所选”")
         else:
-            self.status.set_text("未选择节点；点击条目选择，Esc 退出")
+            self.status.set_text("未选择节点；点击或拖动条目选择，Esc 退出")
+
+    def _attach_batch_drag(self, host: Gtk.Widget, kind: str) -> Gtk.GestureDrag:
+        drag = Gtk.GestureDrag()
+        drag.set_button(1)
+        drag.connect(
+            "drag-begin",
+            lambda _g, x, y: self._on_batch_drag_begin(kind, host, x, y),
+        )
+        drag.connect(
+            "drag-update",
+            lambda _g, dx, dy: self._on_batch_drag_update(kind, dx, dy),
+        )
+        drag.connect("drag-end", lambda _g, _dx, _dy: self._on_batch_drag_end(kind))
+        host.add_controller(drag)
+        return drag
+
+    def _reset_batch_drag(self) -> None:
+        self._batch_drag_kind = None
+        self._batch_drag_host = None
+        self._batch_drag_start = (0.0, 0.0)
+        self._batch_drag_anchor = None
+        self._batch_drag_base = set()
+
+    def _batch_key_at(
+        self,
+        kind: str,
+        host: Gtk.Widget,
+        x: float,
+        y: float,
+    ) -> str | tuple[str, int] | None:
+        mapping = (
+            self._tree_batch_buttons
+            if kind == "tree"
+            else self._result_chip_buttons
+        )
+        widget = host.pick(float(x), float(y), Gtk.PickFlags.DEFAULT)
+        while widget is not None:
+            for key, button in mapping.items():
+                if widget is button:
+                    return key
+            if widget is host:
+                break
+            widget = widget.get_parent()
+        return None
+
+    def _on_batch_drag_begin(
+        self,
+        kind: str,
+        host: Gtk.Widget,
+        x: float,
+        y: float,
+    ) -> None:
+        if kind == "tree" and not self._tree_batch_mode:
+            return
+        if kind == "result" and not self._result_batch_mode:
+            return
+        key = self._batch_key_at(kind, host, x, y)
+        if key is None:
+            return
+        self._batch_drag_kind = kind
+        self._batch_drag_host = host
+        self._batch_drag_start = (float(x), float(y))
+        self._batch_drag_anchor = key
+        selected = (
+            self._tree_batch_selected
+            if kind == "tree"
+            else self._result_batch_selected
+        )
+        self._batch_drag_base = set(selected)
+        self._apply_batch_range(kind, key)
+
+    def _on_batch_drag_update(self, kind: str, dx: float, dy: float) -> None:
+        if self._batch_drag_kind != kind or self._batch_drag_host is None:
+            return
+        x = self._batch_drag_start[0] + dx
+        y = self._batch_drag_start[1] + dy
+        key = self._batch_key_at(kind, self._batch_drag_host, x, y)
+        if key is not None:
+            self._apply_batch_range(kind, key)
+
+    def _on_batch_drag_end(self, kind: str) -> None:
+        if self._batch_drag_kind == kind:
+            self._reset_batch_drag()
+
+    def _apply_batch_range(
+        self,
+        kind: str,
+        current: str | tuple[str, int],
+    ) -> None:
+        order = (
+            self._tree_batch_order
+            if kind == "tree"
+            else self._result_batch_order
+        )
+        anchor = self._batch_drag_anchor
+        if anchor is None:
+            return
+        try:
+            left = order.index(anchor)
+            right = order.index(current)
+        except ValueError:
+            return
+        start, end = sorted((left, right))
+        selected = set(self._batch_drag_base)
+        selected.update(order[start : end + 1])
+        if kind == "tree":
+            self._sync_tree_batch_selection(selected)
+        else:
+            self._sync_result_batch_selection(selected)
+
+    def _sync_tree_batch_selection(self, selected: set[str]) -> None:
+        self._tree_batch_selected = set(selected)
+        self._syncing_batch_selection = True
+        try:
+            for node_id, button in self._tree_batch_buttons.items():
+                active = node_id in self._tree_batch_selected
+                if button.get_active() != active:
+                    button.set_active(active)
+        finally:
+            self._syncing_batch_selection = False
+        self._update_tree_batch_controls()
+        count = len(self._tree_batch_selected)
+        if count:
+            self.status.set_text(f"已选择 {count} 个搜索节点；再点“删除所选”")
+        else:
+            self.status.set_text("未选择节点；点击或拖动条目选择，Esc 退出")
+
+    def _sync_result_batch_selection(self, selected: set[tuple[str, int]]) -> None:
+        self._result_batch_selected = set(selected)
+        self._update_result_batch_controls()
+        count = len(self._result_batch_selected)
+        if count:
+            self.status.set_text(f"已选择 {count} 个结果；再点“删除关系/文件/标签”")
+        else:
+            self.status.set_text("未选择结果；点击或拖动条目选择，Esc 退出")
 
     def _delete_tree_batch_selection(self) -> None:
         chosen = self._selected_tree_nodes()
@@ -996,16 +1150,18 @@ class SearchPageMixin:
         if not getattr(self, "_result_chip_buttons", None):
             self.status.set_text("没有可批量删除的结果")
             return
+        self._reset_batch_drag()
         self._result_batch_mode = True
         self._result_batch_selected.clear()
         self._update_result_batch_controls()
-        self.status.set_text("批量删除：点击结果条目选择；Esc 退出")
+        self.status.set_text("批量删除：点击或拖动结果条目选择；Esc 退出")
 
     def _exit_result_batch_mode(self, *, message: str | None = "已退出批量删除") -> None:
         if not getattr(self, "_result_batch_mode", False):
             return
         self._result_batch_mode = False
         self._result_batch_selected.clear()
+        self._reset_batch_drag()
         self._update_result_batch_controls()
         if message is not None:
             self.status.set_text(message)
@@ -1180,6 +1336,9 @@ class SearchPageMixin:
         target.set_margin_end(12)
         target.set_margin_top(8)
         target.set_margin_bottom(10)
+        self._result_batch_order = []
+        self._reset_batch_drag()
+        self._result_batch_drag = self._attach_batch_drag(target, "result")
         q = self.search_entry.get_text().strip()
         sem_files = [h for h in semantic_hits if h.get("kind") == "file"]
         sem_names = [h for h in semantic_hits if h.get("kind") == "tag_name"]
@@ -1222,6 +1381,11 @@ class SearchPageMixin:
             (int(tid), entry["name"]) for tid, entry in tag_entries.items()
         ]
         self._batch_items = {"files": file_batch, "tags": tag_batch}
+        batch_keys = {
+            ("file", int(fid)) for fid, _name in file_batch
+        } | {
+            ("tag", int(tid)) for tid, _name in tag_batch
+        }
         # A re-render replaces every chip; any old selection is no longer valid.
         self._result_batch_mode = False
         self._result_batch_selected.clear()
@@ -1236,7 +1400,7 @@ class SearchPageMixin:
             batch_bar.append(self._result_batch_label)
             self._result_batch_toggle = Gtk.Button(label="批量删除")
             self._result_batch_toggle.add_css_class("flat")
-            self._result_batch_toggle.set_tooltip_text("进入批量删除模式，点击结果条目选择")
+            self._result_batch_toggle.set_tooltip_text("进入批量删除模式，点击或拖动结果条目选择")
             self._result_batch_toggle.connect(
                 "clicked", lambda _b: self._enter_result_batch_mode()
             )
@@ -1339,6 +1503,8 @@ class SearchPageMixin:
                 if kind and entity_id is not None:
                     key = (str(kind), int(entity_id))
                     self._result_chip_buttons[key] = btn
+                    if key in batch_keys:
+                        self._result_batch_order.append(key)
                     right = Gtk.GestureClick()
                     right.set_button(3)
                     right.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
