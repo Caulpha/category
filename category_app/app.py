@@ -1519,6 +1519,10 @@ class App(Gtk.Application):
         for n in range(20):
             w._open_tag(100 + n)
         assert len(w.tabs) <= 15, "标签页超过上限"
+        # Keep this assertion independent of whether a local semantic model
+        # happens to be cached on the machine running the self-test.
+        w.config.data.setdefault("semantic", {})["enabled"] = False
+        w._refresh_semantic_state()
         assert not w.semantic_star.get_sensitive()
         assert "不可用" in (w.semantic_star.get_tooltip_text() or "")
         if len(w.tabs) >= 15:
