@@ -3,8 +3,9 @@
 The graph answers one question: "what is directly around this file or tag?"
 It is rendered as SVG in a WebView, which keeps the right pane lightweight and
 gives us the same hover/tooltip behaviour as the rest of the app.  Nodes are
-laid out on a single ring; no force-directed movement and no general graph
-editor.
+small circles with compact labels, laid out on one or two rings; the SVG is
+pannable and can be zoomed over a wide range.  No force-directed movement and
+no general graph editor.
 """
 
 from __future__ import annotations
@@ -24,12 +25,14 @@ from . import db, service  # noqa: E402
 
 _MAX_NODES = 24
 _MAX_EDGES = 60
-_NODE_WIDTH = 112
-_NODE_HEIGHT = 28
-_CENTER_WIDTH = 124
-_CENTER_HEIGHT = 32
+_NODE_RADIUS = 6.0
+_CENTER_RADIUS = 10.0
+_RING_SINGLE = 96.0
+_RING_OUTER = 104.0
+_RING_INNER = 66.0
 _VIEW_WIDTH = 320
 _VIEW_HEIGHT = 280
+_LABEL_LIMIT = 7
 
 
 @dataclass(frozen=True)
@@ -103,13 +106,13 @@ class GraphView(Gtk.Box):
         self._webview.set_vexpand(True)
         self._webview.set_size_request(-1, 190)
         self._webview.set_background_color(Gdk.RGBA(0, 0, 0, 0))
-        self._webview.set_tooltip_text("悬停连线查看关系标签和备注")
+        self._webview.set_tooltip_text("滚轮缩放、拖动平移；悬停连线查看关系标签和备注")
         self.append(self._webview)
 
         self._hint = Gtk.Label(xalign=0)
         self._hint.add_css_class("dim-label")
         self._hint.set_wrap(True)
-        self._hint.set_text("悬停连线查看关系标签和备注")
+        self._hint.set_text("滚轮缩放、拖动平移；悬停连线查看关系标签和备注")
         self.append(self._hint)
 
         self._show_empty("当前页面没有关系图")
@@ -202,9 +205,13 @@ class GraphView(Gtk.Box):
         self._mode_grid.set_visible(is_tag)
         self._sync_modes()
         if is_tag:
-            self._hint.set_text("悬停连线查看关系标签和备注；可切换出边、入边、融合或关系视图")
+            self._hint.set_text(
+                "滚轮缩放、拖动平移；可切换出边、入边、融合或关系视图；悬停连线查看关系标签和备注"
+            )
         else:
-            self._hint.set_text("箭头方向表示关系方向；悬停连线查看关系标签和备注")
+            self._hint.set_text(
+                "箭头方向表示关系方向；滚轮缩放、拖动平移；悬停连线查看关系标签和备注"
+            )
         self._render()
 
     def _sync_modes(self) -> None:
@@ -237,12 +244,13 @@ class GraphView(Gtk.Box):
             self._webview.load_html(self._page(body), "about:blank")
             return
 
-        rects = self._layout()
+        circles = self._layout()
         parts = [
+            '<div id="viewport"><div id="canvas">',
             f'<svg viewBox="0 0 {_VIEW_WIDTH} {_VIEW_HEIGHT}" '
             'preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">',
             "<defs><marker id=\"arrow\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" "
-            "markerWidth=\"6\" markerHeight=\"6\" orient=\"auto-start-reverse\">"
+            "markerWidth=\"5\" markerHeight=\"5\" orient=\"auto-start-reverse\">"
             '<path d="M 0 0 L 10 5 L 0 10 z" fill="#8a8a8a"/></marker></defs>',
         ]
         pair_count: dict[tuple[str, str], int] = {}
@@ -254,8 +262,8 @@ class GraphView(Gtk.Box):
             pair = tuple(sorted((edge.src, edge.dst)))
             index = pair_index.get(pair, 0)
             pair_index[pair] = index + 1
-            offset = (index - (pair_count[pair] - 1) / 2) * 5.0
-            geometry = self._edge_geometry(edge, rects, offset)
+            offset = (index - (pair_count[pair] - 1) / 2) * 4.0
+            geometry = self._edge_geometry(edge, circles, offset)
             if geometry is None:
                 continue
             x1, y1, x2, y2 = geometry
@@ -269,23 +277,37 @@ class GraphView(Gtk.Box):
                 f'x2="{x2:.1f}" y2="{y2:.1f}"/>'
                 "</g>"
             )
+        center_y = _VIEW_HEIGHT / 2
         for node in self._nodes:
-            rect = rects.get(node.key)
-            if rect is None:
+            circle = circles.get(node.key)
+            if circle is None:
                 continue
-            x, y, w, h = rect
+            x, y, radius = circle
             cls = "node center" if node.center else f"node {node.kind}"
-            label = self._shorten_label(node.label)
+            label = self._shorten_label(
+                node.label, 10 if node.center else _LABEL_LIMIT
+            )
             full = html.escape(node.label, quote=True)
+            if y < center_y:
+                label_y = max(10.0, y - radius - 5.0)
+            else:
+                label_y = min(_VIEW_HEIGHT - 3.0, y + radius + 11.0)
             parts.append(
                 f'<g class="{cls}"><title>{full}</title>'
-                f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="7"/>'
-                f'<text x="{x + w / 2:.1f}" y="{y + h / 2 + 4:.1f}">{html.escape(label)}</text>'
+                f'<circle class="ball" cx="{x:.1f}" cy="{y:.1f}" r="{radius:.1f}"/>'
+                f'<text class="label" x="{x:.1f}" y="{label_y:.1f}">'
+                f"{html.escape(label)}</text>"
                 "</g>"
             )
-        parts.append("</svg>")
+        parts.append("</svg></div></div>")
         parts.append(
             '<div id="tip" class="tip"></div>'
+            '<div class="zoom-controls" aria-label="图谱缩放">'
+            '<button type="button" data-zoom="out" title="缩小">−</button>'
+            '<span id="zoom-value">100%</span>'
+            '<button type="button" data-zoom="in" title="放大">+</button>'
+            '<button type="button" data-zoom="reset" title="恢复 1:1">1:1</button>'
+            "</div>"
             "<script>"
             "const tip=document.getElementById('tip');"
             "document.querySelectorAll('.edge').forEach(function(g){"
@@ -309,26 +331,92 @@ class GraphView(Gtk.Box):
             "    tip.style.display='none'; g.classList.remove('hover');"
             "  });"
             "});"
+            "const vp=document.getElementById('viewport');"
+            "const canvas=document.getElementById('canvas');"
+            "const zoomValue=document.getElementById('zoom-value');"
+            "let scale=1,tx=0,ty=0;"
+            "function clampScale(v){return Math.min(8,Math.max(0.25,v));}"
+            "function apply(){canvas.style.transform='translate('+tx+'px,'+ty+'px) scale('+scale+')';"
+            "  zoomValue.textContent=Math.round(scale*100)+'%';}"
+            "function zoomAt(clientX,clientY,factor){"
+            "  const next=clampScale(scale*factor);"
+            "  if(next===scale)return;"
+            "  const r=vp.getBoundingClientRect();"
+            "  const x=clientX-r.left,y=clientY-r.top,k=next/scale;"
+            "  tx=x-(x-tx)*k; ty=y-(y-ty)*k; scale=next; apply();"
+            "}"
+            "vp.addEventListener('wheel',function(e){"
+            "  e.preventDefault();"
+            "  zoomAt(e.clientX,e.clientY,e.deltaY<0?1.18:1/1.18);"
+            "},{passive:false});"
+            "let drag=null;"
+            "vp.addEventListener('pointerdown',function(e){"
+            "  if(e.button!==0||e.target.closest('.edge')||e.target.closest('.zoom-controls'))return;"
+            "  drag={x:e.clientX,y:e.clientY,tx:tx,ty:ty};"
+            "  vp.setPointerCapture(e.pointerId); vp.classList.add('dragging');"
+            "});"
+            "vp.addEventListener('pointermove',function(e){"
+            "  if(!drag)return;"
+            "  tx=drag.tx+(e.clientX-drag.x); ty=drag.ty+(e.clientY-drag.y); apply();"
+            "});"
+            "function endDrag(e){"
+            "  if(!drag)return; drag=null; vp.classList.remove('dragging');"
+            "  try{vp.releasePointerCapture(e.pointerId);}catch(_){ }"
+            "}"
+            "vp.addEventListener('pointerup',endDrag);"
+            "vp.addEventListener('pointercancel',endDrag);"
+            "vp.addEventListener('dblclick',function(e){"
+            "  if(e.target.closest('.edge'))return;"
+            "  scale=1;tx=0;ty=0;apply();"
+            "});"
+            "document.querySelectorAll('[data-zoom]').forEach(function(btn){"
+            "  btn.addEventListener('click',function(e){"
+            "    e.stopPropagation();"
+            "    const r=vp.getBoundingClientRect();"
+            "    const x=r.left+r.width/2,y=r.top+r.height/2;"
+            "    const action=btn.dataset.zoom;"
+            "    if(action==='in')zoomAt(x,y,1.6);"
+            "    else if(action==='out')zoomAt(x,y,1/1.6);"
+            "    else{scale=1;tx=0;ty=0;apply();}"
+            "  });"
+            "});"
+            "apply();"
             "</script>"
         )
-        self._webview.load_html(self._page("".join(parts)), "about:blank")
+        self._webview.load_html(self._page("".join(parts), show_zoom=True), "about:blank")
 
-    def _page(self, body: str) -> str:
+    def _page(self, body: str, *, show_zoom: bool = False) -> str:
+        zoom = (
+            "#viewport{position:relative;width:100vw;height:100vh;overflow:hidden;cursor:grab;"
+            "touch-action:none;user-select:none;}"
+            "#viewport.dragging{cursor:grabbing;}"
+            "#canvas{position:absolute;inset:0;transform-origin:0 0;will-change:transform;}"
+            "svg{display:block;width:100%;height:100%;}"
+            ".zoom-controls{position:fixed;right:6px;top:6px;display:flex;align-items:center;"
+            "gap:2px;z-index:10;background:rgba(255,255,255,.86);border-radius:6px;"
+            "padding:2px;box-shadow:0 1px 3px rgba(0,0,0,.18);}"
+            ".zoom-controls button{border:0;background:transparent;color:#333;"
+            "font-size:13px;line-height:1;padding:4px 6px;border-radius:4px;cursor:pointer;}"
+            ".zoom-controls button:hover{background:rgba(0,0,0,.08);}"
+            "#zoom-value{font-size:9px;color:#666;min-width:30px;text-align:center;}"
+            if show_zoom
+            else ""
+        )
         return (
             "<!doctype html><html><head><meta charset='utf-8'>"
             "<style>"
-            "html,body{margin:0;padding:0;background:transparent;overflow:hidden;"
+            "html,body{margin:0;padding:0;height:100%;background:transparent;overflow:hidden;"
             "font-family:sans-serif;color:#1b1b1b;}"
             "svg{display:block;width:100vw;height:100vh;}"
-            ".edge-line{stroke:#8a8a8a;stroke-width:1.4;fill:none;"
+            ".edge-line{stroke:#8a8a8a;stroke-width:1.3;fill:none;"
             "marker-end:url(#arrow);}"
             ".edge-hit{stroke:transparent;stroke-width:14;fill:none;cursor:pointer;}"
-            ".edge.hover .edge-line{stroke:#2170c9;stroke-width:2.6;}"
-            ".node rect{fill:#f3f3f3;stroke:#9a9a9a;stroke-width:1.2;}"
-            ".node.tag rect{fill:#edf7f0;stroke:#5a9a72;}"
-            ".node.center rect{fill:#e6f0fb;stroke:#2170c9;stroke-width:1.8;}"
-            ".node text{font-size:10.5px;fill:#1b1b1b;text-anchor:middle;}"
-            ".node.center text{font-size:11.5px;font-weight:600;}"
+            ".edge.hover .edge-line{stroke:#2170c9;stroke-width:2.4;}"
+            ".node circle{fill:#f5f5f5;stroke:#8d8d8d;stroke-width:1.1;}"
+            ".node.tag circle{fill:#edf7f0;stroke:#5a9a72;}"
+            ".node.center circle{fill:#e6f0fb;stroke:#2170c9;stroke-width:1.6;}"
+            ".node text{font-size:8px;fill:#444;text-anchor:middle;pointer-events:none;}"
+            ".node.center text{font-size:9.5px;font-weight:600;fill:#1b1b1b;}"
             ".empty{display:flex;align-items:center;justify-content:center;"
             "height:100vh;color:#6b6b6b;font-size:12px;padding:8px;box-sizing:border-box;"
             "text-align:center;}"
@@ -336,56 +424,49 @@ class GraphView(Gtk.Box):
             "padding:6px 8px;border-radius:6px;background:rgba(24,24,24,.92);"
             "color:#fff;font-size:11px;line-height:1.35;white-space:pre-line;"
             "pointer-events:none;}"
-            "</style></head><body>" + body + "</body></html>"
+            + zoom
+            + "</style></head><body>"
+            + body
+            + "</body></html>"
         )
 
-    def _layout(self) -> dict[str, tuple[float, float, float, float]]:
+    def _layout(self) -> dict[str, tuple[float, float, float]]:
         center_node = next((node for node in self._nodes if node.key == self._center), None)
         others = [node for node in self._nodes if center_node is None or node.key != center_node.key]
-        rects: dict[str, tuple[float, float, float, float]] = {}
+        circles: dict[str, tuple[float, float, float]] = {}
+        cx, cy = _VIEW_WIDTH / 2, _VIEW_HEIGHT / 2
         if center_node is not None:
-            w = _CENTER_WIDTH
-            h = _CENTER_HEIGHT
-            cx, cy = _VIEW_WIDTH / 2, _VIEW_HEIGHT / 2
-            rects[center_node.key] = (cx - w / 2, cy - h / 2, w, h)
-            rx = _VIEW_WIDTH / 2 - _NODE_WIDTH / 2 - 6
-            ry = _VIEW_HEIGHT / 2 - _NODE_HEIGHT / 2 - 6
-            count = len(others)
-            for index, node in enumerate(others):
-                angle = -math.pi / 2 + 2 * math.pi * index / max(1, count)
-                px = cx + rx * math.cos(angle)
-                py = cy + ry * math.sin(angle)
-                rects[node.key] = self._clamped_rect(px, py, _NODE_WIDTH, _NODE_HEIGHT)
+            circles[center_node.key] = (cx, cy, _CENTER_RADIUS)
+        if len(others) <= 10:
+            rings = [(_RING_SINGLE if center_node is not None else _RING_OUTER, others)]
         else:
-            count = len(others)
-            cx, cy = _VIEW_WIDTH / 2, _VIEW_HEIGHT / 2
-            rx = _VIEW_WIDTH / 2 - _NODE_WIDTH / 2 - 6
-            ry = _VIEW_HEIGHT / 2 - _NODE_HEIGHT / 2 - 6
-            for index, node in enumerate(others):
-                angle = -math.pi / 2 + 2 * math.pi * index / max(1, count)
-                px = cx + rx * math.cos(angle)
-                py = cy + ry * math.sin(angle)
-                rects[node.key] = self._clamped_rect(px, py, _NODE_WIDTH, _NODE_HEIGHT)
-        return rects
-
-    @staticmethod
-    def _clamped_rect(px: float, py: float, w: float, h: float) -> tuple[float, float, float, float]:
-        x = min(max(4.0, px - w / 2), max(4.0, _VIEW_WIDTH - w - 4))
-        y = min(max(4.0, py - h / 2), max(4.0, _VIEW_HEIGHT - h - 4))
-        return x, y, w, h
+            rings = [
+                (_RING_OUTER, others[0::2]),
+                (_RING_INNER, others[1::2]),
+            ]
+        for radius, group in rings:
+            count = max(1, len(group))
+            for index, node in enumerate(group):
+                angle = -math.pi / 2 + 2 * math.pi * index / count
+                if radius == _RING_INNER and len(rings) > 1:
+                    angle += 0.18
+                x = cx + radius * math.cos(angle)
+                y = cy + radius * math.sin(angle)
+                circles[node.key] = (x, y, _NODE_RADIUS)
+        return circles
 
     def _edge_geometry(
         self,
         edge: _Edge,
-        rects: dict[str, tuple[float, float, float, float]],
+        circles: dict[str, tuple[float, float, float]],
         offset: float,
     ) -> tuple[float, float, float, float] | None:
-        src = rects.get(edge.src)
-        dst = rects.get(edge.dst)
+        src = circles.get(edge.src)
+        dst = circles.get(edge.dst)
         if src is None or dst is None:
             return None
-        sx, sy = src[0] + src[2] / 2, src[1] + src[3] / 2
-        dx, dy = dst[0] + dst[2] / 2, dst[1] + dst[3] / 2
+        sx, sy = src[0], src[1]
+        dx, dy = dst[0], dst[1]
         if abs(dx - sx) < 0.001 and abs(dy - sy) < 0.001:
             return None
         x1, y1 = self._border_point(src, dx, dy)
@@ -402,15 +483,14 @@ class GraphView(Gtk.Box):
 
     @staticmethod
     def _border_point(
-        rect: tuple[float, float, float, float], tx: float, ty: float
+        circle: tuple[float, float, float], tx: float, ty: float
     ) -> tuple[float, float]:
-        x, y, w, h = rect
-        cx, cy = x + w / 2, y + h / 2
+        cx, cy, radius = circle
         dx, dy = tx - cx, ty - cy
-        if abs(dx) < 0.001 and abs(dy) < 0.001:
+        length = math.hypot(dx, dy)
+        if length < 0.001:
             return cx, cy
-        scale = min((w / 2) / max(abs(dx), 0.001), (h / 2) / max(abs(dy), 0.001))
-        return cx + dx * scale, cy + dy * scale
+        return cx + dx / length * (radius + 1.0), cy + dy / length * (radius + 1.0)
 
     @staticmethod
     def _shorten_label(label: str, limit: int = 11) -> str:
