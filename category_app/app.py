@@ -163,6 +163,8 @@ class Window(
             ".opener-row { padding: 2px 4px; border-radius: 5px; }\n"
             ".opener-row:hover { background-color: alpha(currentColor, 0.06); }\n"
             ".opener-add { min-height: 22px; padding: 0; }\n"
+            ".batch-row { padding: 3px 8px; border-radius: 6px; }\n"
+            ".batch-row:checked { background-image: none; background-color: alpha(#3584e4, 0.28); }\n"
             "popover.app-menu { background-color: @theme_bg_color; color: @theme_fg_color; }\n"
             "popover.app-menu button { color: @theme_fg_color; }\n"
             "popover.app-menu button:hover { color: @theme_fg_color; }"
@@ -423,6 +425,9 @@ class Window(
         self.status.set_text(f"字体大小：{size}")
 
     def _on_app_shortcut(self, _controller, keyval: int, _keycode: int, state: int) -> bool:
+        if keyval == Gdk.KEY_Escape and getattr(self, "_tree_batch_mode", False):
+            self._exit_tree_batch_mode()
+            return True
         if state & Gdk.ModifierType.CONTROL_MASK:
             if keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
                 self._adjust_font_size(1)
@@ -1603,9 +1608,23 @@ class App(Gtk.Application):
         w.search_nodes.extend([parent, sibling])
         w._assemble_parent_links()
         assert w.tree_bulk_button.get_sensitive(), "搜索树批量删除按钮应可用"
-        batch_win = w._open_tree_batch_dialog()
-        assert batch_win is not None, "搜索树批量删除窗口没有打开"
-        batch_win.close()
+        w._enter_tree_batch_mode()
+        assert w._tree_batch_mode, "没有进入搜索树批量删除模式"
+        assert w.tree_batch_exit.get_visible(), "批量删除退出按钮没有显示"
+        first_row = w.tree_box.get_first_child()
+        assert first_row is not None, "批量模式没有渲染节点行"
+        first_toggle = first_row.get_first_child()
+        assert isinstance(first_toggle, Gtk.ToggleButton), "批量模式节点应可点击"
+        first_toggle.set_active(True)
+        assert len(w._tree_batch_selected) == 1, "点击节点没有选中"
+        w._set_tree_batch_selected(child, True)
+        w._set_tree_batch_selected(sibling, True)
+        assert len(w._tree_batch_selected) == 3, "批量删除选择状态不正确"
+        assert w.tree_bulk_button.get_label() == "删除所选 (3)", "批量删除按钮没有显示选择数"
+        assert w._on_app_shortcut(w._shortcut_controller, Gdk.KEY_Escape, 0, 0)
+        assert not w._tree_batch_mode, "Esc 没有退出搜索树批量删除模式"
+        assert not w._tree_batch_selected, "退出批量删除后选择未清空"
+        assert not w.tree_batch_exit.get_visible(), "退出后批量删除退出按钮仍显示"
         removed = w._delete_search_nodes([parent, child, sibling])
         assert removed == 3, "搜索树批量删除数量不正确"
         assert parent not in w.search_nodes and sibling not in w.search_nodes, "搜索树批量删除失败"

@@ -81,17 +81,25 @@ class SearchPageMixin:
         self._assemble_parent_links()
         self.search_expanded: set[str] = set()
         self.current_search_node: dict[str, Any] | None = None
+        self._tree_batch_mode = False
+        self._tree_batch_selected: set[str] = set()
         self.tree_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         tree_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        tree_title = Gtk.Label(label="搜索树", xalign=0)
-        tree_title.add_css_class("dim-label")
-        tree_title.set_hexpand(True)
-        tree_head.append(tree_title)
-        self.tree_bulk_button = Gtk.Button(label="批量删除…")
+        self.tree_title = Gtk.Label(label="搜索树", xalign=0)
+        self.tree_title.add_css_class("dim-label")
+        self.tree_title.set_hexpand(True)
+        tree_head.append(self.tree_title)
+        self.tree_bulk_button = Gtk.Button(label="批量删除")
         self.tree_bulk_button.add_css_class("flat")
         self.tree_bulk_button.set_tooltip_text("批量删除搜索树节点，不影响文件或标签")
-        self.tree_bulk_button.connect("clicked", lambda _b: self._open_tree_batch_dialog())
+        self.tree_bulk_button.connect("clicked", lambda _b: self._on_tree_bulk_clicked())
         tree_head.append(self.tree_bulk_button)
+        self.tree_batch_exit = Gtk.Button(label="退出")
+        self.tree_batch_exit.add_css_class("flat")
+        self.tree_batch_exit.set_visible(False)
+        self.tree_batch_exit.set_tooltip_text("退出批量删除（Esc）")
+        self.tree_batch_exit.connect("clicked", lambda _b: self._exit_tree_batch_mode())
+        tree_head.append(self.tree_batch_exit)
         page.append(tree_head)
         tree_scroll = Gtk.ScrolledWindow()
         tree_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -148,13 +156,34 @@ class SearchPageMixin:
             self.tree_box.remove(child)
             child = nxt
 
-        self.tree_bulk_button.set_sensitive(bool(self.search_nodes))
+        self._update_tree_batch_controls()
 
         def walk(nodes: list[dict[str, Any]], depth: int) -> None:
             for node in nodes:
                 row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
                 row.set_margin_start(depth * 12)
                 children = node.get("children") or []
+                if self._tree_batch_mode:
+                    text = node.get("query") or "（空）"
+                    descendants = list(self._walk_nodes(children))
+                    if descendants:
+                        text += f"（含 {len(descendants)} 个子节点）"
+                    toggle = Gtk.ToggleButton(label=text)
+                    toggle.add_css_class("flat")
+                    toggle.add_css_class("batch-row")
+                    toggle.set_hexpand(True)
+                    toggle.set_halign(Gtk.Align.FILL)
+                    toggle.set_active(str(node.get("id", "")) in self._tree_batch_selected)
+                    toggle.connect(
+                        "toggled", lambda b, n=node: self._on_tree_batch_toggled(b, n)
+                    )
+                    row.append(toggle)
+                    self.tree_box.append(row)
+                    if children:
+                        # In batch mode show every descendant so any node can be
+                        # selected, even if its parent was collapsed before.
+                        walk(children, depth + 1)
+                    continue
                 if children:
                     open_now = node["id"] in self.search_expanded
                     arrow = Gtk.Button(icon_name="pan-down-symbolic" if open_now else "pan-end-symbolic")
@@ -204,80 +233,98 @@ class SearchPageMixin:
 
         walk(self.search_nodes, 0)
 
-    def _open_tree_batch_dialog(self) -> Gtk.Window | None:
-        entries: list[tuple[dict[str, Any], int, int]] = []
+    def _selected_tree_nodes(self) -> list[dict[str, Any]]:
+        return [
+            node
+            for node in self._walk_nodes(self.search_nodes)
+            if str(node.get("id", "")) in self._tree_batch_selected
+        ]
 
-        def collect(nodes: list[dict[str, Any]], depth: int) -> None:
-            for node in nodes:
-                descendants = list(self._walk_nodes(node.get("children", [])))
-                entries.append((node, depth, len(descendants)))
-                collect(node.get("children", []), depth + 1)
+    def _on_tree_bulk_clicked(self) -> None:
+        if self._tree_batch_mode:
+            self._delete_tree_batch_selection()
+        else:
+            self._enter_tree_batch_mode()
 
-        collect(self.search_nodes, 0)
-        if not entries:
+    def _enter_tree_batch_mode(self) -> None:
+        if not self.search_nodes:
             self.status.set_text("搜索树为空")
-            return None
+            return
+        self._tree_batch_mode = True
+        self._tree_batch_selected.clear()
+        self._render_search_tree()
+        self.status.set_text("批量删除：点击节点选中，再点“删除所选”；Esc 退出")
 
-        win = Gtk.Window(title="批量删除搜索节点")
-        win.set_transient_for(self)
-        win.set_modal(True)
-        win.set_default_size(480, 420)
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        outer.set_margin_top(10)
-        outer.set_margin_bottom(10)
-        outer.set_margin_start(12)
-        outer.set_margin_end(12)
-        heading = Gtk.Label(
-            label="只删除搜索树里的记录，不影响文件或标签；删除父节点会连同子节点一起删除。",
-            xalign=0,
-        )
-        heading.set_wrap(True)
-        outer.append(heading)
-        scroller = Gtk.ScrolledWindow()
-        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroller.set_vexpand(True)
-        choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-        checks: list[tuple[dict[str, Any], Gtk.CheckButton]] = []
-        for node, depth, descendants in entries:
-            text = "    " * depth + (node.get("query") or "（空）")
-            if descendants:
-                text += f"（含 {descendants} 个子节点）"
-            check = Gtk.CheckButton(label=text)
-            check.set_active(True)
-            choices.append(check)
-            checks.append((node, check))
-        scroller.set_child(choices)
-        outer.append(scroller)
-        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        buttons.set_halign(Gtk.Align.END)
-        select_all = Gtk.Button(label="全选")
-        select_all.connect(
-            "clicked", lambda _b: [check.set_active(True) for _node, check in checks]
-        )
-        select_none = Gtk.Button(label="全不选")
-        select_none.connect(
-            "clicked", lambda _b: [check.set_active(False) for _node, check in checks]
-        )
-        cancel = Gtk.Button(label="取消")
-        cancel.connect("clicked", lambda _b: win.close())
-        confirm = Gtk.Button(label="删除所选")
-        confirm.add_css_class("destructive-action")
+    def _exit_tree_batch_mode(self, *, message: str | None = "已退出批量删除") -> None:
+        if not self._tree_batch_mode:
+            return
+        self._tree_batch_mode = False
+        self._tree_batch_selected.clear()
+        self._render_search_tree()
+        if message is not None:
+            self.status.set_text(message)
 
-        def do_confirm(_b=None):
-            chosen = [node for node, check in checks if check.get_active()]
-            win.close()
-            if chosen:
-                self._delete_search_nodes(chosen)
+    def _update_tree_batch_controls(self) -> None:
+        if not hasattr(self, "tree_bulk_button"):
+            return
+        if self._tree_batch_mode:
+            count = len(self._tree_batch_selected)
+            self.tree_bulk_button.set_label(
+                "删除所选" if count == 0 else f"删除所选 ({count})"
+            )
+            self.tree_bulk_button.set_sensitive(count > 0)
+            self.tree_batch_exit.set_visible(True)
+            self.tree_title.set_text("搜索树（批量删除）")
+        else:
+            self.tree_bulk_button.set_label("批量删除")
+            self.tree_bulk_button.set_sensitive(bool(self.search_nodes))
+            self.tree_batch_exit.set_visible(False)
+            self.tree_title.set_text("搜索树")
 
-        confirm.connect("clicked", do_confirm)
-        buttons.append(select_all)
-        buttons.append(select_none)
-        buttons.append(cancel)
-        buttons.append(confirm)
-        outer.append(buttons)
-        win.set_child(outer)
-        win.present()
-        return win
+    def _on_tree_batch_toggled(self, button: Gtk.ToggleButton, node: dict[str, Any]) -> None:
+        self._set_tree_batch_selected(node, button.get_active())
+
+    def _set_tree_batch_selected(self, node: dict[str, Any], selected: bool) -> None:
+        nid = str(node.get("id", ""))
+        if selected:
+            self._tree_batch_selected.add(nid)
+        else:
+            self._tree_batch_selected.discard(nid)
+        self._update_tree_batch_controls()
+        count = len(self._tree_batch_selected)
+        if count:
+            self.status.set_text(f"已选择 {count} 个搜索节点；再点“删除所选”")
+        else:
+            self.status.set_text("未选择节点；点击条目选择，Esc 退出")
+
+    def _delete_tree_batch_selection(self) -> None:
+        chosen = self._selected_tree_nodes()
+        if not chosen:
+            self.status.set_text("未选择要删除的搜索节点")
+            return
+        removed = {
+            id(node)
+            for selected in chosen
+            for node in (selected, *self._walk_nodes(selected.get("children", [])))
+        }
+        extra = len(removed) - len(chosen)
+        message = f"将删除 {len(chosen)} 个选中节点"
+        if extra:
+            message += f"及其 {extra} 个子节点"
+        message += "。只删除搜索树记录，不影响文件、标签或关系；此操作不能撤销。"
+        self._confirm(
+            "批量删除搜索节点",
+            message,
+            lambda: self._do_delete_tree_batch(chosen),
+            yes="删除",
+        )
+
+    def _do_delete_tree_batch(self, chosen: list[dict[str, Any]]) -> None:
+        self._delete_search_nodes(chosen)
+        self._tree_batch_selected.clear()
+        if not self.search_nodes:
+            self._tree_batch_mode = False
+        self._render_search_tree()
 
     def _delete_search_nodes(self, chosen: list[dict[str, Any]]) -> int:
         selected = {id(node) for node in chosen}
