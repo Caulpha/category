@@ -107,6 +107,12 @@ class SearchPageMixin:
         self.tree_bulk_button.set_tooltip_text("批量删除搜索树节点；进入后可点击或拖动范围选择")
         self.tree_bulk_button.connect("clicked", lambda _b: self._on_tree_bulk_clicked())
         tree_head.append(self.tree_bulk_button)
+        self.tree_select_all = Gtk.Button(label="全选")
+        self.tree_select_all.add_css_class("flat")
+        self.tree_select_all.set_tooltip_text("全选搜索树节点；再次点击取消全选")
+        self.tree_select_all.set_visible(False)
+        self.tree_select_all.connect("clicked", lambda _b: self._toggle_tree_batch_all())
+        tree_head.append(self.tree_select_all)
         self.tree_batch_exit = Gtk.Button(label="退出")
         self.tree_batch_exit.add_css_class("flat")
         self.tree_batch_exit.set_visible(False)
@@ -294,13 +300,33 @@ class SearchPageMixin:
                 "删除所选" if count == 0 else f"删除所选 ({count})"
             )
             self.tree_bulk_button.set_sensitive(count > 0)
+            order = list(getattr(self, "_tree_batch_order", []))
+            all_selected = bool(order) and all(
+                node_id in self._tree_batch_selected for node_id in order
+            )
+            self.tree_select_all.set_visible(True)
+            self.tree_select_all.set_sensitive(bool(order))
+            self.tree_select_all.set_label("取消全选" if all_selected else "全选")
             self.tree_batch_exit.set_visible(True)
             self.tree_title.set_text("搜索树（批量删除）")
         else:
+            self.tree_select_all.set_visible(False)
             self.tree_bulk_button.set_label("批量删除")
             self.tree_bulk_button.set_sensitive(bool(self.search_nodes))
             self.tree_batch_exit.set_visible(False)
             self.tree_title.set_text("搜索树")
+
+    def _toggle_tree_batch_all(self) -> None:
+        if not getattr(self, "_tree_batch_mode", False):
+            return
+        order = list(self._tree_batch_order)
+        if not order:
+            return
+        if all(node_id in self._tree_batch_selected for node_id in order):
+            selected: set[str] = set()
+        else:
+            selected = set(order)
+        self._sync_tree_batch_selection(selected)
 
     def _on_tree_batch_toggled(self, button: Gtk.ToggleButton, node: dict[str, Any]) -> None:
         if getattr(self, "_syncing_batch_selection", False):

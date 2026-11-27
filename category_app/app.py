@@ -1653,6 +1653,16 @@ class App(Gtk.Application):
         w._enter_tree_batch_mode()
         assert w._tree_batch_mode, "没有进入搜索树批量删除模式"
         assert w.tree_batch_exit.get_visible(), "批量删除退出按钮没有显示"
+        assert w.tree_select_all.get_visible(), "搜索树批量模式应显示全选按钮"
+        assert w.tree_select_all.get_label() == "全选"
+        w.tree_select_all.emit("clicked")
+        assert set(w._tree_batch_order) == w._tree_batch_selected, "搜索树全选没有选中全部节点"
+        assert w.tree_select_all.get_label() == "取消全选"
+        assert w.tree_bulk_button.get_label() == f"删除所选 ({len(w._tree_batch_order)})"
+        w.tree_select_all.emit("clicked")
+        assert not w._tree_batch_selected, "搜索树取消全选没有清空选择"
+        assert w.tree_select_all.get_label() == "全选"
+        assert not w.tree_bulk_button.get_sensitive()
         first_row = w.tree_box.get_first_child()
         assert first_row is not None, "批量模式没有渲染节点行"
         first_toggle = first_row.get_first_child()
