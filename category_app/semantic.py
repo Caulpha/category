@@ -25,6 +25,16 @@ def _data_root() -> Path:
     return root / "category" / "vectors"
 
 
+def _model_root() -> Path:
+    """Persistent fastembed cache (not the system temp directory)."""
+    override = os.environ.get("CATEGORY_MODEL_DIR")
+    if override:
+        return Path(override).expanduser()
+    base = os.environ.get("XDG_CACHE_HOME")
+    root = Path(base) if base else Path.home() / ".cache"
+    return root / "category" / "models"
+
+
 def _missing() -> list[str]:
     missing: list[str] = []
     try:
@@ -58,7 +68,7 @@ def _require(config: Config) -> None:
 
 MODEL_ALIASES = {"bge-small-zh-v1.5": "BAAI/bge-small-zh-v1.5"}
 
-_EMBEDDER_CACHE: dict[tuple[str, bool], Any] = {}
+_EMBEDDER_CACHE: dict[tuple[str, str, bool], Any] = {}
 _EMBEDDER_LOCK = threading.Lock()
 
 
@@ -67,13 +77,19 @@ def _embed_local(texts: list[str], model: str, allow_download: bool = False) -> 
 
     model_name = MODEL_ALIASES.get(model, model)
     local_only = not allow_download
-    key = (model_name, local_only)
+    cache_dir = _model_root()
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise SemanticUnavailable(f"无法创建模型缓存目录 {cache_dir}：{exc}") from exc
+    key = (str(cache_dir), model_name, local_only)
     with _EMBEDDER_LOCK:
         embedder = _EMBEDDER_CACHE.get(key)
         if embedder is None:
             try:
                 embedder = TextEmbedding(
                     model_name=model_name,
+                    cache_dir=str(cache_dir),
                     local_files_only=local_only,
                 )
             except Exception as exc:
@@ -201,7 +217,7 @@ def update_tag(config: Config, tag: dict[str, Any]) -> None:
     if not (tag.get("tag_info") or "").strip():
         table = _open_table(config)
         if table is not None:
-            table.delete(f"key = 'tag:{int(tag['tag_id'])}:info'")
+            table.delete(f"key = 'tag:{int(tag['tag_id'])}:tag_info'")
 
 
 def update_file(config: Config, file_row: dict[str, Any]) -> None:
@@ -229,8 +245,8 @@ def remove_entities(
         return 0
     keys = [f"file:{int(fid)}" for fid in file_ids]
     for tid in tag_ids:
-        keys.append(f"tag:{int(tid)}:name")
-        keys.append(f"tag:{int(tid)}:info")
+        keys.append(f"tag:{int(tid)}:tag_name")
+        keys.append(f"tag:{int(tid)}:tag_info")
     return _delete_keys(table, keys)
 
 
@@ -246,9 +262,9 @@ def prune(config: Config, tags: list[dict[str, Any]], files: list[dict[str, Any]
         return 0
     valid: set[str] = {f"file:{int(f['file_id'])}" for f in files}
     for tag in tags:
-        valid.add(f"tag:{int(tag['tag_id'])}:name")
+        valid.add(f"tag:{int(tag['tag_id'])}:tag_name")
         if (tag.get("tag_info") or "").strip():
-            valid.add(f"tag:{int(tag['tag_id'])}:info")
+            valid.add(f"tag:{int(tag['tag_id'])}:tag_info")
     stale = [key for key in dict.fromkeys(existing) if key not in valid]
     return _delete_keys(table, stale)
 
@@ -258,7 +274,7 @@ def count(config: Any) -> int:
     try:
         import lancedb
 
-        db = lancedb.connect(str(_db_path()))
+        db = lancedb.connect(str(_data_root()))
         table = db.open_table(TABLE)
         return int(table.count_rows())
     except Exception:
