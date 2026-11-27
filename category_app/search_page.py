@@ -474,6 +474,11 @@ class SearchPageMixin:
         if not self._search_tab_current():
             return False
         if error:
+            # A missing model/capability means the star cannot work at all;
+            # a one-off query failure should not disable subsequent retries.
+            if "不可用" in error or "模型" in error:
+                self._semantic_last_error = error
+                self._refresh_semantic_state()
             self.status.set_text(error)
             self._render_search_results(last["basic"], last["related"], last["positions"], [])
             return False
@@ -1070,15 +1075,20 @@ class SearchPageMixin:
 
     def _refresh_semantic_state(self) -> None:
         st = semantic.status(self.config)
-        self.semantic_star.set_sensitive(bool(st["available"]))
         error = getattr(self, "_semantic_last_error", "")
+        # A package can be importable while its local model is missing or
+        # unreadable.  Treat the recorded load/backfill error as unavailable
+        # too, otherwise the star stays active and every search repeats the
+        # same failure.
+        available = bool(st["available"]) and not bool(error)
+        self.semantic_star.set_sensitive(available)
         if error:
             self.semantic_star.set_tooltip_text(f"语义搜索：{error}")
         else:
             self.semantic_star.set_tooltip_text(
-                "语义搜索" if st["available"] else f"语义搜索不可用：{st['reason']}"
+                "语义搜索" if available else f"语义搜索不可用：{st['reason']}"
             )
-        if not st["available"] and self.semantic_star.get_active():
+        if not available and self.semantic_star.get_active():
             self.semantic_star.set_active(False)
 
     def _assemble_parent_links(self) -> None:

@@ -1525,6 +1525,12 @@ class App(Gtk.Application):
         w._refresh_semantic_state()
         assert not w.semantic_star.get_sensitive()
         assert "不可用" in (w.semantic_star.get_tooltip_text() or "")
+        w.config.data.setdefault("semantic", {})["enabled"] = True
+        w._semantic_last_error = "语义搜索不可用：本地语义模型未缓存"
+        w._refresh_semantic_state()
+        assert not w.semantic_star.get_sensitive(), "语义模型加载失败后星标应置灰"
+        assert "不可用" in (w.semantic_star.get_tooltip_text() or "")
+        w._semantic_last_error = ""
         if len(w.tabs) >= 15:
             w._close_tab(len(w.tabs) - 1)
         w._settings()
