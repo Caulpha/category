@@ -1166,6 +1166,18 @@ class SearchPageMixin:
         if message is not None:
             self.status.set_text(message)
 
+    def _toggle_result_batch_all(self) -> None:
+        if not getattr(self, "_result_batch_mode", False):
+            return
+        order = list(self._result_batch_order)
+        if not order:
+            return
+        if all(key in self._result_batch_selected for key in order):
+            selected: set[tuple[str, int]] = set()
+        else:
+            selected = set(order)
+        self._sync_result_batch_selection(selected)
+
     def _toggle_result_chip(self, button: Gtk.Button, kind: str, entity_id: int) -> None:
         key = (str(kind), int(entity_id))
         if key in self._result_batch_selected:
@@ -1196,6 +1208,15 @@ class SearchPageMixin:
         tag_count = sum(1 for kind, _ident in self._result_batch_selected if kind == "tag")
         total = file_count + tag_count
         self._result_batch_toggle.set_visible(not mode)
+        select_all = getattr(self, "_result_batch_select_all", None)
+        if select_all is not None:
+            order = list(getattr(self, "_result_batch_order", []))
+            all_selected = bool(order) and all(
+                key in self._result_batch_selected for key in order
+            )
+            select_all.set_visible(mode)
+            select_all.set_sensitive(bool(order))
+            select_all.set_label("取消全选" if all_selected else "全选")
         if mode and total:
             self._result_batch_label.set_text(f"已选 {total} 项：")
         elif mode:
@@ -1405,6 +1426,16 @@ class SearchPageMixin:
                 "clicked", lambda _b: self._enter_result_batch_mode()
             )
             batch_bar.append(self._result_batch_toggle)
+            self._result_batch_select_all = Gtk.Button(label="全选")
+            self._result_batch_select_all.add_css_class("flat")
+            self._result_batch_select_all.set_tooltip_text(
+                "全选当前搜索结果；再次点击取消全选"
+            )
+            self._result_batch_select_all.set_visible(False)
+            self._result_batch_select_all.connect(
+                "clicked", lambda _b: self._toggle_result_batch_all()
+            )
+            batch_bar.append(self._result_batch_select_all)
             for title, mode, tooltip in (
                 ("删除关系", "relations", "清除所选文件/标签的挂接和关系边，保留实体"),
                 ("删除文件", "files", "删除所选文件实体和磁盘文件"),

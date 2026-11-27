@@ -1421,6 +1421,16 @@ class App(Gtk.Application):
         w._enter_result_batch_mode()
         assert w._result_batch_mode, "没有进入搜索结果批量删除模式"
         assert w._result_batch_actions["files"].get_visible(), "进入后应显示批量操作"
+        assert w._result_batch_select_all.get_visible(), "批量模式应显示全选按钮"
+        assert w._result_batch_select_all.get_label() == "全选"
+        w._result_batch_select_all.emit("clicked")
+        assert set(w._result_batch_order) == w._result_batch_selected, "全选没有选中全部结果"
+        assert w._result_batch_select_all.get_label() == "取消全选"
+        assert w._result_batch_actions["files"].get_sensitive()
+        w._result_batch_select_all.emit("clicked")
+        assert not w._result_batch_selected, "取消全选没有清空选择"
+        assert w._result_batch_select_all.get_label() == "全选"
+        assert not w._result_batch_actions["files"].get_sensitive()
         file_key = next(iter(w._result_chip_buttons))
         file_button = w._result_chip_buttons[file_key]
         file_button.emit("clicked")
