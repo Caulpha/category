@@ -82,8 +82,16 @@ class SearchPageMixin:
         self.search_expanded: set[str] = set()
         self.current_search_node: dict[str, Any] | None = None
         self.tree_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        tree_head = Gtk.Label(label="搜索树", xalign=0)
-        tree_head.add_css_class("dim-label")
+        tree_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        tree_title = Gtk.Label(label="搜索树", xalign=0)
+        tree_title.add_css_class("dim-label")
+        tree_title.set_hexpand(True)
+        tree_head.append(tree_title)
+        self.tree_bulk_button = Gtk.Button(label="批量删除…")
+        self.tree_bulk_button.add_css_class("flat")
+        self.tree_bulk_button.set_tooltip_text("批量删除搜索树节点，不影响文件或标签")
+        self.tree_bulk_button.connect("clicked", lambda _b: self._open_tree_batch_dialog())
+        tree_head.append(self.tree_bulk_button)
         page.append(tree_head)
         tree_scroll = Gtk.ScrolledWindow()
         tree_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -140,6 +148,8 @@ class SearchPageMixin:
             self.tree_box.remove(child)
             child = nxt
 
+        self.tree_bulk_button.set_sensitive(bool(self.search_nodes))
+
         def walk(nodes: list[dict[str, Any]], depth: int) -> None:
             for node in nodes:
                 row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
@@ -193,6 +203,121 @@ class SearchPageMixin:
                     walk(children, depth + 1)
 
         walk(self.search_nodes, 0)
+
+    def _open_tree_batch_dialog(self) -> Gtk.Window | None:
+        entries: list[tuple[dict[str, Any], int, int]] = []
+
+        def collect(nodes: list[dict[str, Any]], depth: int) -> None:
+            for node in nodes:
+                descendants = list(self._walk_nodes(node.get("children", [])))
+                entries.append((node, depth, len(descendants)))
+                collect(node.get("children", []), depth + 1)
+
+        collect(self.search_nodes, 0)
+        if not entries:
+            self.status.set_text("搜索树为空")
+            return None
+
+        win = Gtk.Window(title="批量删除搜索节点")
+        win.set_transient_for(self)
+        win.set_modal(True)
+        win.set_default_size(480, 420)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        outer.set_margin_top(10)
+        outer.set_margin_bottom(10)
+        outer.set_margin_start(12)
+        outer.set_margin_end(12)
+        heading = Gtk.Label(
+            label="只删除搜索树里的记录，不影响文件或标签；删除父节点会连同子节点一起删除。",
+            xalign=0,
+        )
+        heading.set_wrap(True)
+        outer.append(heading)
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_vexpand(True)
+        choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        checks: list[tuple[dict[str, Any], Gtk.CheckButton]] = []
+        for node, depth, descendants in entries:
+            text = "    " * depth + (node.get("query") or "（空）")
+            if descendants:
+                text += f"（含 {descendants} 个子节点）"
+            check = Gtk.CheckButton(label=text)
+            check.set_active(True)
+            choices.append(check)
+            checks.append((node, check))
+        scroller.set_child(choices)
+        outer.append(scroller)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        buttons.set_halign(Gtk.Align.END)
+        select_all = Gtk.Button(label="全选")
+        select_all.connect(
+            "clicked", lambda _b: [check.set_active(True) for _node, check in checks]
+        )
+        select_none = Gtk.Button(label="全不选")
+        select_none.connect(
+            "clicked", lambda _b: [check.set_active(False) for _node, check in checks]
+        )
+        cancel = Gtk.Button(label="取消")
+        cancel.connect("clicked", lambda _b: win.close())
+        confirm = Gtk.Button(label="删除所选")
+        confirm.add_css_class("destructive-action")
+
+        def do_confirm(_b=None):
+            chosen = [node for node, check in checks if check.get_active()]
+            win.close()
+            if chosen:
+                self._delete_search_nodes(chosen)
+
+        confirm.connect("clicked", do_confirm)
+        buttons.append(select_all)
+        buttons.append(select_none)
+        buttons.append(cancel)
+        buttons.append(confirm)
+        outer.append(buttons)
+        win.set_child(outer)
+        win.present()
+        return win
+
+    def _delete_search_nodes(self, chosen: list[dict[str, Any]]) -> int:
+        selected = {id(node) for node in chosen}
+        top: list[dict[str, Any]] = []
+        for node in chosen:
+            parent = node.get("parent_node")
+            under_selected = False
+            while parent is not None:
+                if id(parent) in selected:
+                    under_selected = True
+                    break
+                parent = parent.get("parent_node")
+            if not under_selected:
+                top.append(node)
+
+        removed: list[dict[str, Any]] = []
+        for node in top:
+            parent_list = self._find_parent_list(node)
+            if parent_list is None:
+                continue
+            try:
+                parent_list.remove(node)
+            except ValueError:
+                continue
+            removed.extend([node, *self._walk_nodes(node.get("children", []))])
+        if not removed:
+            return 0
+
+        removed_ids = {id(node) for node in removed}
+        for node in removed:
+            self.search_expanded.discard(str(node.get("id", "")))
+        if self.current_search_node is not None and id(self.current_search_node) in removed_ids:
+            self.current_search_node = None
+            self.status.set_text(f"已删除 {len(removed)} 个搜索节点，当前节点已清空")
+        else:
+            self.status.set_text(f"已删除 {len(removed)} 个搜索节点")
+        self._assemble_parent_links()
+        self._save_search_tree()
+        self._render_search_tree()
+        return len(removed)
 
     def _load_node(self, node: dict[str, Any]) -> None:
         self.current_search_node = node

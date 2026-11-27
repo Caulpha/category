@@ -1596,6 +1596,20 @@ class App(Gtk.Application):
         w.search_nodes.append(doomed)
         w._delete_search_node(doomed)
         assert doomed not in w.search_nodes, "搜索节点未删除"
+        parent = w._new_node("selftest-parent")
+        child = w._new_node("selftest-child")
+        parent["children"] = [child]
+        sibling = w._new_node("selftest-sibling")
+        w.search_nodes.extend([parent, sibling])
+        w._assemble_parent_links()
+        assert w.tree_bulk_button.get_sensitive(), "搜索树批量删除按钮应可用"
+        batch_win = w._open_tree_batch_dialog()
+        assert batch_win is not None, "搜索树批量删除窗口没有打开"
+        batch_win.close()
+        removed = w._delete_search_nodes([parent, child, sibling])
+        assert removed == 3, "搜索树批量删除数量不正确"
+        assert parent not in w.search_nodes and sibling not in w.search_nodes, "搜索树批量删除失败"
+        assert not any(node is child for node in w._walk_nodes(w.search_nodes)), "子节点未随父节点删除"
         assert w.btn_back.get_sensitive(), "后退按钮应可用"
         w._go_history(-1)
         assert w.tabs[w.current_tab]["hindex"] == 0
