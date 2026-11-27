@@ -71,7 +71,7 @@ class PagesMixin:
             top.append(edit_btn)
         if self._can_convert_to_multae(path, f["mime"]):
             convert_btn = Gtk.Button(label="转换为 .multae")
-            convert_btn.set_tooltip_text("读取文本并生成同名 .multae，原文件保留")
+            convert_btn.set_tooltip_text("读取文本并生成 .multae；可选择替换或保留原文件")
             convert_btn.connect(
                 "clicked",
                 lambda _b, entry={

@@ -86,11 +86,26 @@ class FileActionsMixin:
             return True
         return path.suffix.lower() in self._TEXT_SUFFIXES
 
+    def _multae_target(self, source: Path) -> Path:
+        """Return the .multae target next to the source.
+
+        Extensionless files get `.multae` appended; text files lose their
+        known suffix first (`note.md` -> `note.multae`, not
+        `note.md.multae`).
+        """
+        suffix = source.suffix.lower()
+        if suffix and suffix != ".multae":
+            return source.with_name(f"{source.stem}.multae")
+        return source.with_name(f"{source.name}.multae")
+
     def _convert_to_multae(self, entry: dict[str, Any]) -> None:
         source = Path(entry["path"])
-        target = source.with_name(source.name + ".multae")
+        target = self._multae_target(source)
+        if target == source:
+            self._error("该文件已经是 .multae")
+            return
         if target.exists():
-            self._error(f"已存在：{target}")
+            self._error(f"目标已存在：{target}")
             return
         try:
             text = source.read_text(encoding="utf-8")
@@ -100,34 +115,101 @@ class FileActionsMixin:
         except OSError as exc:
             self._error(f"读取失败：{exc}")
             return
+        self._choose_multae_mode(entry, target, text)
 
-        def really():
-            def work(conn):
-                multae.write_v1_document(target, text, [], allow_empty=True)
-                try:
-                    root = self._root_for(target)
-                    rel = target.relative_to(root)
-                    actions.create_file_record(
-                        conn,
-                        root_key=root,
-                        rel_path=rel,
-                        original_name=target.name,
-                    )
-                except Exception:
-                    target.unlink(missing_ok=True)
-                    raise
-
-            if self._run(work, success=f"已转换为：{target.name}（原文件保留）"):
-                self.refresh()
-                self._schedule_semantic_refresh()
-
-        self._confirm(
-            "转换为 .multae",
-            f"将读取「{source.name}」的 UTF-8 文本并生成：\n{target}\n"
-            "原文件会保留，不删除。",
-            really,
-            yes="转换",
+    def _choose_multae_mode(
+        self, entry: dict[str, Any], target: Path, text: str
+    ) -> None:
+        source = Path(entry["path"])
+        win = Gtk.Window(transient_for=self, modal=True, title="转换为 .multae")
+        win.set_default_size(460, -1)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(14)
+        box.set_margin_bottom(14)
+        box.set_margin_start(14)
+        box.set_margin_end(14)
+        message = Gtk.Label(
+            label=(
+                f"将读取「{source.name}」的 UTF-8 文本并生成：\n{target}\n\n"
+                "默认替换原文件（删除源文件）；也可以保留原文件，两份都保留。"
+            ),
+            xalign=0,
+            wrap=True,
         )
+        box.append(message)
+
+        choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        replacement = Gtk.CheckButton(label="替换原文件（删除源文件）")
+        replacement.set_active(True)
+        replacement.set_tooltip_text("生成 .multae 并删除源文件，不能撤销")
+        keep = Gtk.CheckButton(label="保留原文件（两份都保留）")
+        keep.set_group(replacement)
+        keep.set_tooltip_text("生成 .multae，同时保留源文件")
+        choices.append(replacement)
+        choices.append(keep)
+        box.append(choices)
+
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        buttons.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label="取消")
+        cancel.connect("clicked", lambda _b: win.close())
+        convert = Gtk.Button(label="转换")
+        convert.add_css_class("suggested-action")
+
+        def choose() -> None:
+            win.close()
+            self._do_convert_to_multae(
+                entry, target, text, keep_original=keep.get_active()
+            )
+
+        convert.connect("clicked", lambda _b: choose())
+        buttons.append(cancel)
+        buttons.append(convert)
+        box.append(buttons)
+        win.set_child(box)
+        win.set_default_widget(convert)
+        win.present()
+
+    def _do_convert_to_multae(
+        self,
+        entry: dict[str, Any],
+        target: Path,
+        text: str,
+        *,
+        keep_original: bool,
+    ) -> None:
+        source = Path(entry["path"])
+        old_id = int(entry["file_id"]) if entry.get("file_id") else None
+
+        def work(conn):
+            try:
+                multae.write_v1_document(target, text, [], allow_empty=True)
+                root = self._root_for(target)
+                rel = target.relative_to(root)
+                tag_ids: list[int] = []
+                if old_id is not None:
+                    old = service.file_page(conn, old_id)
+                    if old:
+                        tag_ids = [int(t["tag_id"]) for t in old["tags"]]
+                new_id = actions.create_file_record(
+                    conn,
+                    root_key=root,
+                    rel_path=rel,
+                    original_name=target.name,
+                    tag_ids=tag_ids,
+                )
+                if old_id is not None and not keep_original:
+                    actions.copy_file_relations(conn, old_id, new_id)
+                    actions.unregister_file(conn, old_id)
+                    source.unlink()
+            except Exception:
+                target.unlink(missing_ok=True)
+                raise
+
+        mode = "原文件已删除" if not keep_original else "原文件保留"
+        if self._run(work, success=f"已转换为：{target.name}（{mode}）"):
+            if old_id is not None and not keep_original:
+                self._forget_vectors(file_ids=[old_id])
 
     def _new_dir(self, directory: Path | None = None) -> None:
         base = directory or self._target_dir()

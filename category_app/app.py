@@ -165,6 +165,7 @@ class Window(
             ".opener-add { min-height: 22px; padding: 0; }\n"
             ".batch-row { padding: 3px 8px; border-radius: 6px; }\n"
             ".batch-row:checked { background-image: none; background-color: alpha(#3584e4, 0.28); }\n"
+            ".chip.batch-selected { background-image: none; background-color: alpha(#3584e4, 0.28); }\n"
             "popover.app-menu { background-color: @theme_bg_color; color: @theme_fg_color; }\n"
             "popover.app-menu button { color: @theme_fg_color; }\n"
             "popover.app-menu button:hover { color: @theme_fg_color; }"
@@ -425,6 +426,9 @@ class Window(
         self.status.set_text(f"字体大小：{size}")
 
     def _on_app_shortcut(self, _controller, keyval: int, _keycode: int, state: int) -> bool:
+        if keyval == Gdk.KEY_Escape and getattr(self, "_result_batch_mode", False):
+            self._exit_result_batch_mode()
+            return True
         if keyval == Gdk.KEY_Escape and getattr(self, "_tree_batch_mode", False):
             self._exit_tree_batch_mode()
             return True
@@ -1405,8 +1409,27 @@ class App(Gtk.Application):
             for button in find_buttons(w.stack.get_visible_child())
             if button.get_label()
         ]
-        assert "删除关系…" in batch_labels, "搜索结果应提供批量删除关系"
-        assert "删除文件…" in batch_labels, "搜索结果应提供批量删除文件"
+        assert "批量删除" in batch_labels, "搜索结果应提供批量删除入口"
+        assert "删除关系" in batch_labels, "搜索结果应提供批量删除关系"
+        assert "删除文件" in batch_labels, "搜索结果应提供批量删除文件"
+        assert "删除标签" in batch_labels, "搜索结果应提供批量删除标签"
+        assert w._result_batch_toggle.get_visible(), "批量删除入口初始应显示"
+        assert not w._result_batch_actions["files"].get_visible(), "批量操作初始应隐藏"
+        w._enter_result_batch_mode()
+        assert w._result_batch_mode, "没有进入搜索结果批量删除模式"
+        assert w._result_batch_actions["files"].get_visible(), "进入后应显示批量操作"
+        file_key = next(iter(w._result_chip_buttons))
+        file_button = w._result_chip_buttons[file_key]
+        file_button.emit("clicked")
+        assert file_key in w._result_batch_selected, "点击结果条目没有选中"
+        assert file_button.has_css_class("batch-selected"), "选中的结果条目没有高亮"
+        assert w._result_batch_actions["files"].get_label() == "删除文件 (1)"
+        assert w._result_batch_actions["tags"].get_sensitive() is False
+        assert w._on_app_shortcut(w._shortcut_controller, Gdk.KEY_Escape, 0, 0)
+        assert not w._result_batch_mode, "Esc 没有退出搜索结果批量删除模式"
+        assert not w._result_batch_selected, "退出后搜索结果选择未清空"
+        assert not file_button.has_css_class("batch-selected"), "退出后高亮未清除"
+        assert w._result_batch_toggle.get_visible(), "退出后批量删除入口未恢复"
 
         old_lookup = w._search_file_entry
         w._search_file_entry = lambda file_id, name: {
@@ -1736,12 +1759,6 @@ class App(Gtk.Application):
         assert w.config.font_size == cfg.FONT_SIZE_DEFAULT
         w.config.font_size = old_font
         w._apply_font_size()
-        previous_batch = w._batch_items
-        w._batch_items = {"files": [(1, "a.md")], "tags": []}
-        batch_window = w._open_batch_dialog("files")
-        assert isinstance(batch_window, Gtk.Window), "批量删除应打开选择窗口"
-        batch_window.close()
-        w._batch_items = previous_batch
         assert w._can_convert_to_multae(Path("note.md"), "text/markdown")
         assert not w._can_convert_to_multae(Path("photo.png"), "image/png")
         assert w._shortcut_matches(

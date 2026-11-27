@@ -137,6 +137,32 @@ def unregister_file(conn: psycopg.Connection[Any], file_id: int) -> None:
     db.rows(conn, "delete from category.file where file_id = %s", (file_id,))
 
 
+def copy_file_relations(
+    conn: psycopg.Connection[Any], source_id: int, target_id: int
+) -> None:
+    """Copy file-to-file relation edges from one file to another."""
+    db.rows(
+        conn,
+        """
+        insert into category.file_rel (src, dst, rel)
+        select %s, dst, rel from category.file_rel
+        where src = %s and dst <> %s
+        on conflict do nothing
+        """,
+        (target_id, source_id, target_id),
+    )
+    db.rows(
+        conn,
+        """
+        insert into category.file_rel (src, dst, rel)
+        select src, %s, rel from category.file_rel
+        where dst = %s and src <> %s
+        on conflict do nothing
+        """,
+        (target_id, source_id, target_id),
+    )
+
+
 def delete_tag(conn: psycopg.Connection[Any], tag_id: int) -> None:
     """Delete a tag entity; links and relation edges cascade in the database."""
     db.rows(conn, "delete from category.tag where tag_id = %s", (tag_id,))

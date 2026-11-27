@@ -272,6 +272,243 @@ def tag_page(conn: psycopg.Connection[Any], tag_id: int) -> dict[str, Any] | Non
     }
 
 
+def file_graph(conn: psycopg.Connection[Any], file_id: int) -> dict[str, Any]:
+    """One-hop graph of file-to-file relation edges."""
+    center = db.one(
+        conn,
+        """
+        select file_id, original_name, rel_path, mime
+        from category.file where file_id = %s
+        """,
+        (file_id,),
+    )
+    if center is None:
+        return {
+            "title": "文件关系",
+            "center": None,
+            "nodes": [],
+            "edges": [],
+            "empty": "文件不存在",
+        }
+    rows = db.rows(
+        conn,
+        """
+        select fr.rel, rt.tag_name as rel_name, rt.tag_info as rel_info,
+               fr.src, fr.dst,
+               s.original_name as src_name, s.rel_path as src_path,
+               d.original_name as dst_name, d.rel_path as dst_path
+        from category.file_rel fr
+        join category.tag rt on rt.tag_id = fr.rel
+        join category.file s on s.file_id = fr.src
+        join category.file d on d.file_id = fr.dst
+        where fr.src = %s or fr.dst = %s
+        order by lower(rt.tag_name), fr.src, fr.dst
+        limit 100
+        """,
+        (file_id, file_id),
+    )
+    nodes: dict[str, dict[str, Any]] = {
+        f"f{file_id}": {
+            "key": f"f{file_id}",
+            "kind": "file",
+            "label": center["original_name"] or center["rel_path"],
+            "center": True,
+        }
+    }
+    edges: list[dict[str, Any]] = []
+    for row in rows:
+        src = f"f{row['src']}"
+        dst = f"f{row['dst']}"
+        nodes.setdefault(
+            src,
+            {
+                "key": src,
+                "kind": "file",
+                "label": row["src_name"] or row["src_path"],
+                "center": False,
+            },
+        )
+        nodes.setdefault(
+            dst,
+            {
+                "key": dst,
+                "kind": "file",
+                "label": row["dst_name"] or row["dst_path"],
+                "center": False,
+            },
+        )
+        edges.append(
+            {
+                "src": src,
+                "dst": dst,
+                "label": row["rel_name"],
+                "info": row["rel_info"] or "",
+            }
+        )
+    return {
+        "title": f"文件关系：{nodes[f'f{file_id}']['label']}",
+        "center": f"f{file_id}",
+        "nodes": list(nodes.values()),
+        "edges": edges,
+        "empty": "这个文件还没有文件间的 tag 关系",
+    }
+
+
+def tag_graph(conn: psycopg.Connection[Any], tag_id: int, mode: str = "both") -> dict[str, Any]:
+    """Tag-centric graph: out, in, both, or relation instances."""
+    tag = get_tag(conn, tag_id)
+    if tag is None:
+        return {
+            "title": "标签关系",
+            "center": None,
+            "nodes": [],
+            "edges": [],
+            "empty": "标签不存在",
+            "is_relation": False,
+        }
+    is_relation = db.one(
+        conn, "select 1 from category.relation where tag_id = %s", (tag_id,)
+    ) is not None
+    if mode not in {"out", "in", "both", "relation"}:
+        mode = "both"
+    if mode == "relation":
+        if not is_relation:
+            return {
+                "title": f"关系：{tag['tag_name']}",
+                "center": None,
+                "nodes": [],
+                "edges": [],
+                "empty": "这个标签不是关系",
+                "is_relation": False,
+            }
+        tag_rows = db.rows(
+            conn,
+            """
+            select tr.src as src_id, s.tag_name as src_name,
+                   tr.dst as dst_id, d.tag_name as dst_name
+            from category.tag_rel tr
+            join category.tag s on s.tag_id = tr.src
+            join category.tag d on d.tag_id = tr.dst
+            where tr.rel = %s
+            order by lower(s.tag_name), lower(d.tag_name), tr.dst
+            limit 100
+            """,
+            (tag_id,),
+        )
+        file_rows = db.rows(
+            conn,
+            """
+            select fr.src as src_id,
+                   coalesce(s.original_name, s.rel_path) as src_name,
+                   fr.dst as dst_id,
+                   coalesce(d.original_name, d.rel_path) as dst_name
+            from category.file_rel fr
+            join category.file s on s.file_id = fr.src
+            join category.file d on d.file_id = fr.dst
+            where fr.rel = %s
+            order by lower(coalesce(s.original_name, s.rel_path)),
+                     lower(coalesce(d.original_name, d.rel_path)), fr.dst
+            limit 100
+            """,
+            (tag_id,),
+        )
+        nodes: dict[str, dict[str, Any]] = {}
+        edges: list[dict[str, Any]] = []
+        for row in tag_rows:
+            src, dst = f"t{row['src_id']}", f"t{row['dst_id']}"
+            nodes.setdefault(
+                src, {"key": src, "kind": "tag", "label": row["src_name"], "center": False}
+            )
+            nodes.setdefault(
+                dst, {"key": dst, "kind": "tag", "label": row["dst_name"], "center": False}
+            )
+            edges.append(
+                {"src": src, "dst": dst, "label": tag["tag_name"], "info": tag["tag_info"] or ""}
+            )
+        for row in file_rows:
+            src, dst = f"f{row['src_id']}", f"f{row['dst_id']}"
+            nodes.setdefault(
+                src, {"key": src, "kind": "file", "label": row["src_name"], "center": False}
+            )
+            nodes.setdefault(
+                dst, {"key": dst, "kind": "file", "label": row["dst_name"], "center": False}
+            )
+            edges.append(
+                {"src": src, "dst": dst, "label": tag["tag_name"], "info": tag["tag_info"] or ""}
+            )
+        return {
+            "title": f"关系：{tag['tag_name']}",
+            "center": None,
+            "nodes": list(nodes.values()),
+            "edges": edges,
+            "empty": "这个关系还没有实例",
+            "is_relation": True,
+        }
+
+    if mode == "out":
+        condition = "tr.src = %s"
+    elif mode == "in":
+        condition = "tr.dst = %s"
+    else:
+        condition = "(tr.src = %s or tr.dst = %s)"
+    params: tuple[Any, ...] = (tag_id,) if mode in {"out", "in"} else (tag_id, tag_id)
+    rows = db.rows(
+        conn,
+        f"""
+        select tr.src, tr.dst,
+               rt.tag_name as rel_name, rt.tag_info as rel_info,
+               other.tag_id as other_id, other.tag_name as other_name
+        from category.tag_rel tr
+        join category.tag rt on rt.tag_id = tr.rel
+        join category.tag other on other.tag_id =
+             case when tr.src = %s then tr.dst else tr.src end
+        where {condition}
+        order by lower(other.tag_name), other.tag_id
+        limit 100
+        """,
+        (tag_id, *params),
+    )
+    center = f"t{tag_id}"
+    nodes: dict[str, dict[str, Any]] = {
+        center: {
+            "key": center,
+            "kind": "tag",
+            "label": tag["tag_name"],
+            "center": True,
+        }
+    }
+    edges: list[dict[str, Any]] = []
+    for row in rows:
+        other = f"t{row['other_id']}"
+        nodes.setdefault(
+            other,
+            {
+                "key": other,
+                "kind": "tag",
+                "label": row["other_name"],
+                "center": False,
+            },
+        )
+        src = f"t{row['src']}"
+        dst = f"t{row['dst']}"
+        edges.append(
+            {
+                "src": src,
+                "dst": dst,
+                "label": row["rel_name"],
+                "info": row["rel_info"] or "",
+            }
+        )
+    return {
+        "title": f"标签关系：{tag['tag_name']}",
+        "center": center,
+        "nodes": list(nodes.values()),
+        "edges": edges,
+        "empty": "这个标签还没有关系边",
+        "is_relation": is_relation,
+    }
+
+
 def _virtual_edges(conn: psycopg.Connection[Any], root: int, symmetric: bool) -> list[dict[str, Any]]:
     rows = db.rows(
         conn,

@@ -28,6 +28,14 @@ class _Dummy(FileActionsMixin):
         return True
 
 
+def test_multae_target_drops_text_suffix() -> None:
+    actions = FileActionsMixin()
+    assert actions._multae_target(Path("notes")) == Path("notes.multae")
+    assert actions._multae_target(Path("notes.md")) == Path("notes.multae")
+    assert actions._multae_target(Path("notes.txt")) == Path("notes.multae")
+    assert actions._multae_target(Path("archive.tar.gz")) == Path("archive.tar.multae")
+
+
 def test_create_file_uses_default_format(tmp_path: Path) -> None:
     dummy = _Dummy("md")
     dummy._create_file(tmp_path, "note")

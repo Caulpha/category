@@ -83,6 +83,10 @@ class SearchPageMixin:
         self.current_search_node: dict[str, Any] | None = None
         self._tree_batch_mode = False
         self._tree_batch_selected: set[str] = set()
+        self._result_batch_mode = False
+        self._result_batch_selected: set[tuple[str, int]] = set()
+        self._result_chip_buttons: dict[tuple[str, int], Gtk.Button] = {}
+        self._result_batch_actions: dict[str, Gtk.Button] = {}
         self.tree_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         tree_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         self.tree_title = Gtk.Label(label="搜索树", xalign=0)
@@ -584,6 +588,8 @@ class SearchPageMixin:
         if not q:
             self.status.set_text("搜索内容为空")
             return
+        if getattr(self, "_result_batch_mode", False):
+            self._exit_result_batch_mode(message=None)
         positions = self._selected_positions()
         node = self.current_search_node
         if node is None:
@@ -690,6 +696,9 @@ class SearchPageMixin:
     def _show_result_menu(
         self, anchor: Gtk.Widget, kind: str, entity_id: int, name: str
     ) -> None:
+        if getattr(self, "_result_batch_mode", False):
+            self.status.set_text("批量删除模式中；先退出再打开右键菜单")
+            return
         previous = getattr(self, "_search_result_popover", None)
         if previous is not None:
             self._forget_search_result_popover(previous)
@@ -983,80 +992,112 @@ class SearchPageMixin:
             )
         return entries
 
-    def _open_batch_dialog(self, mode: str) -> Gtk.Window | None:
-        items = getattr(self, "_batch_items", {"files": [], "tags": []})
-        file_rows = [("file", fid, f"文件：{name}") for fid, name in items["files"]]
-        tag_rows = [("tag", tid, f"标签：{name}") for tid, name in items["tags"]]
-        if mode == "files":
-            title = "批量删除文件"
-            rows = file_rows
-            hint = "将从数据库和磁盘删除所选文件，不能撤销。"
-        elif mode == "tags":
-            title = "批量删除标签"
-            rows = tag_rows
-            hint = "将删除所选标签实体及其挂接/关系边，磁盘文件保留；不能撤销。"
+    def _enter_result_batch_mode(self) -> None:
+        if not getattr(self, "_result_chip_buttons", None):
+            self.status.set_text("没有可批量删除的结果")
+            return
+        self._result_batch_mode = True
+        self._result_batch_selected.clear()
+        self._update_result_batch_controls()
+        self.status.set_text("批量删除：点击结果条目选择；Esc 退出")
+
+    def _exit_result_batch_mode(self, *, message: str | None = "已退出批量删除") -> None:
+        if not getattr(self, "_result_batch_mode", False):
+            return
+        self._result_batch_mode = False
+        self._result_batch_selected.clear()
+        self._update_result_batch_controls()
+        if message is not None:
+            self.status.set_text(message)
+
+    def _toggle_result_chip(self, button: Gtk.Button, kind: str, entity_id: int) -> None:
+        key = (str(kind), int(entity_id))
+        if key in self._result_batch_selected:
+            self._result_batch_selected.discard(key)
+            button.remove_css_class("batch-selected")
         else:
+            self._result_batch_selected.add(key)
+            button.add_css_class("batch-selected")
+        self._update_result_batch_controls()
+        count = len(self._result_batch_selected)
+        if count:
+            self.status.set_text(f"已选择 {count} 个结果；再点“删除关系/文件/标签”")
+        else:
+            self.status.set_text("未选择结果；点击条目选择，Esc 退出")
+
+    def _update_result_batch_controls(self) -> None:
+        if not hasattr(self, "_result_batch_toggle"):
+            return
+        available = set(getattr(self, "_result_chip_buttons", {}))
+        self._result_batch_selected.intersection_update(available)
+        for key, button in getattr(self, "_result_chip_buttons", {}).items():
+            if key in self._result_batch_selected:
+                button.add_css_class("batch-selected")
+            else:
+                button.remove_css_class("batch-selected")
+        mode = bool(getattr(self, "_result_batch_mode", False))
+        file_count = sum(1 for kind, _ident in self._result_batch_selected if kind == "file")
+        tag_count = sum(1 for kind, _ident in self._result_batch_selected if kind == "tag")
+        total = file_count + tag_count
+        self._result_batch_toggle.set_visible(not mode)
+        if mode and total:
+            self._result_batch_label.set_text(f"已选 {total} 项：")
+        elif mode:
+            self._result_batch_label.set_text("批量删除（未选择）：")
+        else:
+            self._result_batch_label.set_text("批量删除：")
+        for action_mode, button in self._result_batch_actions.items():
+            count = total if action_mode == "relations" else (
+                file_count if action_mode == "files" else tag_count
+            )
+            label = {
+                "relations": "删除关系",
+                "files": "删除文件",
+                "tags": "删除标签",
+            }[action_mode]
+            button.set_label(label if count == 0 else f"{label} ({count})")
+            button.set_sensitive(count > 0)
+            button.set_visible(mode)
+        self._result_batch_exit.set_visible(mode)
+
+    def _delete_result_batch_selection(self, mode: str) -> None:
+        if not getattr(self, "_result_batch_mode", False):
+            return
+        chosen = sorted(self._result_batch_selected)
+        if mode == "files":
+            chosen = [(kind, ident) for kind, ident in chosen if kind == "file"]
+        elif mode == "tags":
+            chosen = [(kind, ident) for kind, ident in chosen if kind == "tag"]
+        if not chosen:
+            self.status.set_text("没有选中可删除的结果")
+            return
+        file_count = sum(1 for kind, _ident in chosen if kind == "file")
+        tag_count = sum(1 for kind, _ident in chosen if kind == "tag")
+        if mode == "relations":
             title = "批量删除关系"
-            rows = file_rows + tag_rows
-            hint = "只清除所选文件/标签的挂接和关系边，保留实体；不能撤销。"
-        if not rows:
-            self.status.set_text("没有可批量操作的结果")
-            return None
-
-        win = Gtk.Window(title=title)
-        win.set_transient_for(self)
-        win.set_modal(True)
-        win.set_default_size(480, 420)
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        outer.set_margin_top(10)
-        outer.set_margin_bottom(10)
-        outer.set_margin_start(12)
-        outer.set_margin_end(12)
-        heading = Gtk.Label(label=hint, xalign=0)
-        heading.set_wrap(True)
-        outer.append(heading)
-        scroller = Gtk.ScrolledWindow()
-        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroller.set_vexpand(True)
-        choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-        checks: list[tuple[str, int, Gtk.CheckButton]] = []
-        for kind, ident, text in rows:
-            check = Gtk.CheckButton(label=text)
-            check.set_active(True)
-            choices.append(check)
-            checks.append((kind, ident, check))
-        scroller.set_child(choices)
-        outer.append(scroller)
-        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        buttons.set_halign(Gtk.Align.END)
-        select_all = Gtk.Button(label="全选")
-        select_all.connect(
-            "clicked", lambda _b: [check.set_active(True) for _k, _i, check in checks]
+            message = (
+                f"将清除 {file_count} 个文件、{tag_count} 个标签的全部挂接和关系边，"
+                "保留文件与标签实体；此操作不能撤销。"
+            )
+        elif mode == "files":
+            title = "批量删除文件"
+            message = f"将从数据库和磁盘删除 {len(chosen)} 个文件；此操作不能撤销。"
+        else:
+            title = "批量删除标签"
+            message = (
+                f"将删除 {len(chosen)} 个标签实体及其挂接/关系边，磁盘文件保留；"
+                "此操作不能撤销。"
+            )
+        self._confirm(
+            title,
+            message,
+            lambda: self._do_result_batch_delete(mode, chosen),
+            yes="删除",
         )
-        select_none = Gtk.Button(label="全不选")
-        select_none.connect(
-            "clicked", lambda _b: [check.set_active(False) for _k, _i, check in checks]
-        )
-        cancel = Gtk.Button(label="取消")
-        cancel.connect("clicked", lambda _b: win.close())
-        confirm = Gtk.Button(label="删除")
-        confirm.add_css_class("destructive-action")
 
-        def do_confirm(_b=None):
-            chosen = [(kind, ident) for kind, ident, check in checks if check.get_active()]
-            win.close()
-            if chosen:
-                self._do_batch_delete(mode, chosen)
-
-        confirm.connect("clicked", do_confirm)
-        buttons.append(select_all)
-        buttons.append(select_none)
-        buttons.append(cancel)
-        buttons.append(confirm)
-        outer.append(buttons)
-        win.set_child(outer)
-        win.present()
-        return win
+    def _do_result_batch_delete(self, mode: str, chosen: list[tuple[str, int]]) -> None:
+        self._exit_result_batch_mode(message=None)
+        self._do_batch_delete(mode, chosen)
 
     def _do_batch_delete(self, mode: str, chosen: list[tuple[str, int]]) -> None:
         file_ids = [ident for kind, ident in chosen if kind == "file"]
@@ -1181,28 +1222,48 @@ class SearchPageMixin:
             (int(tid), entry["name"]) for tid, entry in tag_entries.items()
         ]
         self._batch_items = {"files": file_batch, "tags": tag_batch}
+        # A re-render replaces every chip; any old selection is no longer valid.
+        self._result_batch_mode = False
+        self._result_batch_selected.clear()
+        self._result_chip_buttons = {}
+        self._result_batch_actions = {}
         if file_batch or tag_batch:
             batch_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
             batch_bar.set_margin_start(4)
             batch_bar.set_margin_bottom(2)
-            label = Gtk.Label(label="批量删除：", xalign=0)
-            label.add_css_class("dim-label")
-            batch_bar.append(label)
-            for title, mode in (
-                ("删除关系…", "relations"),
-                ("删除文件…", "files"),
-                ("删除标签…", "tags"),
+            self._result_batch_label = Gtk.Label(label="批量删除：", xalign=0)
+            self._result_batch_label.add_css_class("dim-label")
+            batch_bar.append(self._result_batch_label)
+            self._result_batch_toggle = Gtk.Button(label="批量删除")
+            self._result_batch_toggle.add_css_class("flat")
+            self._result_batch_toggle.set_tooltip_text("进入批量删除模式，点击结果条目选择")
+            self._result_batch_toggle.connect(
+                "clicked", lambda _b: self._enter_result_batch_mode()
+            )
+            batch_bar.append(self._result_batch_toggle)
+            for title, mode, tooltip in (
+                ("删除关系", "relations", "清除所选文件/标签的挂接和关系边，保留实体"),
+                ("删除文件", "files", "删除所选文件实体和磁盘文件"),
+                ("删除标签", "tags", "删除所选标签实体及其挂接/关系边"),
             ):
-                if mode == "files" and not file_batch:
-                    continue
-                if mode == "tags" and not tag_batch:
-                    continue
                 button = Gtk.Button(label=title)
                 button.add_css_class("flat")
+                button.set_tooltip_text(tooltip)
+                button.set_visible(False)
                 button.connect(
-                    "clicked", lambda _b, m=mode: self._open_batch_dialog(m)
+                    "clicked",
+                    lambda _b, m=mode: self._delete_result_batch_selection(m),
                 )
                 batch_bar.append(button)
+                self._result_batch_actions[mode] = button
+            self._result_batch_exit = Gtk.Button(label="退出")
+            self._result_batch_exit.add_css_class("flat")
+            self._result_batch_exit.set_tooltip_text("退出批量删除（Esc）")
+            self._result_batch_exit.set_visible(False)
+            self._result_batch_exit.connect(
+                "clicked", lambda _b: self._exit_result_batch_mode()
+            )
+            batch_bar.append(self._result_batch_exit)
             target.append(batch_bar)
 
         def tag_tip(tid: int, name: str) -> str:
@@ -1260,20 +1321,34 @@ class SearchPageMixin:
                 btn.set_child(box)
                 if tip:
                     btn.set_tooltip_text(tip)
-                btn.connect("clicked", lambda _b, h=handler: h())
                 kind = entry[4] if len(entry) > 4 else None
                 entity_id = entry[5] if len(entry) > 5 else None
+
+                def activate(
+                    _b, h=handler, k=kind, i=entity_id, b=btn
+                ):
+                    if (
+                        getattr(self, "_result_batch_mode", False)
+                        and k and i is not None
+                    ):
+                        self._toggle_result_chip(b, str(k), int(i))
+                    else:
+                        h()
+
+                btn.connect("clicked", activate)
                 if kind and entity_id is not None:
-                    gesture = Gtk.GestureClick()
-                    gesture.set_button(3)
-                    gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-                    gesture.connect(
+                    key = (str(kind), int(entity_id))
+                    self._result_chip_buttons[key] = btn
+                    right = Gtk.GestureClick()
+                    right.set_button(3)
+                    right.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+                    right.connect(
                         "pressed",
                         lambda _g, _n, _x, _y, b=btn, k=kind, i=entity_id, n=name: (
                             self._show_result_menu(b, k, int(i), n)
                         ),
                     )
-                    btn.add_controller(gesture)
+                    btn.add_controller(right)
                 flow.append(btn)
             container.append(flow)
 
@@ -1359,6 +1434,12 @@ class SearchPageMixin:
                     rel_entry(item) for item in related
                 ], body),
             )
+
+        if file_batch or tag_batch:
+            self._update_result_batch_controls()
+        elif getattr(self, "_result_batch_mode", False):
+            self._result_batch_mode = False
+            self._result_batch_selected.clear()
 
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)

@@ -144,6 +144,8 @@ class TabsMixin:
             self.tabbar.append(box)
         if getattr(self, "right_mode", "graph") == "detail" and hasattr(self, "right_detail"):
             self._refresh_right_detail()
+        elif hasattr(self, "graph_view"):
+            self._refresh_graph()
 
     def _switch_tab(self, index: int) -> None:
         if not (0 <= index < len(self.tabs)):

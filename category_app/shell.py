@@ -11,6 +11,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
+from .graph_view import GraphView  # noqa: E402
 from .page_side import PageSide  # noqa: E402
 
 
@@ -253,19 +254,8 @@ class ShellMixin:
         self.right_stack = Gtk.Stack()
         self.right_stack.set_transition_type(Gtk.StackTransitionType.NONE)
         self.right_stack.set_vexpand(True)
-        graph_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        graph_hint = Gtk.Label(label="graph view（预留）", xalign=0)
-        graph_hint.add_css_class("heading")
-        graph_hint.set_margin_start(10)
-        graph_hint.set_margin_end(10)
-        graph_page.append(graph_hint)
-        graph_note = Gtk.Label(label="将来放静态的关系图：球 + 线，节点坐标用相对值", xalign=0)
-        graph_note.add_css_class("dim-label")
-        graph_note.set_wrap(True)
-        graph_note.set_margin_start(10)
-        graph_note.set_margin_end(10)
-        graph_page.append(graph_note)
-        self.right_stack.add_named(graph_page, "graph")
+        self.graph_view = GraphView()
+        self.right_stack.add_named(self.graph_view, "graph")
         detail_scroll = Gtk.ScrolledWindow()
         detail_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         detail_scroll.set_vexpand(True)
@@ -427,6 +417,32 @@ class ShellMixin:
         self.right_stack.set_visible_child_name("detail" if mode == "detail" else "graph")
         if mode == "detail":
             self._refresh_right_detail()
+        else:
+            self._refresh_graph()
+
+    def _current_graph_spec(self) -> dict[str, object] | None:
+        tab = self.tabs[self.current_tab] if 0 <= self.current_tab < len(self.tabs) else None
+        if not tab:
+            return None
+        history = tab.get("history") or []
+        index = tab.get("hindex", -1)
+        if not (0 <= index < len(history)):
+            return None
+        spec = history[index]
+        return spec if isinstance(spec, dict) else None
+
+    def _refresh_graph(self) -> None:
+        if not hasattr(self, "graph_view"):
+            return
+        spec = self._current_graph_spec()
+        if spec is None or spec.get("kind") not in {"file", "tag"}:
+            self.graph_view.clear("当前页面没有关系图")
+            return
+        entity_id = spec.get("id")
+        if not isinstance(entity_id, int):
+            self.graph_view.clear("当前页面没有关系图")
+            return
+        self.graph_view.set_context(str(spec["kind"]), entity_id)
 
     def _refresh_right_detail(self) -> None:
         if not hasattr(self, "right_detail"):
