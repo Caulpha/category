@@ -76,7 +76,6 @@ class PagesMixin:
                 "path": str(path),
             }
             convert_btn = Gtk.Button(label="转换为 .multae")
-            convert_btn.add_css_class("destructive-action")
             convert_btn.set_tooltip_text("读取文本并生成 .multae，完成后删除原文件")
             convert_btn.connect(
                 "clicked",
