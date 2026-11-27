@@ -790,7 +790,7 @@ def main() -> int:
             check(file_menu is not None, "file result menu opens")
             file_labels = menu_labels(file_menu)
             check("添加到虚目录列表…" in file_labels, "file menu can add to virtual dir")
-            check("删除标签…" in file_labels, "file menu can remove a tag")
+            check("移除标签…" in file_labels, "file menu can remove a tag")
             window._forget_search_result_popover(file_menu)
 
             window._show_result_menu(anchor, "tag", 1, "demo")

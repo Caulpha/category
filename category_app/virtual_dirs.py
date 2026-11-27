@@ -453,8 +453,10 @@ class VirtualDirsMixin:
         self._confirm(
             "删除标签",
             f"会删除标签「{entry['name']}」及其所有挂接与关系边；磁盘文件保留。\n"
-            "其他虚目录里使用这个标签的位置也会一起消失。",
+            "其他虚目录里使用这个标签的位置也会一起消失。\n"
+            "此操作不能撤销。",
             lambda: self._do_delete_virtual_tag(entry),
+            yes="删除",
         )
 
     def _do_delete_virtual_tag(self, entry: dict[str, Any]) -> None:
@@ -480,8 +482,10 @@ class VirtualDirsMixin:
     def _delete_virtual(self, entry: dict[str, Any]) -> None:
         self._confirm(
             "删除虚目录",
-            f"「{entry['name']}」及其虚子树中的挂接与关系会被删除，磁盘文件保留。",
+            f"「{entry['name']}」及其虚子树中的挂接与关系会被删除，磁盘文件保留。\n"
+            "此操作不能撤销。",
             lambda: self._do_delete_virtual(entry),
+            yes="删除",
         )
 
     def _do_delete_virtual(self, entry: dict[str, Any]) -> None:

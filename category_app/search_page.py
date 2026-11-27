@@ -531,7 +531,7 @@ class SearchPageMixin:
                 ("添加到虚目录列表…", lambda: self._add_search_file_to_virtual(entity_id, name))
             )
             items.append(
-                ("删除标签…", lambda: self._remove_search_file_tag(entity_id, name))
+                ("移除标签…", lambda: self._remove_search_file_tag(entity_id, name))
             )
             items.append(("查看内容页", lambda: self._open_file_new_tab(entity_id)))
         else:
@@ -644,7 +644,7 @@ class SearchPageMixin:
             with db.connect() as conn, conn.transaction():
                 actions.remove_tag_from_file(conn, file_id, int(tag["tag_id"]))
         except Exception as exc:
-            self._error(f"删除失败：{exc}")
+            self._error(f"移除失败：{exc}")
             return
         self.refresh()
         self._schedule_semantic_refresh()
@@ -675,8 +675,10 @@ class SearchPageMixin:
     def _delete_search_tag(self, tag_id: int, name: str) -> None:
         self._confirm(
             "删除标签",
-            f"会删除标签「{name}」及其所有挂接与关系边；磁盘文件保留。",
+            f"会删除标签「{name}」及其所有挂接与关系边；磁盘文件保留。\n"
+            "此操作不能撤销。",
             lambda: self._do_delete_search_tag(tag_id, name),
+            yes="删除",
         )
 
     def _do_delete_search_tag(self, tag_id: int, name: str) -> None:
