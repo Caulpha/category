@@ -168,10 +168,17 @@ class Window(
             "popover.app-menu button:hover { color: @theme_fg_color; }"
         )
         display = Gdk.Display.get_default()
+        self._font_provider = Gtk.CssProvider()
         if display is not None:
             Gtk.StyleContext.add_provider_for_display(
                 display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
             )
+            Gtk.StyleContext.add_provider_for_display(
+                display,
+                self._font_provider,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            )
+        self._apply_font_size()
         self._build_titlebar()
         self._build_body()
         self._register_commands()
@@ -201,6 +208,24 @@ class Window(
                 self._toggle_command_palette,
                 "command_palette",
                 "搜索并执行应用命令",
+            )
+        )
+        self._commands.add(
+            Command(
+                "font_increase",
+                "增大字体",
+                lambda: self._adjust_font_size(1),
+                None,
+                "快捷键 Ctrl++ / Ctrl+=",
+            )
+        )
+        self._commands.add(
+            Command(
+                "font_decrease",
+                "缩小字体",
+                lambda: self._adjust_font_size(-1),
+                None,
+                "快捷键 Ctrl+-",
             )
         )
         self._commands.add(
@@ -376,7 +401,35 @@ class Window(
     def _toggle_right_command(self) -> None:
         self.btn_right.set_active(not self.btn_right.get_active())
 
+    def _apply_font_size(self) -> None:
+        provider = getattr(self, "_font_provider", None)
+        if provider is None:
+            return
+        provider.load_from_string(f"* {{ font-size: {self.config.font_size}pt; }}")
+
+    def _adjust_font_size(self, delta: int) -> None:
+        current = self.config.font_size
+        size = max(cfg.FONT_SIZE_MIN, min(cfg.FONT_SIZE_MAX, current + delta))
+        if size == current:
+            self.status.set_text(f"字体大小已到边界：{size}")
+            return
+        self.config.font_size = size
+        self._apply_font_size()
+        try:
+            self.config.save()
+        except Exception as exc:
+            self.status.set_text(f"字体已调整，但保存配置失败：{exc}")
+            return
+        self.status.set_text(f"字体大小：{size}")
+
     def _on_app_shortcut(self, _controller, keyval: int, _keycode: int, state: int) -> bool:
+        if state & Gdk.ModifierType.CONTROL_MASK:
+            if keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
+                self._adjust_font_size(1)
+                return True
+            if keyval in (Gdk.KEY_minus, Gdk.KEY_underscore, Gdk.KEY_KP_Subtract):
+                self._adjust_font_size(-1)
+                return True
         for command in self._commands.with_shortcuts():
             if command.shortcut_key and self._shortcut_matches(command.shortcut_key, keyval, state):
                 self._execute_command(command.ident)
@@ -1331,6 +1384,48 @@ class App(Gtk.Application):
         w._render_search_results(sample_basic, [], [], [])
         expanders = find_expanders(w.stack.get_visible_child())
         assert not expanders[0].get_expanded(), "收起状态应在重绘后保留"
+        def find_buttons(widget):
+            found = []
+            child = widget.get_first_child()
+            while child is not None:
+                if isinstance(child, Gtk.Button):
+                    found.append(child)
+                found.extend(find_buttons(child))
+                child = child.get_next_sibling()
+            return found
+
+        assert w._batch_items["files"][0][0] == 1, "搜索结果应记录批量文件项"
+        batch_labels = [
+            button.get_label()
+            for button in find_buttons(w.stack.get_visible_child())
+            if button.get_label()
+        ]
+        assert "删除关系…" in batch_labels, "搜索结果应提供批量删除关系"
+        assert "删除文件…" in batch_labels, "搜索结果应提供批量删除文件"
+
+        old_lookup = w._search_file_entry
+        w._search_file_entry = lambda file_id, name: {
+            "file_id": int(file_id),
+            "name": name,
+            "path": "/tmp/a.md",
+            "registered": True,
+        }
+        menu_anchor = w.stack.get_visible_child()
+        try:
+            w._show_result_menu(menu_anchor, "file", 1, "a.md")
+            pop = w._search_result_popover
+            assert pop is not None
+            menu_labels = [
+                button.get_label()
+                for button in find_buttons(pop.get_child())
+                if button.get_label()
+            ]
+            for label in ("复制 ID", "复制路径", "重命名…", "删除文件…", "查看内容页"):
+                assert label in menu_labels, f"文件右键菜单缺少：{label}"
+        finally:
+            if w._search_result_popover is not None:
+                w._forget_search_result_popover(w._search_result_popover)
+            w._search_file_entry = old_lookup
         assert service.MANAGED_ROOT.resolve() not in w._visible_root_paths(), "受管根不应出现在实目录栏"
         w._apply_positions([])
         assert w._selected_positions() == []
@@ -1357,16 +1452,6 @@ class App(Gtk.Application):
         w._select_candidate(field, 7, "候选")
         assert w._pick_tag(field) == 7
         assert not field._scroller.get_visible(), "选中后候选列表应收起"
-        def find_buttons(widget):
-            found = []
-            child = widget.get_first_child()
-            while child is not None:
-                if isinstance(child, Gtk.Button):
-                    found.append(child)
-                found.extend(find_buttons(child))
-                child = child.get_next_sibling()
-            return found
-
         tip_basic = dict(sample_basic)
         tip_basic["tags_name"] = [{"tag_id": 1, "tag_name": "t", "tag_info": "备注"}]
         w._render_search_results(tip_basic, [], [], [])
@@ -1597,6 +1682,35 @@ class App(Gtk.Application):
         assert w._normalize_shortcut_input("E") is None, "无修饰键的字母不应作为全局快捷键"
         assert 1 <= w.config.multae_history_versions <= 20
         assert 1 <= w.config.multae_history_days <= 90
+        assert w.config.new_file_format == "md"
+        assert w.config.font_size >= 8
+        old_font = w.config.font_size
+        w.config.font_size = cfg.FONT_SIZE_DEFAULT
+        w._apply_font_size()
+        w._adjust_font_size(1)
+        assert w.config.font_size == cfg.FONT_SIZE_DEFAULT + 1
+        w._adjust_font_size(-1)
+        assert w.config.font_size == cfg.FONT_SIZE_DEFAULT
+        w.config.font_size = cfg.FONT_SIZE_DEFAULT
+        w._apply_font_size()
+        assert w._on_app_shortcut(
+            None, Gdk.KEY_plus, 0, Gdk.ModifierType.CONTROL_MASK
+        ), "Ctrl++ 应调整字体"
+        assert w.config.font_size == cfg.FONT_SIZE_DEFAULT + 1
+        assert w._on_app_shortcut(
+            None, Gdk.KEY_minus, 0, Gdk.ModifierType.CONTROL_MASK
+        ), "Ctrl+- 应调整字体"
+        assert w.config.font_size == cfg.FONT_SIZE_DEFAULT
+        w.config.font_size = old_font
+        w._apply_font_size()
+        previous_batch = w._batch_items
+        w._batch_items = {"files": [(1, "a.md")], "tags": []}
+        batch_window = w._open_batch_dialog("files")
+        assert isinstance(batch_window, Gtk.Window), "批量删除应打开选择窗口"
+        batch_window.close()
+        w._batch_items = previous_batch
+        assert w._can_convert_to_multae(Path("note.md"), "text/markdown")
+        assert not w._can_convert_to_multae(Path("photo.png"), "image/png")
         assert w._shortcut_matches(
             "toggle_editor", Gdk.KEY_e, Gdk.ModifierType.CONTROL_MASK
         ), "默认 Ctrl+E 应匹配展开编辑器"

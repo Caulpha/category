@@ -38,6 +38,11 @@ RECENT_HIGHLIGHT_MIN = 0
 RECENT_HIGHLIGHT_MAX = 50
 RECENT_HIGHLIGHT_DEFAULT = 5
 RECENT_HIGHLIGHT_MODES = ("timed", "persistent")
+FONT_SIZE_MIN = 8
+FONT_SIZE_MAX = 24
+FONT_SIZE_DEFAULT = 13
+NEW_FILE_FORMAT_DEFAULT = "md"
+NEW_FILE_FORMATS = ("md", "markdown", "txt", "multae")
 SHORTCUT_DEFAULTS = {
     "command_palette": "<Control>k",
     "toggle_editor": "<Control>e",
@@ -66,7 +71,7 @@ def config_path() -> Path:
 def _defaults() -> dict[str, Any]:
     return {
         "version": 1,
-        "editor": {"vim_mode": False},
+        "editor": {"vim_mode": False, "new_file_format": NEW_FILE_FORMAT_DEFAULT},
         "multae": {
             "auto_preview": False,
             "recent_highlight_count": RECENT_HIGHLIGHT_DEFAULT,
@@ -97,7 +102,7 @@ def _defaults() -> dict[str, Any]:
         "real_roots": [],
         "virtual_roots": [],
         "search_trees": [],
-        "ui": {"width": 1200, "height": 800},
+        "ui": {"width": 1200, "height": 800, "font_size": FONT_SIZE_DEFAULT},
     }
 
 
@@ -233,6 +238,11 @@ class Config:
             editor = {}
             self.data["editor"] = editor
         editor["vim_mode"] = bool(editor.get("vim_mode", False))
+        raw_format = editor.get("new_file_format", NEW_FILE_FORMAT_DEFAULT)
+        if not isinstance(raw_format, str):
+            raw_format = NEW_FILE_FORMAT_DEFAULT
+        raw_format = raw_format.strip().lower().lstrip(".")
+        editor["new_file_format"] = raw_format if _EXT_RE.fullmatch(raw_format) else NEW_FILE_FORMAT_DEFAULT
 
         shortcuts = self.data.setdefault("shortcuts", {})
         if not isinstance(shortcuts, dict):
@@ -379,8 +389,13 @@ class Config:
 
         if not isinstance(self.data.get("search_trees"), list):
             self.data["search_trees"] = []
-        if not isinstance(self.data.get("ui"), dict):
-            self.data["ui"] = {"width": 1200, "height": 800}
+        ui = self.data.setdefault("ui", {})
+        if not isinstance(ui, dict):
+            ui = {}
+            self.data["ui"] = ui
+        ui["font_size"] = _clamp_int(
+            ui.get("font_size"), FONT_SIZE_MIN, FONT_SIZE_MAX, FONT_SIZE_DEFAULT
+        )
 
     # -- 实目录根 -----------------------------------------------------
     def add_real_root(self, path: Path | str) -> None:
@@ -465,6 +480,27 @@ class Config:
     @vim_mode.setter
     def vim_mode(self, value: bool) -> None:
         self.data["editor"]["vim_mode"] = bool(value)
+
+    @property
+    def new_file_format(self) -> str:
+        return str(self.data["editor"].get("new_file_format", NEW_FILE_FORMAT_DEFAULT))
+
+    @new_file_format.setter
+    def new_file_format(self, value: str) -> None:
+        raw = str(value).strip().lower().lstrip(".")
+        self.data["editor"]["new_file_format"] = (
+            raw if _EXT_RE.fullmatch(raw) else NEW_FILE_FORMAT_DEFAULT
+        )
+
+    @property
+    def font_size(self) -> int:
+        return int(self.data.get("ui", {}).get("font_size", FONT_SIZE_DEFAULT))
+
+    @font_size.setter
+    def font_size(self, value: int) -> None:
+        self.data.setdefault("ui", {})["font_size"] = _clamp_int(
+            value, FONT_SIZE_MIN, FONT_SIZE_MAX, FONT_SIZE_DEFAULT
+        )
 
     # -- opener -------------------------------------------------------
     def opener_keys(self) -> list[str]:

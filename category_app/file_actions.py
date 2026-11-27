@@ -16,7 +16,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gio, Gtk  # noqa: E402
 
-from . import actions, db, openers, service  # noqa: E402
+from . import actions, db, multae, openers, service  # noqa: E402
 
 
 class FileActionsMixin:
@@ -42,14 +42,24 @@ class FileActionsMixin:
         name = name.strip()
         if not name:
             return
+        if not Path(name).suffix:
+            suffix = self.config.new_file_format
+            name = f"{name}.{suffix}"
         path = base / name
         if path.exists():
             self._error(f"已存在：{path}")
             return
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch()
-        except OSError as exc:
+            if path.suffix.lower() == ".multae":
+                multae.write_v1_document(path, "", [], allow_empty=True)
+            else:
+                path.touch()
+        except Exception as exc:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
             self._error(f"创建失败：{exc}")
             return
         root = self._root_for(path)
@@ -59,6 +69,64 @@ class FileActionsMixin:
                 conn, root_key=root, rel_path=rel, original_name=name
             ),
             success=f"已创建并登记：{name}",
+        )
+
+    _TEXT_SUFFIXES = {
+        ".md", ".markdown", ".txt", ".text", ".org", ".rst", ".json",
+        ".yaml", ".yml", ".toml", ".csv", ".tsv", ".log", ".py", ".js",
+        ".ts", ".html", ".htm", ".css", ".xml", ".ini", ".conf",
+    }
+
+    def _can_convert_to_multae(self, path: Path, mime: str | None = None) -> bool:
+        if path.suffix.lower() == ".multae":
+            return False
+        if not path.suffix:
+            return True
+        if (mime or "").startswith("text/"):
+            return True
+        return path.suffix.lower() in self._TEXT_SUFFIXES
+
+    def _convert_to_multae(self, entry: dict[str, Any]) -> None:
+        source = Path(entry["path"])
+        target = source.with_name(source.name + ".multae")
+        if target.exists():
+            self._error(f"已存在：{target}")
+            return
+        try:
+            text = source.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            self._error("不是 UTF-8 文本，无法转换为 .multae")
+            return
+        except OSError as exc:
+            self._error(f"读取失败：{exc}")
+            return
+
+        def really():
+            def work(conn):
+                multae.write_v1_document(target, text, [], allow_empty=True)
+                try:
+                    root = self._root_for(target)
+                    rel = target.relative_to(root)
+                    actions.create_file_record(
+                        conn,
+                        root_key=root,
+                        rel_path=rel,
+                        original_name=target.name,
+                    )
+                except Exception:
+                    target.unlink(missing_ok=True)
+                    raise
+
+            if self._run(work, success=f"已转换为：{target.name}（原文件保留）"):
+                self.refresh()
+                self._schedule_semantic_refresh()
+
+        self._confirm(
+            "转换为 .multae",
+            f"将读取「{source.name}」的 UTF-8 文本并生成：\n{target}\n"
+            "原文件会保留，不删除。",
+            really,
+            yes="转换",
         )
 
     def _new_dir(self, directory: Path | None = None) -> None:
@@ -307,7 +375,9 @@ class FileActionsMixin:
             actions.rename_file_record(conn, entry["file_id"], new_name)
             actions.update_file_path(conn, entry["file_id"], root_key=root, rel_path=rel)
 
-        self._run(work, success=f"已重命名：{new_name}")
+        if self._run(work, success=f"已重命名：{new_name}"):
+            if entry.get("from_search") and self._search_tab_current():
+                self._do_search()
 
     def _move(self, entry: dict[str, Any]) -> None:
         self._form(

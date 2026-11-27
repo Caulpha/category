@@ -24,6 +24,7 @@ dsn = os.environ.get(
 )
 suffix = f"{os.getpid()}-{time.time_ns()}"
 created: list[int] = []
+created_files: list[int] = []
 with db.connect(dsn) as conn:
     try:
         with conn.transaction():
@@ -49,7 +50,50 @@ with db.connect(dsn) as conn:
                 "select count(*) from category.tag_rel where src = %s and dst = %s and rel = %s",
                 (root, child, rel),
             ) == 0
+
+            actions.add_tag_edge(conn, root, child, rel)
+            actions.clear_tag_relations(conn, root)
+            assert db.scalar(
+                conn,
+                "select count(*) from category.tag_rel where src = %s or dst = %s",
+                (root, root),
+            ) == 0
+
+            file_row = db.one(
+                conn,
+                """
+                insert into category.file (root_key, rel_path, original_name)
+                values (%s, %s, %s) returning file_id
+                """,
+                ("/tmp", f"test-actions-{suffix}.md", f"test-actions-{suffix}.md"),
+            )
+            assert file_row is not None
+            file_id = int(file_row["file_id"])
+            created_files.append(file_id)
+            actions.add_tag_to_file(conn, file_id, child)
+            assert db.scalar(
+                conn,
+                "select count(*) from category.file_tag where file_id = %s",
+                (file_id,),
+            ) == 1
+            actions.clear_tag_relations(conn, child)
+            assert db.scalar(
+                conn,
+                "select count(*) from category.file_tag where tag_id = %s",
+                (child,),
+            ) == 0
+            actions.add_tag_to_file(conn, file_id, child)
+            actions.clear_file_relations(conn, file_id)
+            assert db.scalar(
+                conn,
+                "select count(*) from category.file_tag where file_id = %s",
+                (file_id,),
+            ) == 0
     finally:
+        if created_files:
+            with conn.transaction():
+                for file_id in created_files:
+                    actions.unregister_file(conn, file_id)
         if created:
             with conn.transaction():
                 for tag_id in created:

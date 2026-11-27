@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from category_app.config import Config, ConfigError
+from category_app.config import Config, ConfigError, FONT_SIZE_MAX
 
 
 def test_defaults_and_clamping_round_trip(tmp_path: Path) -> None:
@@ -14,6 +14,8 @@ def test_defaults_and_clamping_round_trip(tmp_path: Path) -> None:
     assert config.data["multae"]["history_versions"] == 3
     assert config.data["history"]["max_versions"] == 10
     assert config.data["shortcuts"]["command_palette"] == "<Control>k"
+    assert config.new_file_format == "md"
+    assert config.font_size == 13
 
     config.data["multae"]["history_versions"] = 999
     config.data["history"]["max_days"] = 0
@@ -23,6 +25,29 @@ def test_defaults_and_clamping_round_trip(tmp_path: Path) -> None:
     assert loaded.data["multae"]["history_versions"] == 20
     assert loaded.data["history"]["max_days"] == 2
     assert oct(path.stat().st_mode & 0o777) == "0o600"
+
+
+def test_new_file_format_and_font_size_are_normalized(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    config = Config(path)
+    config.new_file_format = ".MULTAE"
+    config.font_size = 999
+    assert config.new_file_format == "multae"
+    assert config.font_size == FONT_SIZE_MAX
+    config.save()
+
+    loaded = Config(path)
+    assert loaded.new_file_format == "multae"
+    assert loaded.font_size == FONT_SIZE_MAX
+
+
+def test_invalid_new_file_format_falls_back_to_md(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    config = Config(path)
+    config.data["editor"]["new_file_format"] = "not a format"
+    config.save()
+    loaded = Config(path)
+    assert loaded.new_file_format == "md"
 
 
 def test_invalid_json_reports_path(tmp_path: Path) -> None:

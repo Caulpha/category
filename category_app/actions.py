@@ -142,6 +142,21 @@ def delete_tag(conn: psycopg.Connection[Any], tag_id: int) -> None:
     db.rows(conn, "delete from category.tag where tag_id = %s", (tag_id,))
 
 
+def clear_file_relations(conn: psycopg.Connection[Any], file_id: int) -> None:
+    """Remove every tag link attached to a file, leaving the file entity intact."""
+    db.rows(conn, "delete from category.file_tag where file_id = %s", (file_id,))
+
+
+def clear_tag_relations(conn: psycopg.Connection[Any], tag_id: int) -> None:
+    """Remove every file link and graph edge touching a tag, keeping the tag."""
+    db.rows(conn, "delete from category.file_tag where tag_id = %s", (tag_id,))
+    db.rows(
+        conn,
+        "delete from category.tag_rel where src = %s or dst = %s",
+        (tag_id, tag_id),
+    )
+
+
 def remove_tag_edge(
     conn: psycopg.Connection[Any], src: int, dst: int, rel: int
 ) -> None:

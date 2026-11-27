@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 import gi
@@ -532,13 +533,21 @@ class SearchPageMixin:
 
         items: list[tuple[str, Callable[[], None]]] = []
         if kind == "file":
+            entry = self._search_file_entry(entity_id, name)
+            items.append(("复制 ID", lambda: self._copy(str(entity_id))))
+            if entry is not None:
+                items.append(("复制路径", lambda: self._copy(entry["path"])))
+                items.append(("重命名…", lambda: self._rename(entry)))
+                items.append(
+                    ("删除文件…", lambda: self._delete_search_file(entry))
+                )
+            items.append(("查看内容页", lambda: self._open_file_new_tab(entity_id)))
             items.append(
                 ("添加到虚目录列表…", lambda: self._add_search_file_to_virtual(entity_id, name))
             )
             items.append(
                 ("移除标签…", lambda: self._remove_search_file_tag(entity_id, name))
             )
-            items.append(("查看内容页", lambda: self._open_file_new_tab(entity_id)))
         else:
             items.append(
                 ("添加到虚目录列表", lambda: self._add_search_tag_root(entity_id, name))
@@ -569,6 +578,47 @@ class SearchPageMixin:
         parent = pop.get_parent()
         if parent is not None:
             pop.unparent()
+
+    def _search_file_entry(self, file_id: int, name: str) -> dict[str, Any] | None:
+        with db.connect() as conn:
+            data = service.file_page(conn, file_id)
+        if data is None:
+            self.status.set_text(f"文件不存在：{name}")
+            return None
+        f = data["file"]
+        return {
+            "file_id": int(file_id),
+            "name": f["original_name"] or f["rel_path"],
+            "path": str(Path(f["root_key"]) / f["rel_path"]),
+            "registered": True,
+            "from_search": True,
+        }
+
+    def _delete_search_file(self, entry: dict[str, Any]) -> None:
+        self._confirm(
+            "删除文件",
+            f"会同时从数据库与磁盘删除「{entry['name']}」，不能撤销。",
+            lambda: self._do_delete_search_file(entry),
+            yes="删除",
+        )
+
+    def _do_delete_search_file(self, entry: dict[str, Any]) -> None:
+        file_id = int(entry["file_id"])
+        try:
+            with db.connect() as conn, conn.transaction():
+                actions.unregister_file(conn, file_id)
+            Path(entry["path"]).unlink()
+        except OSError as exc:
+            self._error(f"删除磁盘文件失败：{exc}")
+            return
+        except Exception as exc:
+            self._error(f"删除失败：{exc}")
+            return
+        self._forget_vectors(file_ids=[file_id])
+        self._invalidate_search_cache()
+        self.refresh()
+        self.status.set_text(f"已删除文件：{entry['name']}")
+        self._do_search()
 
     def _add_search_file_to_virtual(self, file_id: int, name: str) -> None:
         roots = [int(x) for x in self.config.data.get("virtual_roots", [])]
@@ -761,6 +811,148 @@ class SearchPageMixin:
             )
         return entries
 
+    def _open_batch_dialog(self, mode: str) -> Gtk.Window | None:
+        items = getattr(self, "_batch_items", {"files": [], "tags": []})
+        file_rows = [("file", fid, f"文件：{name}") for fid, name in items["files"]]
+        tag_rows = [("tag", tid, f"标签：{name}") for tid, name in items["tags"]]
+        if mode == "files":
+            title = "批量删除文件"
+            rows = file_rows
+            hint = "将从数据库和磁盘删除所选文件，不能撤销。"
+        elif mode == "tags":
+            title = "批量删除标签"
+            rows = tag_rows
+            hint = "将删除所选标签实体及其挂接/关系边，磁盘文件保留；不能撤销。"
+        else:
+            title = "批量删除关系"
+            rows = file_rows + tag_rows
+            hint = "只清除所选文件/标签的挂接和关系边，保留实体；不能撤销。"
+        if not rows:
+            self.status.set_text("没有可批量操作的结果")
+            return None
+
+        win = Gtk.Window(title=title)
+        win.set_transient_for(self)
+        win.set_modal(True)
+        win.set_default_size(480, 420)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        outer.set_margin_top(10)
+        outer.set_margin_bottom(10)
+        outer.set_margin_start(12)
+        outer.set_margin_end(12)
+        heading = Gtk.Label(label=hint, xalign=0)
+        heading.set_wrap(True)
+        outer.append(heading)
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_vexpand(True)
+        choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        checks: list[tuple[str, int, Gtk.CheckButton]] = []
+        for kind, ident, text in rows:
+            check = Gtk.CheckButton(label=text)
+            check.set_active(True)
+            choices.append(check)
+            checks.append((kind, ident, check))
+        scroller.set_child(choices)
+        outer.append(scroller)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        buttons.set_halign(Gtk.Align.END)
+        select_all = Gtk.Button(label="全选")
+        select_all.connect(
+            "clicked", lambda _b: [check.set_active(True) for _k, _i, check in checks]
+        )
+        select_none = Gtk.Button(label="全不选")
+        select_none.connect(
+            "clicked", lambda _b: [check.set_active(False) for _k, _i, check in checks]
+        )
+        cancel = Gtk.Button(label="取消")
+        cancel.connect("clicked", lambda _b: win.close())
+        confirm = Gtk.Button(label="删除")
+        confirm.add_css_class("destructive-action")
+
+        def do_confirm(_b=None):
+            chosen = [(kind, ident) for kind, ident, check in checks if check.get_active()]
+            win.close()
+            if chosen:
+                self._do_batch_delete(mode, chosen)
+
+        confirm.connect("clicked", do_confirm)
+        buttons.append(select_all)
+        buttons.append(select_none)
+        buttons.append(cancel)
+        buttons.append(confirm)
+        outer.append(buttons)
+        win.set_child(outer)
+        win.present()
+        return win
+
+    def _do_batch_delete(self, mode: str, chosen: list[tuple[str, int]]) -> None:
+        file_ids = [ident for kind, ident in chosen if kind == "file"]
+        tag_ids = [ident for kind, ident in chosen if kind == "tag"]
+        if mode == "relations":
+            try:
+                with db.connect() as conn, conn.transaction():
+                    for file_id in file_ids:
+                        actions.clear_file_relations(conn, file_id)
+                    for tag_id in tag_ids:
+                        actions.clear_tag_relations(conn, tag_id)
+            except Exception as exc:
+                self._error(f"批量删除关系失败：{exc}")
+                return
+            self._forget_vectors(file_ids=file_ids, tag_ids=tag_ids)
+            self.status.set_text(
+                f"已清除 {len(file_ids)} 个文件、{len(tag_ids)} 个标签的关系"
+            )
+        elif mode == "files":
+            paths: list[tuple[int, Path]] = []
+            with db.connect() as conn:
+                for file_id in file_ids:
+                    data = service.file_page(conn, file_id)
+                    if data is not None:
+                        f = data["file"]
+                        paths.append((file_id, Path(f["root_key"]) / f["rel_path"]))
+            try:
+                with db.connect() as conn, conn.transaction():
+                    for file_id, _path in paths:
+                        actions.unregister_file(conn, file_id)
+            except Exception as exc:
+                self._error(f"批量删除文件失败：{exc}")
+                return
+            failed = 0
+            for file_id, path in paths:
+                try:
+                    path.unlink()
+                except OSError:
+                    failed += 1
+                self._forget_vectors(file_ids=[file_id])
+            self.status.set_text(
+                f"已删除 {len(paths) - failed} 个文件"
+                + (f"，{failed} 个磁盘文件删除失败" if failed else "")
+            )
+        else:
+            removed_roots = 0
+            roots = [int(x) for x in self.config.data.get("virtual_roots", [])]
+            try:
+                with db.connect() as conn, conn.transaction():
+                    for tag_id in tag_ids:
+                        actions.delete_tag(conn, tag_id)
+                        if tag_id in roots:
+                            self.config.remove_virtual_root(tag_id)
+                            removed_roots += 1
+                if removed_roots:
+                    self.config.save()
+            except Exception as exc:
+                self._error(f"批量删除标签失败：{exc}")
+                return
+            self._forget_vectors(tag_ids=tag_ids)
+            self.status.set_text(
+                f"已删除 {len(tag_ids)} 个标签"
+                + (f"，并移除 {removed_roots} 个虚目录" if removed_roots else "")
+            )
+        self._invalidate_search_cache()
+        self.refresh()
+        self._do_search()
+
     def _render_search_results(
         self,
         basic: dict[str, Any],
@@ -809,6 +1001,37 @@ class SearchPageMixin:
 
         for tid, entry in tag_entries.items():
             entry["info"] = infos.get(tid, "")
+
+        file_batch = [
+            (int(fid), entry["name"]) for fid, entry in file_entries.items()
+        ]
+        tag_batch = [
+            (int(tid), entry["name"]) for tid, entry in tag_entries.items()
+        ]
+        self._batch_items = {"files": file_batch, "tags": tag_batch}
+        if file_batch or tag_batch:
+            batch_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            batch_bar.set_margin_start(4)
+            batch_bar.set_margin_bottom(2)
+            label = Gtk.Label(label="批量删除：", xalign=0)
+            label.add_css_class("dim-label")
+            batch_bar.append(label)
+            for title, mode in (
+                ("删除关系…", "relations"),
+                ("删除文件…", "files"),
+                ("删除标签…", "tags"),
+            ):
+                if mode == "files" and not file_batch:
+                    continue
+                if mode == "tags" and not tag_batch:
+                    continue
+                button = Gtk.Button(label=title)
+                button.add_css_class("flat")
+                button.connect(
+                    "clicked", lambda _b, m=mode: self._open_batch_dialog(m)
+                )
+                batch_bar.append(button)
+            target.append(batch_bar)
 
         def tag_tip(tid: int, name: str) -> str:
             info = infos.get(int(tid), "")

@@ -69,6 +69,18 @@ class PagesMixin:
             edit_btn.set_tooltip_text("在内置 Markdown 编辑器中打开")
             edit_btn.connect("clicked", lambda _b, p=path: self._open_editor(p))
             top.append(edit_btn)
+        if self._can_convert_to_multae(path, f["mime"]):
+            convert_btn = Gtk.Button(label="转换为 .multae")
+            convert_btn.set_tooltip_text("读取文本并生成同名 .multae，原文件保留")
+            convert_btn.connect(
+                "clicked",
+                lambda _b, entry={
+                    "file_id": file_id,
+                    "name": f["original_name"] or f["rel_path"],
+                    "path": str(path),
+                }: self._convert_to_multae(entry),
+            )
+            top.append(convert_btn)
         box.append(top)
         meta = Gtk.Label(
             label=f"{f['rel_path']} · {f['mime'] or '未知类型'} · id {f['file_id']}",

@@ -114,6 +114,27 @@ class SettingsPageMixin:
         vrow.append(vim_switch)
         box.append(vrow)
 
+        format_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        format_row.append(Gtk.Label(label="新建文件默认格式", xalign=0))
+        format_entry = Gtk.Entry()
+        format_entry.set_text(draft.new_file_format)
+        format_entry.set_width_chars(12)
+        format_entry.set_tooltip_text("不含点；例如 md、txt、markdown、multae")
+        format_row.append(format_entry)
+        format_hint = Gtk.Label(label="无后缀时自动追加；multae 会创建空容器", xalign=0)
+        format_hint.add_css_class("dim-label")
+        format_row.append(format_hint)
+        box.append(format_row)
+
+        font_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        font_row.append(Gtk.Label(label="界面字体大小", xalign=0))
+        font_spin = Gtk.SpinButton.new_with_range(cfg.FONT_SIZE_MIN, cfg.FONT_SIZE_MAX, 1)
+        font_spin.set_value(draft.font_size)
+        font_spin.set_tooltip_text("Ctrl++ / Ctrl+- 可随时调整")
+        font_row.append(font_spin)
+        font_row.append(Gtk.Label(label="pt", xalign=0))
+        box.append(font_row)
+
         recent_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         recent_row.append(Gtk.Label(label="最近输入高亮", xalign=0))
         recent_count = Gtk.SpinButton.new_with_range(0, 50, 1)
@@ -535,6 +556,8 @@ class SettingsPageMixin:
             draft.semantic["enabled"] = switch.get_active()
             draft.semantic["allow_download"] = download.get_active()
             draft.vim_mode = vim_switch.get_active()
+            draft.new_file_format = format_entry.get_text()
+            draft.font_size = int(font_spin.get_value())
             multae_cfg = draft.data.setdefault("multae", {})
             multae_cfg["recent_highlight_count"] = int(recent_count.get_value())
             multae_cfg["recent_highlight_mode"] = (
@@ -555,6 +578,7 @@ class SettingsPageMixin:
                 return
             self.config.data = draft.data
             self.config._validate()
+            self._apply_font_size()
             self._semantic_backoff_until = 0.0
             self._semantic_last_error = ""
             self._refresh_semantic_state()
