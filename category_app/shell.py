@@ -164,7 +164,10 @@ class ShellMixin:
         outer.set_resize_start_child(False)
         self.outer = outer
         self.left_ratio = 300 / 1040
-        self.right_ratio = 300 / 1040
+        # Give the graph/detail side enough room by default; the middle
+        # content column yields instead of forcing the right pane into
+        # its 300px minimum.
+        self.right_ratio = 0.36
         self._syncing_panes = False
         self._pane_cooldown = 0.0
         self._last_width = 0
