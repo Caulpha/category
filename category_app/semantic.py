@@ -19,20 +19,22 @@ class SemanticUnavailable(RuntimeError):
     pass
 
 
-def _data_root() -> Path:
+def _category_data_root() -> Path:
     base = os.environ.get("XDG_DATA_HOME")
     root = Path(base) if base else Path.home() / ".local" / "share"
-    return root / "category" / "vectors"
+    return root / "category"
+
+
+def _data_root() -> Path:
+    return _category_data_root() / "vectors"
 
 
 def _model_root() -> Path:
-    """Persistent fastembed cache (not the system temp directory)."""
+    """Persistent model assets live with category data, not in disposable cache."""
     override = os.environ.get("CATEGORY_MODEL_DIR")
     if override:
         return Path(override).expanduser()
-    base = os.environ.get("XDG_CACHE_HOME")
-    root = Path(base) if base else Path.home() / ".cache"
-    return root / "category" / "models"
+    return _category_data_root() / "models"
 
 
 def _missing() -> list[str]:
