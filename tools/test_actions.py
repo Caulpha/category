@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from category_app import actions, db  # noqa: E402
+from category_app import actions, db, service  # noqa: E402
 
 dsn = os.environ.get(
     "CATEGORY_TEST_DSN",
@@ -89,6 +89,32 @@ with db.connect(dsn) as conn:
                 "select count(*) from category.file_tag where file_id = %s",
                 (file_id,),
             ) == 0
+
+            other_files = []
+            for label in ("dst", "src"):
+                row = db.one(
+                    conn,
+                    """
+                    insert into category.file (root_key, rel_path, original_name)
+                    values (%s, %s, %s) returning file_id
+                    """,
+                    ("/tmp", f"test-graph-{label}-{suffix}.md", f"test-graph-{label}-{suffix}.md"),
+                )
+                assert row is not None
+                other_files.append(int(row["file_id"]))
+            created_files.extend(other_files)
+            actions.add_file_edge(conn, file_id, other_files[0], rel)
+            actions.add_file_edge(conn, other_files[1], file_id, rel)
+
+            out = service.file_graph(conn, file_id, "out")
+            incoming = service.file_graph(conn, file_id, "in")
+            both = service.file_graph(conn, file_id, "both")
+            assert [edge["src"] for edge in out["edges"]] == [f"f{file_id}"]
+            assert [edge["dst"] for edge in incoming["edges"]] == [f"f{file_id}"]
+            assert len(both["edges"]) == 2
+            assert all(node["kind"] == "file" for node in both["nodes"])
+            assert out["title"].startswith("作为源：")
+            assert incoming["title"].startswith("作为靶：")
     finally:
         if created_files:
             with conn.transaction():

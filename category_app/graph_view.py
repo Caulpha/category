@@ -58,6 +58,7 @@ class GraphView(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self._kind: str | None = None
         self._entity_id: int | None = None
+        self._file_mode = "both"
         self._tag_mode = "both"
         self._nodes: list[_Node] = []
         self._edges: list[_Edge] = []
@@ -78,20 +79,11 @@ class GraphView(Gtk.Box):
 
         self._mode_grid = Gtk.Grid(column_spacing=4, row_spacing=4)
         self._mode_buttons: dict[str, Gtk.ToggleButton] = {}
-        labels = (("out", "出边"), ("in", "入边"), ("both", "融合"), ("relation", "关系"))
         first: Gtk.ToggleButton | None = None
-        for index, (mode, label) in enumerate(labels):
-            button = Gtk.ToggleButton(label=label)
+        for index, mode in enumerate(("out", "in", "both", "relation")):
+            button = Gtk.ToggleButton(label=mode)
             button.add_css_class("flat")
             button.add_css_class("graph-mode")
-            button.set_tooltip_text(
-                {
-                    "out": "只显示从当前标签出发的关系",
-                    "in": "只显示指向当前标签的关系",
-                    "both": "同时显示出边和入边",
-                    "relation": "把当前标签作为关系，显示它的实例",
-                }[mode]
-            )
             if first is not None:
                 button.set_group(first)
             else:
@@ -99,6 +91,7 @@ class GraphView(Gtk.Box):
             button.connect("toggled", lambda b, m=mode: self._on_mode_toggled(b, m))
             self._mode_buttons[mode] = button
             self._mode_grid.attach(button, index % 2, index // 2, 1, 1)
+        self._configure_mode_buttons("tag")
         self.append(self._mode_grid)
 
         self._webview = WebKit.WebView()
@@ -128,7 +121,10 @@ class GraphView(Gtk.Box):
         self._kind = kind
         self._entity_id = entity_id
         if not same:
-            self._tag_mode = "both"
+            if kind == "file":
+                self._file_mode = "both"
+            else:
+                self._tag_mode = "both"
         self._load()
 
     def clear(self, message: str = "当前页面没有关系图") -> None:
@@ -139,6 +135,7 @@ class GraphView(Gtk.Box):
         self._edges = []
         self._center = None
         self._is_relation = False
+        self._file_mode = "both"
         self._tag_mode = "both"
         self._title.set_text("关系图")
         self._mode_grid.set_visible(False)
@@ -155,7 +152,7 @@ class GraphView(Gtk.Box):
         try:
             with db.connect() as conn:
                 if self._kind == "file":
-                    raw = service.file_graph(conn, self._entity_id)
+                    raw = service.file_graph(conn, self._entity_id, self._file_mode)
                 else:
                     raw = service.tag_graph(conn, self._entity_id, self._tag_mode)
                     if self._tag_mode == "relation" and not raw.get("is_relation"):
@@ -202,31 +199,61 @@ class GraphView(Gtk.Box):
         self._title.set_text(str(raw.get("title") or "关系图"))
 
         is_tag = self._kind == "tag"
-        self._mode_grid.set_visible(is_tag)
-        self._sync_modes()
+        self._configure_mode_buttons(self._kind)
+        self._mode_grid.set_visible(True)
+        self._sync_modes(self._tag_mode if is_tag else self._file_mode)
         if is_tag:
             self._hint.set_text(
                 "滚轮缩放、拖动平移；可切换出边、入边、融合或关系视图；悬停连线查看关系标签和备注"
             )
         else:
             self._hint.set_text(
-                "箭头方向表示关系方向；滚轮缩放、拖动平移；悬停连线查看关系标签和备注"
+                "tag 作为连线；可切换作为源、作为靶或混合；滚轮缩放、拖动平移；悬停连线查看 tag 名称和备注"
             )
         self._render()
 
-    def _sync_modes(self) -> None:
+    def _configure_mode_buttons(self, kind: str | None) -> None:
+        if kind == "file":
+            labels = {"out": "作为源", "in": "作为靶", "both": "混合"}
+            tips = {
+                "out": "只显示当前文件作为源的关系",
+                "in": "只显示指向当前文件的关系",
+                "both": "同时显示作为源和作为靶的关系",
+            }
+        else:
+            labels = {"out": "出边", "in": "入边", "both": "融合", "relation": "关系"}
+            tips = {
+                "out": "只显示从当前标签出发的关系",
+                "in": "只显示指向当前标签的关系",
+                "both": "同时显示出边和入边",
+                "relation": "把当前标签作为关系，显示它的实例",
+            }
+        for mode, button in self._mode_buttons.items():
+            if mode == "relation":
+                button.set_visible(kind == "tag")
+                if kind != "tag":
+                    continue
+            button.set_label(labels.get(mode, mode))
+            button.set_tooltip_text(tips.get(mode, ""))
+
+    def _sync_modes(self, active_mode: str) -> None:
         self._syncing_modes = True
         try:
             for mode, button in self._mode_buttons.items():
                 button.set_sensitive(mode != "relation" or self._is_relation)
-                button.set_active(mode == self._tag_mode)
+                button.set_active(mode == active_mode)
         finally:
             self._syncing_modes = False
 
     def _on_mode_toggled(self, button: Gtk.ToggleButton, mode: str) -> None:
         if self._syncing_modes or not button.get_active():
             return
-        self._tag_mode = mode
+        if self._kind == "file":
+            if mode == "relation":
+                return
+            self._file_mode = mode
+        else:
+            self._tag_mode = mode
         self._load()
 
     def _show_empty(self, message: str) -> None:

@@ -272,8 +272,14 @@ def tag_page(conn: psycopg.Connection[Any], tag_id: int) -> dict[str, Any] | Non
     }
 
 
-def file_graph(conn: psycopg.Connection[Any], file_id: int) -> dict[str, Any]:
-    """One-hop graph of file-to-file relation edges."""
+def file_graph(
+    conn: psycopg.Connection[Any],
+    file_id: int,
+    mode: str = "both",
+) -> dict[str, Any]:
+    """One-hop file-to-file graph; mode picks outgoing, incoming, or both."""
+    if mode not in {"out", "in", "both"}:
+        mode = "both"
     center = db.one(
         conn,
         """
@@ -289,10 +295,20 @@ def file_graph(conn: psycopg.Connection[Any], file_id: int) -> dict[str, Any]:
             "nodes": [],
             "edges": [],
             "empty": "文件不存在",
+            "mode": mode,
         }
+    if mode == "out":
+        condition = "fr.src = %s"
+        params: tuple[Any, ...] = (file_id,)
+    elif mode == "in":
+        condition = "fr.dst = %s"
+        params = (file_id,)
+    else:
+        condition = "(fr.src = %s or fr.dst = %s)"
+        params = (file_id, file_id)
     rows = db.rows(
         conn,
-        """
+        f"""
         select fr.rel, rt.tag_name as rel_name, rt.tag_info as rel_info,
                fr.src, fr.dst,
                s.original_name as src_name, s.rel_path as src_path,
@@ -301,11 +317,11 @@ def file_graph(conn: psycopg.Connection[Any], file_id: int) -> dict[str, Any]:
         join category.tag rt on rt.tag_id = fr.rel
         join category.file s on s.file_id = fr.src
         join category.file d on d.file_id = fr.dst
-        where fr.src = %s or fr.dst = %s
+        where {condition}
         order by lower(rt.tag_name), fr.src, fr.dst
         limit 100
         """,
-        (file_id, file_id),
+        params,
     )
     nodes: dict[str, dict[str, Any]] = {
         f"f{file_id}": {
@@ -345,12 +361,23 @@ def file_graph(conn: psycopg.Connection[Any], file_id: int) -> dict[str, Any]:
                 "info": row["rel_info"] or "",
             }
         )
+    name = nodes[f"f{file_id}"]["label"]
+    if mode == "out":
+        title = f"作为源：{name}"
+        empty = "这个文件还没有作为源的文件关系"
+    elif mode == "in":
+        title = f"作为靶：{name}"
+        empty = "这个文件还没有作为靶的文件关系"
+    else:
+        title = f"文件关系：{name}"
+        empty = "这个文件还没有文件间的 tag 关系"
     return {
-        "title": f"文件关系：{nodes[f'f{file_id}']['label']}",
+        "title": title,
         "center": f"f{file_id}",
         "nodes": list(nodes.values()),
         "edges": edges,
-        "empty": "这个文件还没有文件间的 tag 关系",
+        "empty": empty,
+        "mode": mode,
     }
 
 

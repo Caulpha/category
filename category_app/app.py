@@ -1639,6 +1639,20 @@ class App(Gtk.Application):
         )
         assert find_self_ref(probe2), "作为关系的三元组应高亮本条实体"
         w._set_right_mode("graph")
+        w.graph_view.set_context("file", 1)
+        assert w.graph_view._mode_grid.get_visible(), "文件 graph 应显示视图切换"
+        assert w.graph_view._mode_buttons["out"].get_label() == "作为源"
+        assert w.graph_view._mode_buttons["in"].get_label() == "作为靶"
+        assert w.graph_view._mode_buttons["both"].get_label() == "混合"
+        assert not w.graph_view._mode_buttons["relation"].get_visible(), (
+            "文件 graph 不应显示关系实例视图"
+        )
+        assert w.graph_view._file_mode == "both"
+        w.graph_view._mode_buttons["out"].set_active(True)
+        assert w.graph_view._file_mode == "out", "文件 graph 没有切换到作为源"
+        w.graph_view._mode_buttons["in"].set_active(True)
+        assert w.graph_view._file_mode == "in", "文件 graph 没有切换到作为靶"
+        w.graph_view._mode_buttons["both"].set_active(True)
         doomed = w._new_node("selftest-doom")
         w.search_nodes.append(doomed)
         w._delete_search_node(doomed)
