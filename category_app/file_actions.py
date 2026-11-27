@@ -98,7 +98,9 @@ class FileActionsMixin:
             return source.with_name(f"{source.stem}.multae")
         return source.with_name(f"{source.name}.multae")
 
-    def _convert_to_multae(self, entry: dict[str, Any]) -> None:
+    def _convert_to_multae(
+        self, entry: dict[str, Any], *, keep_original: bool = False
+    ) -> None:
         source = Path(entry["path"])
         target = self._multae_target(source)
         if target == source:
@@ -115,60 +117,22 @@ class FileActionsMixin:
         except OSError as exc:
             self._error(f"读取失败：{exc}")
             return
-        self._choose_multae_mode(entry, target, text)
-
-    def _choose_multae_mode(
-        self, entry: dict[str, Any], target: Path, text: str
-    ) -> None:
-        source = Path(entry["path"])
-        win = Gtk.Window(transient_for=self, modal=True, title="转换为 .multae")
-        win.set_default_size(460, -1)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        box.set_margin_top(14)
-        box.set_margin_bottom(14)
-        box.set_margin_start(14)
-        box.set_margin_end(14)
-        message = Gtk.Label(
-            label=(
-                f"将读取「{source.name}」的 UTF-8 文本并生成：\n{target}\n\n"
-                "默认替换原文件（删除源文件）；也可以保留原文件，两份都保留。"
-            ),
-            xalign=0,
-            wrap=True,
-        )
-        box.append(message)
-
-        choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        replacement = Gtk.CheckButton(label="替换原文件（删除源文件）")
-        replacement.set_active(True)
-        replacement.set_tooltip_text("生成 .multae 并删除源文件，不能撤销")
-        keep = Gtk.CheckButton(label="保留原文件（两份都保留）")
-        keep.set_group(replacement)
-        keep.set_tooltip_text("生成 .multae，同时保留源文件")
-        choices.append(replacement)
-        choices.append(keep)
-        box.append(choices)
-
-        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        buttons.set_halign(Gtk.Align.END)
-        cancel = Gtk.Button(label="取消")
-        cancel.connect("clicked", lambda _b: win.close())
-        convert = Gtk.Button(label="转换")
-        convert.add_css_class("suggested-action")
-
-        def choose() -> None:
-            win.close()
+        if keep_original:
             self._do_convert_to_multae(
-                entry, target, text, keep_original=keep.get_active()
+                entry, target, text, keep_original=True
             )
-
-        convert.connect("clicked", lambda _b: choose())
-        buttons.append(cancel)
-        buttons.append(convert)
-        box.append(buttons)
-        win.set_child(box)
-        win.set_default_widget(convert)
-        win.present()
+            return
+        self._confirm(
+            "转换为 .multae",
+            (
+                f"将读取「{source.name}」的 UTF-8 文本并生成：\n{target}\n\n"
+                "转换完成后会删除源文件，且不能撤销。"
+            ),
+            lambda: self._do_convert_to_multae(
+                entry, target, text, keep_original=False
+            ),
+            yes="转换并删除",
+        )
 
     def _do_convert_to_multae(
         self,

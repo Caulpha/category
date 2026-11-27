@@ -70,17 +70,30 @@ class PagesMixin:
             edit_btn.connect("clicked", lambda _b, p=path: self._open_editor(p))
             top.append(edit_btn)
         if self._can_convert_to_multae(path, f["mime"]):
+            entry = {
+                "file_id": file_id,
+                "name": f["original_name"] or f["rel_path"],
+                "path": str(path),
+            }
             convert_btn = Gtk.Button(label="转换为 .multae")
-            convert_btn.set_tooltip_text("读取文本并生成 .multae；可选择替换或保留原文件")
+            convert_btn.add_css_class("destructive-action")
+            convert_btn.set_tooltip_text("读取文本并生成 .multae，完成后删除原文件")
             convert_btn.connect(
                 "clicked",
-                lambda _b, entry={
-                    "file_id": file_id,
-                    "name": f["original_name"] or f["rel_path"],
-                    "path": str(path),
-                }: self._convert_to_multae(entry),
+                lambda _b, item=entry: self._convert_to_multae(
+                    item, keep_original=False
+                ),
             )
             top.append(convert_btn)
+            generate_btn = Gtk.Button(label="生成 .multae")
+            generate_btn.set_tooltip_text("读取文本并生成 .multae，同时保留原文件")
+            generate_btn.connect(
+                "clicked",
+                lambda _b, item=entry: self._convert_to_multae(
+                    item, keep_original=True
+                ),
+            )
+            top.append(generate_btn)
         box.append(top)
         meta = Gtk.Label(
             label=f"{f['rel_path']} · {f['mime'] or '未知类型'} · id {f['file_id']}",

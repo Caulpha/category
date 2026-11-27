@@ -46,3 +46,22 @@ def test_create_file_uses_default_format(tmp_path: Path) -> None:
     target = tmp_path / "container.multae"
     assert target.exists()
     assert target.read_bytes().startswith(b"MULTAE")
+
+
+def test_convert_action_routes_keep_original(tmp_path: Path) -> None:
+    source = tmp_path / "notes.md"
+    source.write_text("hello", encoding="utf-8")
+    dummy = _Dummy("md")
+    calls: list[bool] = []
+
+    def fake_convert(_entry, _target, _text, *, keep_original: bool) -> None:
+        calls.append(keep_original)
+
+    dummy._do_convert_to_multae = fake_convert  # type: ignore[method-assign]
+    dummy._confirm = (  # type: ignore[method-assign]
+        lambda _title, _message, on_yes, yes="删除": on_yes()
+    )
+    entry = {"file_id": 1, "name": source.name, "path": str(source)}
+    dummy._convert_to_multae(entry, keep_original=True)
+    dummy._convert_to_multae(entry, keep_original=False)
+    assert calls == [True, False]
