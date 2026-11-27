@@ -37,6 +37,14 @@ class FakeHost:
     def open_page(self, page_id: str) -> None:
         self.events.append(("open_page", page_id))
 
+    def list_tags(self) -> list[dict[str, object]]:
+        self.events.append(("list_tags", None))
+        return []
+
+    def list_files(self) -> list[dict[str, object]]:
+        self.events.append(("list_files", None))
+        return []
+
     def refresh(self) -> None:
         self.events.append(("refresh", None))
 
@@ -69,12 +77,18 @@ def plugin(context: PluginContext) -> None:
         "dashboard",
         "Dashboard",
         lambda page_context: {"plugin": page_context.plugin_name},
+        on_close=lambda: context.host.notify("dashboard closed"),
     )
 
 
 class ClassPlugin:
+    deactivated = False
+
     def activate(self, context: PluginContext) -> None:
         context.register("class", "From class", lambda: context.host.refresh())
+
+    def deactivate(self) -> None:
+        type(self).deactivated = True
 
 
 def broken_plugin(_context: PluginContext) -> None:
@@ -115,6 +129,23 @@ def main() -> None:
         ("open_file", (7, False)),
         ("refresh", None),
     ], host.events
+    page.on_close()
+    assert host.events[-1] == ("notify", "dashboard closed")
+    manager.close()
+    assert ClassPlugin.deactivated, "deactivate hook was not called"
+
+    # Plugin command failures stay inside the plugin boundary.
+    def failing(context: PluginContext) -> None:
+        context.register("fail", "Fail", lambda: 1 / 0)
+
+    commands2 = CommandRegistry()
+    host2 = FakeHost()
+    manager2 = PluginManager(commands2)
+    loaded, failures = manager2.load(host2, entries=[Entry("failing", failing)])
+    assert len(loaded) == 1 and not failures
+    commands2.get("failing.fail").run()
+    assert host2.events[0][0] == "notify"
+    assert "ZeroDivisionError" in str(host2.events[0][1]), host2.events
 
     # A collision is reported as a plugin failure, not a crash.
     def duplicate(context: PluginContext) -> None:

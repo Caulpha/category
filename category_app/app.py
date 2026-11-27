@@ -84,6 +84,14 @@ class WindowHost:
     def open_page(self, page_id: str) -> None:
         self._window._open_plugin_page(page_id)
 
+    def list_tags(self) -> list[dict[str, object]]:
+        with db.connect() as conn:
+            return service.list_tags(conn)
+
+    def list_files(self) -> list[dict[str, object]]:
+        with db.connect() as conn:
+            return service.list_files(conn)
+
     def refresh(self) -> None:
         self._window._refresh_current_tab()
 
@@ -279,6 +287,7 @@ class Window(
             page,
             side=side,
             on_refresh=self._plugin_refresh(spec.ident),
+            on_close=spec.on_close,
             plugin_page=spec.ident,
         )
         return True
@@ -295,6 +304,7 @@ class Window(
             record=False,
             side=side,
             on_refresh=self._plugin_refresh(spec.ident),
+            on_close=spec.on_close,
             plugin_page=spec.ident,
         )
         self.status.set_text("已刷新插件页面")
@@ -1079,6 +1089,7 @@ class Window(
             walk(node)
 
     def _on_close(self, *_args) -> bool:
+        self._plugin_manager.close()
         return False
 
 

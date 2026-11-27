@@ -157,8 +157,14 @@ class TabsMixin:
             return
         tab = self.tabs[index]
         on_close = tab.get("on_close")
-        if callable(on_close) and on_close() is False:
-            return
+        if callable(on_close):
+            try:
+                keep_open = on_close() is False
+            except Exception as exc:
+                self._error(f"关闭页面前清理失败：{exc}")
+                return
+            if keep_open:
+                return
         page = tab.get("editor") or tab.get("multae")
         if page is not None and getattr(page, "dirty", False):
             name = getattr(page, "path", "文件")

@@ -17,6 +17,7 @@ from typing import Callable, Iterable, Protocol, runtime_checkable
 from .commands import Command, CommandRegistry
 
 API_VERSION = 1
+API_REVISION = "1.1"
 
 
 @runtime_checkable
@@ -58,6 +59,14 @@ class Host(PageHost, Protocol):
     def open_page(self, page_id: str) -> None:
         ...
 
+    def list_tags(self) -> list[dict[str, object]]:
+        """Return tag rows (tag_id, tag_name, tag_info, is_relation)."""
+        ...
+
+    def list_files(self) -> list[dict[str, object]]:
+        """Return file rows (file_id, root_key, rel_path, original_name, mime)."""
+        ...
+
 
 @dataclass(frozen=True)
 class PageSpec:
@@ -67,6 +76,7 @@ class PageSpec:
     plugin_name: str
     title: str
     factory: Callable[["PageContext"], object]
+    on_close: Callable[[], bool | None] | None = None
 
 
 @dataclass
@@ -129,13 +139,42 @@ class PluginContext:
         """
         prefix = self._prefix()
         full_id = ident if ident.startswith(prefix + ".") else f"{prefix}.{ident}"
+
+        def guarded() -> None:
+            try:
+                run()
+            except Exception as exc:
+                try:
+                    self.host.notify(
+                        f"插件命令失败（{self.plugin_name}）："
+                        f"{type(exc).__name__}: {exc}"
+                    )
+                except Exception:
+                    pass
+
+        if enabled is None:
+            guarded_enabled = None
+        else:
+            def guarded_enabled() -> bool:
+                try:
+                    return bool(enabled())
+                except Exception as exc:
+                    try:
+                        self.host.notify(
+                            f"插件命令状态检查失败（{self.plugin_name}）："
+                            f"{type(exc).__name__}: {exc}"
+                        )
+                    except Exception:
+                        pass
+                    return False
+
         command = Command(
             full_id,
             title,
-            run,
+            guarded,
             shortcut_key=shortcut_key,
             detail=detail,
-            enabled=enabled,
+            enabled=guarded_enabled,
         )
         return self.commands.add(command)
 
@@ -144,11 +183,15 @@ class PluginContext:
         ident: str,
         title: str,
         factory: Callable[[PageContext], object],
+        *,
+        on_close: Callable[[], bool | None] | None = None,
     ) -> PageSpec:
         """Register a page factory; the id is namespaced like command ids."""
         prefix = self._prefix()
         full_id = ident if ident.startswith(prefix + ".") else f"{prefix}.{ident}"
-        return self.pages.add(PageSpec(full_id, self.plugin_name, title, factory))
+        return self.pages.add(
+            PageSpec(full_id, self.plugin_name, title, factory, on_close)
+        )
 
     def _prefix(self) -> str:
         cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "-", self.plugin_name).strip(".-")
@@ -182,6 +225,7 @@ class PluginManager:
         self.group = group
         self.loaded: list[LoadedPlugin] = []
         self.failures: list[PluginFailure] = []
+        self._active: list[tuple[str, object]] = []
 
     def discover(self) -> Iterable[object]:
         """Return installed entry points, or an empty iterable on old Pythons."""
@@ -192,6 +236,20 @@ class PluginManager:
         except Exception as exc:  # metadata is optional for a source checkout
             self.failures.append(PluginFailure("<entry-points>", str(exc)))
             return []
+
+    def close(self) -> None:
+        """Run optional plugin deactivate hooks; failures are reported, not raised."""
+        active, self._active = self._active, []
+        for name, plugin in active:
+            deactivate = getattr(plugin, "deactivate", None)
+            if not callable(deactivate):
+                continue
+            try:
+                deactivate()
+            except Exception as exc:
+                self.failures.append(
+                    PluginFailure(name, f"deactivate: {type(exc).__name__}: {exc}")
+                )
 
     def load(
         self,
@@ -207,6 +265,8 @@ class PluginManager:
         """
         self.loaded.clear()
         self.failures.clear()
+        if self._active:
+            self.close()
         source = self.discover() if entries is None else entries
         for entry in source:
             name = str(getattr(entry, "name", entry))
@@ -224,6 +284,7 @@ class PluginManager:
                     )
                 context = PluginContext(name, host, self.commands, self.pages)
                 activate(context)
+                self._active.append((name, plugin))
                 after = set(self.commands.ids())
                 after_pages = set(self.pages.ids())
                 self.loaded.append(

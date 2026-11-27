@@ -1,6 +1,6 @@
 # Category 插件 API
 
-Category 的插件接口从 **API_VERSION 1** 开始。目标不是让插件直接操作 GTK 窗口，而是给插件一组稳定的“意图”接口：打开文件、打开标签、刷新、提示。这样主窗口以后继续拆分或改版时，插件不需要跟着重写。
+Category 的插件接口从 **API_VERSION 1** 开始，当前修订为 **API_REVISION 1.1**；1.1 只增加可选能力和生命周期钩子，不破坏 1.0 插件。目标不是让插件直接操作 GTK 窗口，而是给插件一组稳定的“意图”接口：打开文件、打开标签、刷新、提示。这样主窗口以后继续拆分或改版时，插件不需要跟着重写。
 
 ## 插件如何被发现
 
@@ -49,7 +49,7 @@ class PluginContext:
     pages: PageRegistry    # 页面贡献
 
     def register(ident, title, run, *, detail="", enabled=None, shortcut_key=None) -> Command
-    def register_page(ident, title, factory) -> PageSpec
+    def register_page(ident, title, factory, *, on_close=None) -> PageSpec
 ```
 
 建议始终用 `context.register(...)`，而不是直接往 `context.commands` 里塞 `Command`。`register` 会：
@@ -86,6 +86,8 @@ def activate(context):
 
 `PageContext` 只包含 `plugin_name` 和 `host`（`PageHost` 协议），不包含主窗口。页面在打开时构建；按 `Ctrl+R` 或「刷新当前标签页」时会再次调用工厂，在原标签页内重建。工厂应只做轻量构建，不要把长期状态放在页面控件里；需要保留的状态放到插件自己的模块变量或命令中。
 
+`on_close` 是可选清理回调。关闭该标签页时调用；若返回 `False` 可阻止关闭（例如页面还有未保存内容），抛异常会提示错误并保留标签页。刷新页面不会触发 `on_close`。
+
 如果插件同时注册了页面和自定义命令，建议用 `context.host.open_page("demo.dashboard")` 打开，而不是重复实现标签页逻辑。
 
 ## Host 接口（API_VERSION 1）
@@ -101,7 +103,11 @@ class PageHost(Protocol):
 
 class Host(PageHost, Protocol):
     def open_page(self, page_id: str) -> None: ...
+    def list_tags(self) -> list[dict[str, object]]: ...
+    def list_files(self) -> list[dict[str, object]]: ...
 ```
+
+`list_tags()` / `list_files()` 是只读快照，返回数据库行的普通字典；插件用它发现 `tag_id` / `file_id`，再调用 `open_tag` / `open_file`。不要缓存这些行，数据可能在两次调用之间变化。
 
 约束：
 
@@ -117,7 +123,9 @@ class Host(PageHost, Protocol):
 2. `App.do_activate()` 调用 `Window.load_plugins()`；
 3. 每个插件调用一次 `activate(context)`；
 4. 插件注册的命令进入命令面板和 registry；
-5. 应用退出时没有插件卸载回调。需要清理的资源请使用进程退出可自动回收的方式，或在后续 API 中增加生命周期钩子。
+5. 窗口关闭时调用 `PluginManager.close()`，对每个插件对象调用可选的 `deactivate()`；异常记录为插件失败，不阻止退出。
+
+插件命令抛异常时会被 `PluginContext.register` 捕获，并通过 `host.notify` 显示「插件命令失败（<plugin>）：<类型>: <消息>」，不会让命令面板或主窗口崩溃。这只隔离异常，不是安全沙箱。
 
 当前没有插件热重载。重新安装/升级插件后重启应用。
 
@@ -131,9 +139,10 @@ class Host(PageHost, Protocol):
 
 - 函数插件和类插件；
 - 命令命名空间；
-- 命令执行；
-- 页面注册和页面命名空间；
+- 命令执行和命令异常隔离；
+- 页面注册、页面命名空间和 `on_close`；
 - 单个插件异常不影响其它插件；
-- 重复命令/页面 id 被报告为失败。
+- 重复命令/页面 id 被报告为失败；
+- `deactivate` 在关闭时调用。
 
-新增 Host 方法或修改 `PluginContext` 时，请同步更新此测试和 `API_VERSION`。
+新增 Host 方法或修改 `PluginContext` 时，请同步更新此测试、`API_VERSION` 和 `API_REVISION`。
