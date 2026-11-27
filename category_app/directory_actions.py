@@ -65,10 +65,11 @@ class DirectoryActionsMixin:
                     continue
                 suffix = rel[len(old_rel):].lstrip("/")
                 moved = new_rel + ("/" + suffix if suffix else "")
-                db.rows(
+                actions.update_file_path(
                     conn,
-                    "update category.file set root_key = %s, rel_path = %s where file_id = %s",
-                    (str(new_root), moved, row["file_id"]),
+                    int(row["file_id"]),
+                    root_key=new_root,
+                    rel_path=moved,
                 )
 
         self._run(work, success=f"已移动目录：{new}")

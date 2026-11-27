@@ -310,7 +310,7 @@ class VirtualDirsMixin:
                 return
         try:
             with db.connect() as conn, conn.transaction():
-                db.rows(conn, "update category.tag set tag_name = %s where tag_id = %s", (name, tag_id))
+                actions.rename_tag(conn, tag_id, name)
         except Exception as exc:
             self._error(f"重命名失败：{exc}")
             return
@@ -441,11 +441,7 @@ class VirtualDirsMixin:
                 parents = {int(r["src"]) for r in rows}
                 if len(parents) != 1:
                     raise actions.ActionError("该虚目录有多个父目录，不能直接注销")
-                db.rows(
-                    conn,
-                    "delete from category.tag_rel where src = %s and dst = %s and rel = %s",
-                    (next(iter(parents)), node, root),
-                )
+                actions.remove_tag_edge(conn, next(iter(parents)), node, root)
         except Exception as exc:
             self._error(f"注销失败：{exc}")
             return
@@ -465,7 +461,7 @@ class VirtualDirsMixin:
         tag_id = int(entry["tag_id"])
         try:
             with db.connect() as conn, conn.transaction():
-                db.rows(conn, "delete from category.tag where tag_id = %s", (tag_id,))
+                actions.delete_tag(conn, tag_id)
         except Exception as exc:
             self._error(f"删除失败：{exc}")
             return

@@ -615,11 +615,22 @@ class SearchPageMixin:
             return
         names = [str(tag["tag_name"]) for tag in tags]
         self._form(
-            "删除标签",
+            "从文件移除标签",
             [("标签名", names[0])],
-            lambda values: self._commit_remove_search_file_tag(
-                file_id, values["标签名"]
+            lambda values: self._confirm_remove_search_file_tag(
+                file_id, values["标签名"], name
             ),
+        )
+
+    def _confirm_remove_search_file_tag(
+        self, file_id: int, raw_name: str, file_name: str
+    ) -> None:
+        tag_name = raw_name.strip()
+        self._confirm(
+            "从文件移除标签",
+            f"只会断开「{file_name}」与标签「{tag_name}」的挂接；"
+            "不会删除标签实体，也不会删除文件。",
+            lambda: self._commit_remove_search_file_tag(file_id, tag_name),
         )
 
     def _commit_remove_search_file_tag(self, file_id: int, raw_name: str) -> None:
@@ -671,7 +682,7 @@ class SearchPageMixin:
     def _do_delete_search_tag(self, tag_id: int, name: str) -> None:
         try:
             with db.connect() as conn, conn.transaction():
-                db.rows(conn, "delete from category.tag where tag_id = %s", (tag_id,))
+                actions.delete_tag(conn, tag_id)
         except Exception as exc:
             self._error(f"删除失败：{exc}")
             return

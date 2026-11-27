@@ -137,6 +137,22 @@ def unregister_file(conn: psycopg.Connection[Any], file_id: int) -> None:
     db.rows(conn, "delete from category.file where file_id = %s", (file_id,))
 
 
+def delete_tag(conn: psycopg.Connection[Any], tag_id: int) -> None:
+    """Delete a tag entity; links and relation edges cascade in the database."""
+    db.rows(conn, "delete from category.tag where tag_id = %s", (tag_id,))
+
+
+def remove_tag_edge(
+    conn: psycopg.Connection[Any], src: int, dst: int, rel: int
+) -> None:
+    """Detach one parent -> child edge from a virtual directory graph."""
+    db.rows(
+        conn,
+        "delete from category.tag_rel where src = %s and dst = %s and rel = %s",
+        (src, dst, rel),
+    )
+
+
 def rename_file_record(
     conn: psycopg.Connection[Any],
     file_id: int,
