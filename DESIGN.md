@@ -124,6 +124,8 @@ Window 的可变界面状态集中在 `category_app/workspace.py` 的 `Workspace
 
 预览的 WebKit 生命周期集中在 `category_app/multae_preview.py` 的 `MultaePreview`：WebView 创建与交换、120ms debounce、stale 状态、字号注入和标题滚动。`MultaeView` 仍负责把正文渲染成 HTML（媒体 token、文件引用、KaTeX 判断），但不再持有 `_preview_pending`、`_preview_ready`、`_preview_timer` 等浏览器状态。
 
+搜索树的文档状态集中在 `category_app/search_model.py` 的 `SearchTree`：节点列表、节点 id 序列、展开集合、当前节点、父子引用、可持久化投影与批量删除。`SearchPageMixin` 只保留 GTK 部件、批量选择交互和语义搜索调度，不再直接维护 `search_nodes`、`_node_seq`、`search_expanded`、`current_search_node`，也不得再调用旧的 `_new_node`/`_walk_nodes`/`_find_parent_list`/`_persistable_nodes`/`_assemble_parent_links`。
+
 ## 7. 页面与状态（清单）
 
 | 页面 | 状态 |

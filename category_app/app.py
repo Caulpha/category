@@ -1212,7 +1212,7 @@ class Window(
             for child in node.get("children", []):
                 walk(child)
 
-        for node in self.search_nodes:
+        for node in self.search.nodes:
             walk(node)
         for node in self.config.data.get("search_trees", []):
             walk(node)
@@ -1604,7 +1604,7 @@ class App(Gtk.Application):
         w.search_entry.set_text("x")
         w._do_search()
         assert w.left_stack.get_visible_child_name() == "search"
-        assert w.search_nodes, "搜索树没有节点"
+        assert w.search.nodes, "搜索树没有节点"
         search_tabs = [t for t in w.tabs if t.get("search")]
         assert len(search_tabs) == 1, "搜索结果应占用一个标签页"
         w.search_entry.set_text("y")
@@ -1615,22 +1615,22 @@ class App(Gtk.Application):
         w._refresh_current_tab()
         assert w.tabs[w.current_tab]["key"] == "search", "搜索页刷新后不应丢失"
         assert len([t for t in w.tabs if t.get("search")]) == 1, "刷新搜索页不应重复开标签"
-        node = w.search_nodes[0]
+        node = w.search.nodes[0]
         w._add_child_node(node)
         assert node["children"]
         w._fork_node(node)
-        assert len(w.search_nodes) >= 2
+        assert len(w.search.nodes) >= 2
         child = node["children"][0]
         child["_results"] = {"basic": [], "related": []}
         w._invalidate_search_cache()
         assert "_results" not in child
-        w._assemble_parent_links()
+        w.search.assemble()
         w._save_search_tree()
         assert "parent_node" not in Path(w.config.path).read_text(), "搜索树不应写入 UI 父引用"
         w._load_node(child)
         w.search_entry.set_text("y")
         w._do_search()
-        assert w.current_search_node is child
+        assert w.search.current is child
         assert child.get("parent_node") is node
         assert child.get("_results") is not None
         assert w.config.data["search_trees"], "搜索树没有写入配置"
@@ -1720,16 +1720,16 @@ class App(Gtk.Application):
         w.graph_view._mode_buttons["in"].set_active(True)
         assert w.graph_view._file_mode == "in", "文件 graph 没有切换到作为靶"
         w.graph_view._mode_buttons["both"].set_active(True)
-        doomed = w._new_node("selftest-doom")
-        w.search_nodes.append(doomed)
+        doomed = w.search.new_node("selftest-doom")
+        w.search.nodes.append(doomed)
         w._delete_search_node(doomed)
-        assert doomed not in w.search_nodes, "搜索节点未删除"
-        parent = w._new_node("selftest-parent")
-        child = w._new_node("selftest-child")
+        assert doomed not in w.search.nodes, "搜索节点未删除"
+        parent = w.search.new_node("selftest-parent")
+        child = w.search.new_node("selftest-child")
         parent["children"] = [child]
-        sibling = w._new_node("selftest-sibling")
-        w.search_nodes.extend([parent, sibling])
-        w._assemble_parent_links()
+        sibling = w.search.new_node("selftest-sibling")
+        w.search.nodes.extend([parent, sibling])
+        w.search.assemble()
         assert w.tree_bulk_button.get_sensitive(), "搜索树批量删除按钮应可用"
         w._enter_tree_batch_mode()
         assert w._tree_batch_mode, "没有进入搜索树批量删除模式"
@@ -1766,8 +1766,8 @@ class App(Gtk.Application):
         assert not w.tree_batch_exit.get_visible(), "退出后批量删除退出按钮仍显示"
         removed = w._delete_search_nodes([parent, child, sibling])
         assert removed == 3, "搜索树批量删除数量不正确"
-        assert parent not in w.search_nodes and sibling not in w.search_nodes, "搜索树批量删除失败"
-        assert not any(node is child for node in w._walk_nodes(w.search_nodes)), "子节点未随父节点删除"
+        assert parent not in w.search.nodes and sibling not in w.search.nodes, "搜索树批量删除失败"
+        assert not any(node is child for node in w.search.walk(w.search.nodes)), "子节点未随父节点删除"
         assert w.btn_back.get_sensitive(), "后退按钮应可用"
         w._go_history(-1)
         assert w.tabs[w.current_tab]["hindex"] == 0

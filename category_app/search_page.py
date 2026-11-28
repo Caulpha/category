@@ -18,6 +18,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
 from . import actions, db, operations, semantic, service, writes  # noqa: E402
+from .search_model import SearchTree  # noqa: E402
 
 
 class SearchPageMixin:
@@ -75,12 +76,7 @@ class SearchPageMixin:
         self.search_config.set_child(box)
         page.append(self.search_config)
 
-        self.search_nodes: list[dict[str, Any]] = self.config.data.setdefault("search_trees", [])
-        ids = [int(n["id"][1:]) for n in self._walk_nodes(self.search_nodes) if str(n.get("id", "")).startswith("n") and n["id"][1:].isdigit()]
-        self._node_seq = max(ids, default=0)
-        self._assemble_parent_links()
-        self.search_expanded: set[str] = set()
-        self.current_search_node: dict[str, Any] | None = None
+        self.search = SearchTree(self.config.data.setdefault("search_trees", []))
         self._tree_batch_mode = False
         self._tree_batch_selected: set[str] = set()
         self._tree_batch_order: list[str] = []
@@ -132,37 +128,10 @@ class SearchPageMixin:
 
 
     # -- 搜索树 -------------------------------------------------------
-    def _new_node(self, query: str = "", positions: list[str] | None = None) -> dict[str, Any]:
-        self._node_seq = getattr(self, "_node_seq", 0) + 1
-        return {"id": f"n{self._node_seq}", "query": query, "positions": positions or [], "children": []}
-
-    def _walk_nodes(self, nodes: list[dict[str, Any]]):
-        for node in nodes:
-            yield node
-            yield from self._walk_nodes(node.get("children", []))
-
-    def _find_parent_list(self, target: dict[str, Any], nodes: list[dict[str, Any]] | None = None) -> list[dict[str, Any]] | None:
-        nodes = self.search_nodes if nodes is None else nodes
-        if target in nodes:
-            return nodes
-        for node in nodes:
-            found = self._find_parent_list(target, node.get("children", []))
-            if found is not None:
-                return found
-        return None
-
-    def _persistable_nodes(self, nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        for node in nodes:
-            item = {k: v for k, v in node.items() if not k.startswith("_") and k != "parent_node"}
-            item["children"] = self._persistable_nodes(node.get("children", []))
-            out.append(item)
-        return out
-
     def _save_search_tree(self) -> None:
         live = self.config.data.get("search_trees", [])
         try:
-            self.config.data["search_trees"] = self._persistable_nodes(live)
+            self.config.data["search_trees"] = self.search.persistable(live)
             self.config.save()
         except Exception as exc:
             self._error(f"搜索树保存失败：{exc}")
@@ -187,7 +156,7 @@ class SearchPageMixin:
                 children = node.get("children") or []
                 if self._tree_batch_mode:
                     text = node.get("query") or "（空）"
-                    descendants = list(self._walk_nodes(children))
+                    descendants = list(self.search.walk(children))
                     if descendants:
                         text += f"（含 {len(descendants)} 个子节点）"
                     toggle = Gtk.ToggleButton(label=text)
@@ -210,15 +179,15 @@ class SearchPageMixin:
                         walk(children, depth + 1)
                     continue
                 if children:
-                    open_now = node["id"] in self.search_expanded
+                    open_now = node["id"] in self.search.expanded
                     arrow = Gtk.Button(icon_name="pan-down-symbolic" if open_now else "pan-end-symbolic")
                     arrow.add_css_class("flat")
                     arrow.set_can_focus(False)
                     def toggle(_b, n=node):
-                        if n["id"] in self.search_expanded:
-                            self.search_expanded.discard(n["id"])
+                        if n["id"] in self.search.expanded:
+                            self.search.expanded.discard(n["id"])
                         else:
-                            self.search_expanded.add(n["id"])
+                            self.search.expanded.add(n["id"])
                         self._render_search_tree()
                     arrow.connect("clicked", toggle)
                     row.append(arrow)
@@ -231,7 +200,7 @@ class SearchPageMixin:
                 label.set_hexpand(True)
                 label.set_halign(Gtk.Align.START)
                 label.connect("clicked", lambda _b, n=node: self._load_node(n))
-                if node is self.current_search_node:
+                if node is self.search.current:
                     label.add_css_class("accent")
                 row.append(label)
                 for icon, handler, tip in (
@@ -253,15 +222,15 @@ class SearchPageMixin:
                 right_click.connect("pressed", lambda _g, _n, _x, _y, row=row, node=node: self._search_node_menu(node, row))
                 row.add_controller(right_click)
                 self.tree_box.append(row)
-                if children and node["id"] in self.search_expanded:
+                if children and node["id"] in self.search.expanded:
                     walk(children, depth + 1)
 
-        walk(self.search_nodes, 0)
+        walk(self.search.nodes, 0)
 
     def _selected_tree_nodes(self) -> list[dict[str, Any]]:
         return [
             node
-            for node in self._walk_nodes(self.search_nodes)
+            for node in self.search.walk(self.search.nodes)
             if str(node.get("id", "")) in self._tree_batch_selected
         ]
 
@@ -272,7 +241,7 @@ class SearchPageMixin:
             self._enter_tree_batch_mode()
 
     def _enter_tree_batch_mode(self) -> None:
-        if not self.search_nodes:
+        if not self.search.nodes:
             self.status.set_text("搜索树为空")
             return
         self._reset_batch_drag()
@@ -312,7 +281,7 @@ class SearchPageMixin:
         else:
             self.tree_select_all.set_visible(False)
             self.tree_bulk_button.set_label("批量删除")
-            self.tree_bulk_button.set_sensitive(bool(self.search_nodes))
+            self.tree_bulk_button.set_sensitive(bool(self.search.nodes))
             self.tree_batch_exit.set_visible(False)
             self.tree_title.set_text("搜索树")
 
@@ -489,7 +458,7 @@ class SearchPageMixin:
         removed = {
             id(node)
             for selected in chosen
-            for node in (selected, *self._walk_nodes(selected.get("children", [])))
+            for node in (selected, *self.search.walk(selected.get("children", [])))
         }
         extra = len(removed) - len(chosen)
         message = f"将删除 {len(chosen)} 个选中节点"
@@ -506,52 +475,24 @@ class SearchPageMixin:
     def _do_delete_tree_batch(self, chosen: list[dict[str, Any]]) -> None:
         self._delete_search_nodes(chosen)
         self._tree_batch_selected.clear()
-        if not self.search_nodes:
+        if not self.search.nodes:
             self._tree_batch_mode = False
         self._render_search_tree()
 
     def _delete_search_nodes(self, chosen: list[dict[str, Any]]) -> int:
-        selected = {id(node) for node in chosen}
-        top: list[dict[str, Any]] = []
-        for node in chosen:
-            parent = node.get("parent_node")
-            under_selected = False
-            while parent is not None:
-                if id(parent) in selected:
-                    under_selected = True
-                    break
-                parent = parent.get("parent_node")
-            if not under_selected:
-                top.append(node)
-
-        removed: list[dict[str, Any]] = []
-        for node in top:
-            parent_list = self._find_parent_list(node)
-            if parent_list is None:
-                continue
-            try:
-                parent_list.remove(node)
-            except ValueError:
-                continue
-            removed.extend([node, *self._walk_nodes(node.get("children", []))])
+        removed, current_cleared = self.search.remove_nodes(chosen)
         if not removed:
             return 0
-
-        removed_ids = {id(node) for node in removed}
-        for node in removed:
-            self.search_expanded.discard(str(node.get("id", "")))
-        if self.current_search_node is not None and id(self.current_search_node) in removed_ids:
-            self.current_search_node = None
+        if current_cleared:
             self.status.set_text(f"已删除 {len(removed)} 个搜索节点，当前节点已清空")
         else:
             self.status.set_text(f"已删除 {len(removed)} 个搜索节点")
-        self._assemble_parent_links()
         self._save_search_tree()
         self._render_search_tree()
         return len(removed)
 
     def _load_node(self, node: dict[str, Any]) -> None:
-        self.current_search_node = node
+        self.search.current = node
         self.search_entry.set_text(node.get("query", ""))
         self._apply_positions(node.get("positions", []))
         self._render_search_tree()
@@ -560,19 +501,21 @@ class SearchPageMixin:
 
     def _fork_node(self, node: dict[str, Any]) -> None:
         def clone(source: dict[str, Any]) -> dict[str, Any]:
-            copy = self._new_node(source.get("query", ""), list(source.get("positions", [])))
+            copy = self.search.new_node(source.get("query", ""), list(source.get("positions", [])))
             copy["children"] = [clone(c) for c in source.get("children", [])]
             return copy
 
-        parent = self._find_parent_list(node)
+        parent = self.search.find_parent_list(node)
         if parent is None:
             return
         parent.insert(parent.index(node) + 1, clone(node))
+        self.search.assemble()
         self._save_search_tree()
         self._render_search_tree()
 
     def _add_child_node(self, node: dict[str, Any]) -> None:
-        node.setdefault("children", []).append(self._new_node())
+        node.setdefault("children", []).append(self.search.new_node())
+        self.search.assemble()
         self._save_search_tree()
         self._render_search_tree()
 
@@ -581,7 +524,7 @@ class SearchPageMixin:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         box.set_margin_top(6); box.set_margin_bottom(6)
         box.set_margin_start(8); box.set_margin_end(8)
-        children = list(self._walk_nodes(node.get("children", [])))
+        children = list(self.search.walk(node.get("children", [])))
         label = "删除节点（含子节点）" if children else "删除节点"
         delete = Gtk.Button(label=label)
         delete.add_css_class("flat")
@@ -593,22 +536,15 @@ class SearchPageMixin:
         pop.popup()
 
     def _delete_search_node(self, node: dict[str, Any]) -> None:
-        parent = self._find_parent_list(node)
-        if parent is None:
+        if self.search.find_parent_list(node) is None:
             return
-        descendants = list(self._walk_nodes(node.get("children", [])))
-        current = self.current_search_node
-        affects_current = current is node or (current is not None and any(current is item for item in descendants))
+        descendants = list(self.search.walk(node.get("children", [])))
 
         def apply() -> None:
-            try:
-                parent.remove(node)
-            except ValueError:
+            removed, current_cleared = self.search.remove_nodes([node])
+            if not removed:
                 return
-            for item in [node, *descendants]:
-                self.search_expanded.discard(item.get("id", ""))
-            if affects_current:
-                self.current_search_node = None
+            if current_cleared:
                 self.status.set_text("搜索节点已删除")
             self._save_search_tree()
             self._render_search_tree()
@@ -771,14 +707,14 @@ class SearchPageMixin:
         if getattr(self, "_result_batch_mode", False):
             self._exit_result_batch_mode(message=None)
         positions = self._selected_positions()
-        node = self.current_search_node
+        node = self.search.current
         if node is None:
-            node = self._new_node()
-            self.search_nodes.append(node)
-            self.current_search_node = node
+            node = self.search.new_node()
+            self.search.nodes.append(node)
+            self.search.current = node
         node["query"] = q
         node["positions"] = positions
-        self._assemble_parent_links()
+        self.search.assemble()
         self._save_search_tree()
         try:
             data = self._compute_node(node)
@@ -1786,13 +1722,5 @@ class SearchPageMixin:
             )
         if not available and self.semantic_star.get_active():
             self.semantic_star.set_active(False)
-
-    def _assemble_parent_links(self) -> None:
-        def walk(nodes: list[dict[str, Any]], parent: dict[str, Any] | None) -> None:
-            for node in nodes:
-                node["parent_node"] = parent
-                walk(node.get("children", []), node)
-
-        walk(self.search_nodes, None)
 
     # -- 虚目录 -------------------------------------------------------

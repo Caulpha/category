@@ -1,0 +1,122 @@
+"""Pure model for the saved search tree.
+
+The tree stores plain dictionaries because that is the shape persisted in
+``config.json``.  This class owns the mutable document state and the
+invariants that used to live directly on ``SearchPageMixin``: node ids,
+parent links, expansion, the current node, and deletion of subtrees.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Iterator
+
+
+class SearchTree:
+    """Mutable search tree backed by the config's ``search_trees`` list."""
+
+    def __init__(
+        self,
+        nodes: list[dict[str, Any]],
+        *,
+        sequence: int | None = None,
+        expanded: set[str] | None = None,
+        current: dict[str, Any] | None = None,
+    ) -> None:
+        self.nodes = nodes
+        self.node_seq = max(self._max_sequence(nodes), sequence or 0)
+        self.expanded = expanded if expanded is not None else set()
+        self.current = current
+        self.assemble()
+
+    @staticmethod
+    def _max_sequence(nodes: list[dict[str, Any]]) -> int:
+        found: list[int] = []
+        stack = list(nodes)
+        while stack:
+            node = stack.pop()
+            raw = str(node.get("id", ""))
+            if raw.startswith("n") and raw[1:].isdigit():
+                found.append(int(raw[1:]))
+            stack.extend(node.get("children", []))
+        return max(found, default=0)
+
+    def new_node(self, query: str = "", positions: list[str] | None = None) -> dict[str, Any]:
+        self.node_seq += 1
+        return {
+            "id": f"n{self.node_seq}",
+            "query": query,
+            "positions": positions or [],
+            "children": [],
+        }
+
+    def walk(self, nodes: list[dict[str, Any]] | None = None) -> Iterator[dict[str, Any]]:
+        for node in self.nodes if nodes is None else nodes:
+            yield node
+            yield from self.walk(node.get("children", []))
+
+    def find_parent_list(
+        self,
+        target: dict[str, Any],
+        nodes: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]] | None:
+        nodes = self.nodes if nodes is None else nodes
+        if any(node is target for node in nodes):
+            return nodes
+        for node in nodes:
+            found = self.find_parent_list(target, node.get("children", []))
+            if found is not None:
+                return found
+        return None
+
+    def persistable(self, nodes: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for node in self.nodes if nodes is None else nodes:
+            item = {k: v for k, v in node.items() if not k.startswith("_") and k != "parent_node"}
+            item["children"] = self.persistable(node.get("children", []))
+            out.append(item)
+        return out
+
+    def assemble(self) -> None:
+        def walk(nodes: list[dict[str, Any]], parent: dict[str, Any] | None) -> None:
+            for node in nodes:
+                node["parent_node"] = parent
+                walk(node.get("children", []), node)
+
+        walk(self.nodes, None)
+
+    def remove_nodes(self, chosen: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+        """Remove the outermost chosen nodes and return (removed, current_cleared)."""
+        selected = {id(node) for node in chosen}
+        top: list[dict[str, Any]] = []
+        for node in chosen:
+            parent = node.get("parent_node")
+            under_selected = False
+            while parent is not None:
+                if id(parent) in selected:
+                    under_selected = True
+                    break
+                parent = parent.get("parent_node")
+            if not under_selected:
+                top.append(node)
+
+        removed: list[dict[str, Any]] = []
+        for node in top:
+            parent_list = self.find_parent_list(node)
+            if parent_list is None:
+                continue
+            try:
+                parent_list.remove(node)
+            except ValueError:
+                continue
+            removed.extend([node, *self.walk(node.get("children", []))])
+        if not removed:
+            return [], False
+
+        removed_ids = {id(node) for node in removed}
+        for node in removed:
+            self.expanded.discard(str(node.get("id", "")))
+        current_cleared = self.current is not None and id(self.current) in removed_ids
+        if current_cleared:
+            self.current = None
+        self.assemble()
+        return removed, current_cleared
