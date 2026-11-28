@@ -137,6 +137,23 @@ class BlockTree:
         self.dirty = True
         return True
 
+    def move_before(self, block: Block, target: Block) -> bool:
+        """Move *block* directly before *target* within the same parent."""
+
+        if block is target:
+            return False
+        siblings = self.siblings(block)
+        if target not in siblings:
+            return False
+        try:
+            siblings.remove(block)
+        except ValueError:
+            return False
+        siblings.insert(siblings.index(target), block)
+        self.reindex()
+        self.dirty = True
+        return True
+
     def remove(self, block: Block) -> bool:
         siblings = self.siblings(block)
         try:

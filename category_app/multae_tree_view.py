@@ -14,7 +14,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Pango", "1.0")
-from gi.repository import Gtk, Pango  # noqa: E402
+from gi.repository import Gdk, GObject, Gtk, Pango  # noqa: E402
 
 from .multae_blocks import (
     Block,
@@ -24,20 +24,36 @@ from .multae_blocks import (
     parse_blocks,
 )
 
-MAX_VISIBLE_BLOCKS = 3
+MAX_COMPARE_BLOCKS = 3
 
 
 class _BlockList(Gtk.Box):
-    """Indented block tree with expandable branches."""
+    """Indented block tree with expandable branches.
+
+    Rows support right-click actions (add to / remove from the comparison
+    columns, delete the block) and drag-and-drop reordering among siblings.
+    """
 
     def __init__(
         self,
         *,
         on_select: Callable[[Block], None],
         root_title: str = "文档",
+        on_add_compare: Callable[[Block], None] | None = None,
+        on_remove_compare: Callable[[Block], None] | None = None,
+        on_delete: Callable[[Block], None] | None = None,
+        on_move: Callable[[Block, Block], bool] | None = None,
+        is_compare: Callable[[Block], bool] | None = None,
+        can_add_compare: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self._on_select = on_select
+        self._on_add_compare = on_add_compare
+        self._on_remove_compare = on_remove_compare
+        self._on_delete = on_delete
+        self._on_move = on_move
+        self._is_compare = is_compare or (lambda _block: False)
+        self._can_add_compare = can_add_compare or (lambda: True)
         self._collapsed: set[tuple[int, ...]] = set()
         self._current_path: tuple[int, ...] | None = None
         self._blocks: list[Block] = []
@@ -82,6 +98,12 @@ class _BlockList(Gtk.Box):
         self._current_path = block.path if block is not None else None
         self._render()
 
+    def _find(self, path: tuple[int, ...]) -> Block | None:
+        for block in self._blocks:
+            if block.path == path:
+                return block
+        return None
+
     def _visible(self, block: Block) -> bool:
         parent = block.parent
         while parent is not None:
@@ -104,6 +126,7 @@ class _BlockList(Gtk.Box):
             row.set_selectable(False)
             row.set_margin_start(4 + 14 * (block.level - 1))
             row.set_margin_end(4)
+            row.set_tooltip_text("右键：添加/移除对比栏或删除块；拖动：同级移动")
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
             if block.children:
                 toggle = Gtk.Button(
@@ -125,12 +148,124 @@ class _BlockList(Gtk.Box):
             label.add_css_class("multae-tree-title")
             label.set_ellipsize(Pango.EllipsizeMode.END)
             label.set_hexpand(True)
+            if self._is_compare(block):
+                label.add_css_class("multae-tree-compared")
             box.append(label)
             row.set_child(box)
             if block.path == self._current_path:
                 row.add_css_class("multae-tree-current")
             self._list.append(row)
             row._block = block  # type: ignore[attr-defined]
+
+            source = Gtk.DragSource()
+            source.set_actions(Gdk.DragAction.MOVE)
+            source.connect(
+                "prepare",
+                lambda _source, _x, _y, b=block: Gdk.ContentProvider.new_for_value(
+                    ".".join(str(part) for part in b.path)
+                ),
+            )
+            row.add_controller(source)
+
+            target = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+            target.connect(
+                "drop",
+                lambda _target, value, _x, _y, b=block: self._drop_on(value, b),
+            )
+            row.add_controller(target)
+
+            click = Gtk.GestureClick()
+            click.set_button(Gdk.BUTTON_SECONDARY)
+            click.connect(
+                "pressed",
+                lambda _gesture, _n, _x, _y, r=row, b=block: self._show_context(r, b),
+            )
+            row.add_controller(click)
+
+    def _drop_on(self, value: object, target: Block) -> bool:
+        if self._on_move is None or not isinstance(value, str):
+            return False
+        try:
+            path = tuple(int(part) for part in value.split(".") if part)
+        except ValueError:
+            return False
+        source = self._find(path)
+        if source is None or source is target:
+            return False
+        return bool(self._on_move(source, target))
+
+    def _show_context(self, row: Gtk.ListBoxRow, block: Block) -> None:
+        previous = getattr(self, "_context_popover", None)
+        if previous is not None:
+            try:
+                previous.popdown()
+            except Exception:
+                pass
+        popover = Gtk.Popover()
+        popover.set_parent(row)
+        # Keep a strong reference; the Python wrapper would otherwise be
+        # collected while the popover is still mapped.
+        self._context_popover = popover
+        popover.connect("closed", self._on_context_closed)
+        popover.set_has_arrow(False)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_margin_top(4)
+        box.set_margin_bottom(4)
+        box.set_margin_start(4)
+        box.set_margin_end(4)
+
+        compared = self._is_compare(block)
+        add = Gtk.Button(label="添加到对比栏")
+        add.add_css_class("flat")
+        add.set_halign(Gtk.Align.FILL)
+        add.set_sensitive(not compared and self._can_add_compare())
+        add.connect(
+            "clicked",
+            lambda _button: self._run_context(popover, self._on_add_compare, block),
+        )
+        box.append(add)
+
+        remove = Gtk.Button(label="从对比栏移除")
+        remove.add_css_class("flat")
+        remove.set_halign(Gtk.Align.FILL)
+        remove.set_sensitive(compared)
+        remove.connect(
+            "clicked",
+            lambda _button: self._run_context(
+                popover, self._on_remove_compare, block
+            ),
+        )
+        box.append(remove)
+
+        box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+
+        delete = Gtk.Button(label="删除块及其子块…")
+        delete.add_css_class("flat")
+        delete.add_css_class("destructive-action")
+        delete.set_halign(Gtk.Align.FILL)
+        delete.set_sensitive(self._on_delete is not None)
+        delete.connect(
+            "clicked",
+            lambda _button: self._run_context(popover, self._on_delete, block),
+        )
+        box.append(delete)
+        popover.set_child(box)
+        popover.popup()
+
+    def _on_context_closed(self, popover: Gtk.Popover) -> None:
+        if getattr(self, "_context_popover", None) is popover:
+            self._context_popover = None
+        popover.unparent()
+
+    @staticmethod
+    def _run_context(
+        popover: Gtk.Popover,
+        callback: Callable[[Block], None] | None,
+        block: Block,
+    ) -> None:
+        popover.popdown()
+        if callback is not None:
+            callback(block)
 
     def _toggle(self, block: Block) -> None:
         if block.path in self._collapsed:
@@ -158,7 +293,7 @@ class _BlockEditor(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.add_css_class("multae-tree-card")
         self.add_css_class("multae-tree-card-editor")
-        self.set_size_request(360, -1)
+        self.set_size_request(300, -1)
         self.set_hexpand(True)
         self.set_vexpand(True)
         self._on_apply = on_apply
@@ -279,45 +414,29 @@ class _BlockCard(Gtk.Box):
         *,
         current: bool,
         render_html: Callable[[str], str],
+        on_select: Callable[[Block], None] | None = None,
         on_edit: Callable[[Block], None] | None = None,
-        on_move: Callable[[Block, int], None] | None = None,
-        on_delete: Callable[[Block], None] | None = None,
-        delete_armed: bool = False,
+        on_remove: Callable[[Block], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.add_css_class("multae-tree-card")
         if current:
             self.add_css_class("multae-tree-card-current")
-        self.set_size_request(230, -1)
+        self.set_size_request(180, -1)
         self.set_hexpand(True)
         self.set_vexpand(True)
+        self.set_tooltip_text("点击选中该块；拖动卡间分隔条调整宽度")
+
+        def select(*_args) -> None:
+            if on_select is not None:
+                on_select(block)
 
         head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        head.set_margin_start(6)
+        head.set_margin_end(8)
         self._depth = Gtk.Label(label=f"#{block.level}", xalign=0)
         self._depth.add_css_class("multae-tree-depth")
         head.append(self._depth)
-        if current and on_move is not None:
-            for label, delta, tip in (
-                ("↑", -1, "上移块"),
-                ("↓", 1, "下移块"),
-            ):
-                move = Gtk.Button(label=label)
-                move.add_css_class("flat")
-                move.add_css_class("multae-tree-edit")
-                move.set_tooltip_text(tip)
-                move.connect(
-                    "clicked", lambda _button, d=delta: on_move(block, d)
-                )
-                head.append(move)
-        if current and on_delete is not None:
-            remove = Gtk.Button(label="确认删除" if delete_armed else "删")
-            remove.add_css_class("flat")
-            remove.add_css_class("multae-tree-edit")
-            remove.set_tooltip_text(
-                "再点一次确认删除当前块及其子块" if not delete_armed else "确认删除"
-            )
-            remove.connect("clicked", lambda _button: on_delete(block))
-            head.append(remove)
         if current and on_edit is not None:
             edit = Gtk.Button(label="✎")
             edit.add_css_class("flat")
@@ -329,7 +448,19 @@ class _BlockCard(Gtk.Box):
         title.add_css_class("multae-tree-card-title")
         title.set_ellipsize(Pango.EllipsizeMode.END)
         title.set_hexpand(True)
+        if on_select is not None:
+            click = Gtk.GestureClick()
+            click.set_button(Gdk.BUTTON_PRIMARY)
+            click.connect("released", select)
+            title.add_controller(click)
         head.append(title)
+        if on_remove is not None:
+            close = Gtk.Button(label="×")
+            close.add_css_class("flat")
+            close.add_css_class("multae-tree-close")
+            close.set_tooltip_text("从对比栏移除（不删除正文块）")
+            close.connect("clicked", lambda _button: on_remove(block))
+            head.append(close)
         self.append(head)
 
         path = Gtk.Label(
@@ -337,6 +468,13 @@ class _BlockCard(Gtk.Box):
             xalign=0,
         )
         path.add_css_class("multae-tree-card-path")
+        path.set_margin_start(6)
+        path.set_margin_end(8)
+        if on_select is not None:
+            click = Gtk.GestureClick()
+            click.set_button(Gdk.BUTTON_PRIMARY)
+            click.connect("released", select)
+            path.add_controller(click)
         self.append(path)
 
         try:
@@ -353,6 +491,28 @@ class _BlockCard(Gtk.Box):
             view.set_hexpand(True)
             view.set_vexpand(True)
             view.set_size_request(-1, 260)
+            if on_select is not None:
+                # WebKit consumes pointer events in its own surface, so a GTK
+                # gesture on the card never sees clicks inside rendered text.
+                # Ask the page to report clicks through a small JS bridge.
+                manager = view.get_user_content_manager()
+                manager.register_script_message_handler("blockSelect")
+                manager.connect(
+                    "script-message-received::blockSelect",
+                    lambda _manager, _result: select(),
+                )
+                script = WebKit.UserScript.new(
+                    "document.addEventListener('click', function () {"
+                    " if (window.webkit && window.webkit.messageHandlers.blockSelect) {"
+                    "  window.webkit.messageHandlers.blockSelect.postMessage('select');"
+                    " }"
+                    " }, true);",
+                    WebKit.UserContentInjectedFrames.TOP_FRAME,
+                    WebKit.UserScriptInjectionTime.END,
+                    None,
+                    None,
+                )
+                manager.add_script(script)
             view.load_html(html, None)
             self.append(view)
         except Exception:
@@ -366,7 +526,7 @@ class _BlockCard(Gtk.Box):
 
 
 class MultaeTreeView(Gtk.Box):
-    """Derived, read-only three-block browser."""
+    """Derived block browser with user-managed comparison columns."""
 
     def __init__(
         self,
@@ -385,10 +545,21 @@ class MultaeTreeView(Gtk.Box):
         self._document: BlockTree | None = None
         self._selected_path: tuple[int, ...] | None = None
         self._editing_path: tuple[int, ...] | None = None
-        self._delete_armed_path: tuple[int, ...] | None = None
+        self._compare_paths: list[tuple[int, ...]] = []
+        self._compare_initialized = False
+        self._split_positions: list[int] = []
         self._undo_stack: list[str] = []
 
-        self._list = _BlockList(on_select=self._select, root_title=root_title)
+        self._list = _BlockList(
+            on_select=self._select,
+            root_title=root_title,
+            on_add_compare=self.add_compare,
+            on_remove_compare=self.remove_compare,
+            on_delete=self._delete_block,
+            on_move=self._move_block_before,
+            is_compare=lambda block: block.path in self._compare_paths,
+            can_add_compare=lambda: len(self._compare_paths) < MAX_COMPARE_BLOCKS,
+        )
         self._list.set_size_request(190, -1)
         self._list.set_vexpand(True)
 
@@ -410,7 +581,7 @@ class MultaeTreeView(Gtk.Box):
         title_row.set_margin_top(8)
         right.append(title_row)
         self._hint = Gtk.Label(
-            label="从正文标题派生；选择左侧块查看；最多并排 3 块，点 ✎ 编辑当前块",
+            label="默认 1 个对比栏；右键目录树添加；拖动分隔条调整宽度；拖动块调整同级顺序",
             xalign=0,
         )
         self._hint.add_css_class("multae-sub")
@@ -422,7 +593,7 @@ class MultaeTreeView(Gtk.Box):
             Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC
         )
         self._cards_scroller.set_vexpand(True)
-        self._cards = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._cards = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         self._cards.set_margin_start(10)
         self._cards.set_margin_end(10)
         self._cards.set_margin_bottom(10)
@@ -444,12 +615,23 @@ class MultaeTreeView(Gtk.Box):
 
     def set_text(self, text: str) -> None:
         document = parse_blocks(text)
-        old_path = self._selected_path
+        old_selected = self._selected_path
+        old_paths = list(self._compare_paths)
         self._document = document
         self._list.set_document(document, self._root_title)
+
+        self._compare_paths = [
+            path for path in old_paths if document.find_by_path(path) is not None
+        ]
+        if document.blocks and not self._compare_paths:
+            self._compare_paths = [document.blocks[0].path]
+            self._compare_initialized = True
+
         selected = None
-        if old_path is not None:
-            selected = document.find_by_path(old_path)
+        if old_selected is not None:
+            selected = document.find_by_path(old_selected)
+        if selected is None and self._compare_paths:
+            selected = document.find_by_path(self._compare_paths[0])
         if selected is None and document.blocks:
             selected = document.blocks[0]
         self._select(selected)
@@ -470,19 +652,27 @@ class MultaeTreeView(Gtk.Box):
             return None
         return self._document.find_by_path(self._selected_path)
 
+    def _status(self, message: str) -> None:
+        if self._status_callback is not None:
+            self._status_callback(message)
+
     def _select(self, block: Block | None) -> None:
         new_path = block.path if block is not None else None
-        if self._delete_armed_path is not None and self._delete_armed_path != new_path:
-            self._delete_armed_path = None
         if self._editing_path is not None and self._editing_path != new_path:
             self._editing_path = None
         self._selected_path = new_path
         self._list.set_current(block)
-        self._render_cards()
         if block is not None:
-            self._title.set_text(f"块 {self._index_of(block) + 1} / {len(self._blocks())}")
-            if self._status_callback is not None:
-                self._status_callback(f"已选择块：{block.title}")
+            if block.path not in self._compare_paths:
+                if len(self._compare_paths) == 1:
+                    self._compare_paths = [block.path]
+                elif not self._compare_paths and not self._compare_initialized:
+                    self._compare_paths = [block.path]
+            self._title.set_text(
+                f"块 {self._index_of(block) + 1} / {len(self._blocks())}"
+            )
+            self._status(f"已选择块：{block.title}")
+        self._render_cards()
 
     def _begin_edit(self, block: Block) -> None:
         if self._on_apply is None:
@@ -524,8 +714,7 @@ class MultaeTreeView(Gtk.Box):
         self._remember_undo(before)
         self._editing_path = None
         self.set_text(rendered)
-        if self._status_callback is not None:
-            self._status_callback("块已应用到正文，保存后写入文件")
+        self._status("块已应用到正文，保存后写入文件")
         return []
 
     def _remember_undo(self, before: str) -> None:
@@ -533,40 +722,88 @@ class MultaeTreeView(Gtk.Box):
         self._undo_stack = self._undo_stack[-20:]
         self._undo_button.set_visible(True)
 
-    def _move_block(self, block: Block, delta: int) -> None:
+    def add_compare(self, block: Block) -> None:
+        """Add *block* as a comparison column (maximum three)."""
+
+        if block.path in self._compare_paths:
+            self._select(block)
+            return
+        if len(self._compare_paths) >= MAX_COMPARE_BLOCKS:
+            self._status(f"最多并排 {MAX_COMPARE_BLOCKS} 个对比栏")
+            return
+        self._compare_paths.append(block.path)
+        self._compare_initialized = True
+        self._select(block)
+
+    def remove_compare(self, block: Block) -> None:
+        """Remove a comparison column without touching the document."""
+
+        if block.path not in self._compare_paths:
+            return
+        self._compare_paths = [p for p in self._compare_paths if p != block.path]
+        if self._selected_path == block.path:
+            self._selected_path = (
+                self._compare_paths[0] if self._compare_paths else None
+            )
+        self._editing_path = None
+        selected = self.selected_block()
+        self._list.set_current(selected)
+        self._render_cards()
+        self._status("已从对比栏移除；正文未修改")
+
+    def _move_block_before(self, source: Block, target: Block) -> bool:
         document = self._document
         if document is None or self._on_apply is None:
-            return
-        if not document.can_move(block, delta):
-            return
+            return False
+        if source.parent is not target.parent:
+            self._status("只能拖动到同一级的块之间")
+            return False
+        old_compare = [
+            (block.title, block.body, block.level)
+            for block in (
+                document.find_by_path(path) for path in self._compare_paths
+            )
+            if block is not None
+        ]
         before = document.render()
-        if not document.move(block, delta):
-            return
+        if not document.move_before(source, target):
+            return False
         rendered = document.render()
         try:
             self._on_apply(rendered)
         except Exception as exc:
-            if self._status_callback is not None:
-                self._status_callback(f"移动失败：{exc}")
+            self._status(f"移动失败：{exc}")
             self.set_text(before)
-            return
+            return False
         self._remember_undo(before)
-        self._selected_path = block.path
+        self._selected_path = source.path
         self._editing_path = None
         self.set_text(rendered)
-        if self._status_callback is not None:
-            self._status_callback("块已移动；保存后写入文件")
+        # Paths are positional; remap the comparison columns by block identity
+        # so moving a block before a displayed column does not swap its content.
+        remapped: list[tuple[int, ...]] = []
+        for title, body, level in old_compare:
+            for candidate in self._blocks():
+                if candidate.path in remapped:
+                    continue
+                if (
+                    candidate.title == title
+                    and candidate.body == body
+                    and candidate.level == level
+                ):
+                    remapped.append(candidate.path)
+                    break
+        if remapped:
+            self._compare_paths = remapped
+            self._render_cards()
+        self._status("块已移动；保存后写入文件")
+        return True
 
     def _delete_block(self, block: Block) -> None:
         document = self._document
         if document is None or self._on_apply is None:
             return
-        if self._delete_armed_path != block.path:
-            self._delete_armed_path = block.path
-            self._render_cards()
-            if self._status_callback is not None:
-                self._status_callback("再点一次确认删除当前块及其子块")
-            return
+        old_path = block.path
         before = document.render()
         index = self._index_of(block)
         if not document.remove(block):
@@ -575,20 +812,16 @@ class MultaeTreeView(Gtk.Box):
         try:
             self._on_apply(rendered)
         except Exception as exc:
-            if self._status_callback is not None:
-                self._status_callback(f"删除失败：{exc}")
+            self._status(f"删除失败：{exc}")
             self.set_text(before)
             return
         self._remember_undo(before)
-        self._delete_armed_path = None
-        self._selected_path = None
+        self._compare_paths = [p for p in self._compare_paths if p != old_path]
         remaining = document.blocks
         selected = remaining[min(index, len(remaining) - 1)] if remaining else None
-        if selected is not None:
-            self._selected_path = selected.path
+        self._selected_path = selected.path if selected is not None else None
         self.set_text(rendered)
-        if self._status_callback is not None:
-            self._status_callback("块已删除；保存后写入文件")
+        self._status("块及其子块已删除；保存后写入文件")
 
     def undo(self) -> None:
         if not self._undo_stack or self._on_apply is None:
@@ -597,15 +830,13 @@ class MultaeTreeView(Gtk.Box):
         try:
             self._on_apply(text)
         except Exception as exc:
-            if self._status_callback is not None:
-                self._status_callback(f"撤销失败：{exc}")
+            self._status(f"撤销失败：{exc}")
             self._undo_stack.append(text)
             return
         self._editing_path = None
         self.set_text(text)
         self._undo_button.set_visible(bool(self._undo_stack))
-        if self._status_callback is not None:
-            self._status_callback("已撤销最近一次块修改")
+        self._status("已撤销最近一次块修改")
 
     def _blocks(self) -> list[Block]:
         return self._document.blocks if self._document is not None else []
@@ -616,48 +847,82 @@ class MultaeTreeView(Gtk.Box):
                 return index
         return 0
 
-    def _window(self) -> list[Block]:
-        blocks = self._blocks()
-        if not blocks or self._selected_path is None:
+    def _compare_blocks(self) -> list[Block]:
+        document = self._document
+        if document is None:
             return []
-        selected = self.selected_block()
-        if selected is None:
+        result: list[Block] = []
+        for path in list(self._compare_paths):
+            block = document.find_by_path(path)
+            if block is None:
+                continue
+            result.append(block)
+        self._compare_paths = [block.path for block in result]
+        return result
+
+    def _collect_split_positions(self, widget: Gtk.Widget | None) -> list[int]:
+        if widget is None:
             return []
-        index = self._index_of(selected)
-        if len(blocks) <= MAX_VISIBLE_BLOCKS:
-            return blocks
-        start = min(max(0, index - 1), len(blocks) - MAX_VISIBLE_BLOCKS)
-        return blocks[start : start + MAX_VISIBLE_BLOCKS]
+        result: list[int] = []
+        if isinstance(widget, Gtk.Paned):
+            result.append(max(1, widget.get_position()))
+            result.extend(self._collect_split_positions(widget.get_start_child()))
+            result.extend(self._collect_split_positions(widget.get_end_child()))
+        return result
+
+    def _build_card(self, block: Block) -> Gtk.Widget:
+        current = block.path == self._selected_path
+        if current and block.path == self._editing_path:
+            return _BlockEditor(
+                block,
+                on_apply=lambda title, body, b=block: self._apply_block(b, title, body),
+                on_cancel=self._cancel_edit,
+            )
+        editable = self._on_apply is not None
+        return _BlockCard(
+            block,
+            current=current,
+            render_html=self._render_html,
+            on_select=self._select,
+            on_edit=self._begin_edit if current and editable else None,
+            on_remove=self.remove_compare,
+        )
 
     def _render_cards(self) -> None:
+        if self._cards.get_first_child() is not None:
+            old_positions = self._collect_split_positions(self._cards.get_first_child())
+            if old_positions:
+                self._split_positions = old_positions
         child = self._cards.get_first_child()
         while child is not None:
             self._cards.remove(child)
             child = self._cards.get_first_child()
-        blocks = self._window()
+
+        blocks = self._compare_blocks()
         self._empty.set_visible(not blocks)
         self._cards_scroller.set_visible(bool(blocks))
-        for block in blocks:
-            current = block.path == self._selected_path
-            if current and block.path == self._editing_path:
-                card = _BlockEditor(
-                    block,
-                    on_apply=lambda title, body, b=block: self._apply_block(b, title, body),
-                    on_cancel=self._cancel_edit,
-                )
-            else:
-                editable = self._on_apply is not None
-                card = _BlockCard(
-                    block,
-                    current=current,
-                    render_html=self._render_html,
-                    on_edit=self._begin_edit if current and editable else None,
-                    on_move=self._move_block if current and editable else None,
-                    on_delete=self._delete_block if current and editable else None,
-                    delete_armed=(
-                        current and self._delete_armed_path == block.path
-                    ),
-                )
-            self._cards.append(card)
         if not blocks:
             self._title.set_text("块视图")
+            return
+        self._title.set_text(f"{len(blocks)} 个对比栏")
+
+        def build(index: int) -> Gtk.Widget:
+            card = self._build_card(blocks[index])
+            if index == len(blocks) - 1:
+                return card
+            rest = build(index + 1)
+            paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+            paned.set_wide_handle(True)
+            paned.set_start_child(card)
+            paned.set_end_child(rest)
+            position = 360
+            if index < len(self._split_positions):
+                position = self._split_positions[index]
+            paned.set_position(max(180, position))
+            paned.set_resize_start_child(True)
+            paned.set_resize_end_child(True)
+            paned.set_shrink_start_child(False)
+            paned.set_shrink_end_child(False)
+            return paned
+
+        self._cards.append(build(0))

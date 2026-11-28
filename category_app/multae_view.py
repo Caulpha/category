@@ -88,6 +88,8 @@ _CSS = """
 .multae-tree-card { border: 1px solid alpha(currentColor, 0.16); border-radius: 8px; padding: 8px; background: alpha(@theme_bg_color, 0.55); }
 .multae-tree-card-current { border-color: #3584e4; }
 .multae-tree-card-title { font-weight: 700; }
+.multae-tree-close { min-width: 22px; min-height: 22px; padding: 0; font-size: 1.15em; }
+.multae-tree-compared { font-weight: 600; }
 .multae-tree-card-path, .multae-tree-depth { opacity: 0.65; font-size: 0.82em; }
 .multae-tree-empty { padding: 24px; opacity: 0.65; }
 .multae-pool { border-top: 1px solid alpha(currentColor, 0.14); padding: 6px 8px; }

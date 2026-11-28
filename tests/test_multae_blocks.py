@@ -138,6 +138,24 @@ def test_move_sibling_reindexes_paths_and_renders() -> None:
     assert parse_blocks(rendered).render() == rendered
 
 
+def test_move_before_reorders_same_parent_siblings() -> None:
+    document = parse_blocks("# A\n\n## B\n\n## C\n\n## D\n")
+    b, c, d = document.blocks[1:]
+    assert document.move_before(d, b)
+    assert [block.title for block in document.blocks] == ["A", "D", "B", "C"]
+    assert d.path == (0, 0)
+    assert document.render().index("## D") < document.render().index("## B")
+    assert parse_blocks(document.render()).render() == document.render()
+
+
+def test_move_before_rejects_different_parents() -> None:
+    document = parse_blocks("# A\n\n## B\n\n# C\n")
+    b = document.blocks[1]
+    c = document.blocks[2]
+    assert not document.move_before(b, c)
+    assert document.render() == "# A\n\n## B\n\n# C\n"
+
+
 def test_move_at_edge_is_rejected() -> None:
     document = parse_blocks("# A\n\n## B\n")
     alpha, beta = document.blocks

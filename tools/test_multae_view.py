@@ -34,6 +34,14 @@ from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from category_app.app import App  # noqa: E402
 from category_app.multae_tree_view import _BlockEditor  # noqa: E402
+def _descendants(widget):
+    child = widget.get_first_child()
+    while child is not None:
+        yield child
+        yield from _descendants(child)
+        child = child.get_next_sibling()
+
+
 from category_app.multae import (  # noqa: E402
     MediaItem,
     MultaeReader,
@@ -567,38 +575,63 @@ def main() -> int:
             check(tree is not None, "tree view exists")
             check(tree is not None and len(tree._blocks()) >= 4,
                   "tree view derives blocks from headings")
-            check(tree is not None and 1 <= len(tree._window()) <= 3,
-                  "tree view shows at most three blocks")
+            check(tree is not None and len(tree._compare_paths) == 1,
+                  "tree view starts with one comparison column")
+            check(tree is not None and len(tree._blocks()) >= 4,
+                  "tree view derives blocks from headings")
             if tree is not None and len(tree._blocks()) >= 2:
                 tree._select(tree._blocks()[1])
                 check(tree.selected_block() is tree._blocks()[1],
                       "tree view selects a block")
-                check(len(tree._window()) >= 2,
-                      "tree cards include neighbours")
-                check(tree._cards.get_first_child() is not None,
-                      "tree cards are rendered")
-                first = tree._blocks()[0]
+                tree.add_compare(tree._blocks()[0])
+                check(len(tree._compare_paths) == 2,
+                      "tree right-click add creates a second comparison column")
+                check(isinstance(tree._cards.get_first_child(), Gtk.Paned),
+                      "multiple comparison columns use resizable panes")
+                before_remove = view._source_buffer.get_text(
+                    view._source_buffer.get_start_iter(),
+                    view._source_buffer.get_end_iter(),
+                    True,
+                )
+                tree.remove_compare(tree._blocks()[1])
+                check(len(tree._compare_paths) == 1,
+                      "tree close button removes a comparison column")
+                check(view._source_buffer.get_text(
+                    view._source_buffer.get_start_iter(),
+                    view._source_buffer.get_end_iter(),
+                    True,
+                ) == before_remove, "removing a comparison column leaves the document intact")
+
+                first_top = tree._blocks()[0]
+                last_top = tree._blocks()[-1]
                 before_move = view._source_buffer.get_text(
                     view._source_buffer.get_start_iter(),
                     view._source_buffer.get_end_iter(),
                     True,
                 )
-                tree._move_block(first, 1)
+                moved_ok = tree._move_block_before(last_top, first_top)
                 moved = view._source_buffer.get_text(
                     view._source_buffer.get_start_iter(),
                     view._source_buffer.get_end_iter(),
                     True,
                 )
-                check(moved != before_move, "tree block move changes the document")
+                check(moved_ok and moved != before_move,
+                      "dragging a block changes the document")
                 tree.undo()
                 check(view._source_buffer.get_text(
                     view._source_buffer.get_start_iter(),
                     view._source_buffer.get_end_iter(),
                     True,
-                ) == before_move, "tree undo restores a block move")
+                ) == before_move, "tree undo restores a dragged block")
+
                 first = tree._blocks()[0]
+                tree.add_compare(first)
                 tree._begin_edit(first)
-                editor_card = tree._cards.get_first_child()
+                editor_card = next(
+                    (w for w in _descendants(tree._cards)
+                     if isinstance(w, _BlockEditor)),
+                    None,
+                )
                 check(isinstance(editor_card, _BlockEditor),
                       "tree edit opens a block editor")
                 errors = tree._apply_block(first, "Tree edit", "tree body\n")
@@ -623,19 +656,13 @@ def main() -> int:
                 leaf = tree._blocks()[-1]
                 leaf_title = leaf.title
                 tree._delete_block(leaf)
-                check(leaf_title in view._source_buffer.get_text(
-                    view._source_buffer.get_start_iter(),
-                    view._source_buffer.get_end_iter(),
-                    True,
-                ), "tree delete needs a second click")
-                tree._delete_block(leaf)
                 after_delete = view._source_buffer.get_text(
                     view._source_buffer.get_start_iter(),
                     view._source_buffer.get_end_iter(),
                     True,
                 )
                 check(leaf_title not in after_delete,
-                      "tree delete removes the selected block")
+                      "tree right-click delete removes the selected block")
                 tree.undo()
                 check(leaf_title in view._source_buffer.get_text(
                     view._source_buffer.get_start_iter(),
