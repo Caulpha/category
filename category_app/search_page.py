@@ -17,7 +17,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
 from . import actions, db, operations, search_results, search_semantic, semantic, service  # noqa: E402
-from .search_result_view import ResultFlow  # noqa: E402
+from .search_result_view import ResultBatchBar, ResultFlow  # noqa: E402
 from .search_model import BatchSelection, SearchTree, SemanticState  # noqa: E402
 
 
@@ -87,7 +87,7 @@ class SearchPageMixin:
         self.result_batch = BatchSelection()
         self._tree_batch_buttons: dict[str, Gtk.ToggleButton] = {}
         self._result_chip_buttons: dict[tuple[str, int], Gtk.Button] = {}
-        self._result_batch_actions: dict[str, Gtk.Button] = {}
+        self._result_batch_bar: ResultBatchBar | None = None
         self._batch_drag_kind: str | None = None
         self._batch_drag_host: Gtk.Widget | None = None
         self._batch_drag_start: tuple[float, float] = (0.0, 0.0)
@@ -1094,48 +1094,14 @@ class SearchPageMixin:
             self.status.set_text("未选择结果；点击条目选择，Esc 退出")
 
     def _update_result_batch_controls(self) -> None:
-        if not hasattr(self, "_result_batch_toggle"):
+        if self._result_batch_bar is None:
             return
-        available = set(getattr(self, "_result_chip_buttons", {}))
-        self.result_batch.selected.intersection_update(available)
-        for key, button in getattr(self, "_result_chip_buttons", {}).items():
-            if key in self.result_batch.selected:
-                button.add_css_class("batch-selected")
-            else:
-                button.remove_css_class("batch-selected")
-        mode = bool(self.result_batch.mode)
-        file_count = sum(1 for kind, _ident in self.result_batch.selected if kind == "file")
-        tag_count = sum(1 for kind, _ident in self.result_batch.selected if kind == "tag")
-        total = file_count + tag_count
-        self._result_batch_toggle.set_visible(not mode)
-        select_all = getattr(self, "_result_batch_select_all", None)
-        if select_all is not None:
-            order = list(self.result_batch.order)
-            all_selected = bool(order) and all(
-                key in self.result_batch.selected for key in order
-            )
-            select_all.set_visible(mode)
-            select_all.set_sensitive(bool(order))
-            select_all.set_label("取消全选" if all_selected else "全选")
-        if mode and total:
-            self._result_batch_label.set_text(f"已选 {total} 项：")
-        elif mode:
-            self._result_batch_label.set_text("批量删除（未选择）：")
-        else:
-            self._result_batch_label.set_text("批量删除：")
-        for action_mode, button in self._result_batch_actions.items():
-            count = total if action_mode == "relations" else (
-                file_count if action_mode == "files" else tag_count
-            )
-            label = {
-                "relations": "删除关系",
-                "files": "删除文件",
-                "tags": "删除标签",
-            }[action_mode]
-            button.set_label(label if count == 0 else f"{label} ({count})")
-            button.set_sensitive(count > 0)
-            button.set_visible(mode)
-        self._result_batch_exit.set_visible(mode)
+        self._result_batch_bar.update(
+            mode=bool(self.result_batch.mode),
+            selected=self.result_batch.selected,
+            order=list(self.result_batch.order),
+            chip_buttons=getattr(self, "_result_chip_buttons", {}),
+        )
 
     def _delete_result_batch_selection(self, mode: str) -> None:
         if not self.result_batch.mode:
@@ -1256,9 +1222,6 @@ class SearchPageMixin:
         self._reset_batch_drag()
         self._result_batch_drag = self._attach_batch_drag(target, "result")
         q = self.search_entry.get_text().strip()
-        sem_files = [h for h in semantic_hits if h.get("kind") == "file"]
-        sem_names = [h for h in semantic_hits if h.get("kind") == "tag_name"]
-        sem_infos = [h for h in semantic_hits if h.get("kind") == "tag_info"]
         tag_ids = search_results.collect_tag_ids(basic, related, semantic_hits)
         names: dict[int, str] = {}
         infos: dict[int, str] = {}
@@ -1273,78 +1236,27 @@ class SearchPageMixin:
             names = {int(row["tag_id"]): row["tag_name"] for row in rows}
             infos = {int(row["tag_id"]): row["tag_info"] for row in rows}
 
-        file_entries = search_results.merge_file_entries(basic["files"], sem_files)
-        tag_entries = search_results.merge_tag_entries(
-            basic.get("tags_name", []),
-            basic.get("tags_info", []),
-            sem_names,
-            sem_infos,
-            names,
+        prepared = search_results.prepare(
+            basic, related, semantic_hits, names, infos
         )
-
-        for tid, entry in tag_entries.items():
-            entry["info"] = infos.get(tid, "")
-
-        file_batch, tag_batch = search_results.batch_items(file_entries, tag_entries)
+        file_entries = prepared.file_entries
+        tag_entries = prepared.tag_entries
+        file_batch = prepared.file_batch
+        tag_batch = prepared.tag_batch
+        batch_keys = prepared.batch_keys
         self._batch_items = {"files": file_batch, "tags": tag_batch}
-        batch_keys = {
-            ("file", int(fid)) for fid, _name in file_batch
-        } | {
-            ("tag", int(tid)) for tid, _name in tag_batch
-        }
         # A re-render replaces every chip; any old selection is no longer valid.
         self.result_batch.mode = False
         self.result_batch.selected.clear()
         self._result_chip_buttons = {}
-        self._result_batch_actions = {}
+        self._result_batch_bar = ResultBatchBar(
+            on_enter=self._enter_result_batch_mode,
+            on_select_all=self._toggle_result_batch_all,
+            on_delete=self._delete_result_batch_selection,
+            on_exit=lambda: self._exit_result_batch_mode(),
+        )
         if file_batch or tag_batch:
-            batch_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            batch_bar.set_margin_start(4)
-            batch_bar.set_margin_bottom(2)
-            self._result_batch_label = Gtk.Label(label="批量删除：", xalign=0)
-            self._result_batch_label.add_css_class("dim-label")
-            batch_bar.append(self._result_batch_label)
-            self._result_batch_toggle = Gtk.Button(label="批量删除")
-            self._result_batch_toggle.add_css_class("flat")
-            self._result_batch_toggle.set_tooltip_text("进入批量删除模式，点击或拖动结果条目选择")
-            self._result_batch_toggle.connect(
-                "clicked", lambda _b: self._enter_result_batch_mode()
-            )
-            batch_bar.append(self._result_batch_toggle)
-            self._result_batch_select_all = Gtk.Button(label="全选")
-            self._result_batch_select_all.add_css_class("flat")
-            self._result_batch_select_all.set_tooltip_text(
-                "全选当前搜索结果；再次点击取消全选"
-            )
-            self._result_batch_select_all.set_visible(False)
-            self._result_batch_select_all.connect(
-                "clicked", lambda _b: self._toggle_result_batch_all()
-            )
-            batch_bar.append(self._result_batch_select_all)
-            for title, mode, tooltip in (
-                ("删除关系", "relations", "清除所选文件/标签的挂接和关系边，保留实体"),
-                ("删除文件", "files", "删除所选文件实体和磁盘文件"),
-                ("删除标签", "tags", "删除所选标签实体及其挂接/关系边"),
-            ):
-                button = Gtk.Button(label=title)
-                button.add_css_class("flat")
-                button.set_tooltip_text(tooltip)
-                button.set_visible(False)
-                button.connect(
-                    "clicked",
-                    lambda _b, m=mode: self._delete_result_batch_selection(m),
-                )
-                batch_bar.append(button)
-                self._result_batch_actions[mode] = button
-            self._result_batch_exit = Gtk.Button(label="退出")
-            self._result_batch_exit.add_css_class("flat")
-            self._result_batch_exit.set_tooltip_text("退出批量删除（Esc）")
-            self._result_batch_exit.set_visible(False)
-            self._result_batch_exit.connect(
-                "clicked", lambda _b: self._exit_result_batch_mode()
-            )
-            batch_bar.append(self._result_batch_exit)
-            target.append(batch_bar)
+            target.append(self._result_batch_bar.widget)
 
         flow = ResultFlow(
             target,
@@ -1412,12 +1324,12 @@ class SearchPageMixin:
                         f"rel:{key}",
                         f"关系 {label}（{len(group)}）",
                         len(group),
-                        lambda body, group=group: chips([
+                        lambda body, group=group: flow.chips([
                             rel_entry(item) for item in group
                         ], body),
                     )
             else:
-                section("rel:none", "关系结果（0）", 0, lambda body: None)
+                flow.section("rel:none", "关系结果（0）", 0, lambda body: None)
         elif related:
             flow.section(
                 "rel:all",

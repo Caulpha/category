@@ -6,6 +6,7 @@ so it can be tested without a display or a database.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 
@@ -91,3 +92,47 @@ def batch_items(
     files = [(int(fid), entry["name"]) for fid, entry in file_entries.items()]
     tags = [(int(tid), entry["name"]) for tid, entry in tag_entries.items()]
     return files, tags
+
+
+@dataclass(slots=True)
+class PreparedResults:
+    file_entries: dict[int, dict[str, Any]]
+    tag_entries: dict[int, dict[str, Any]]
+    file_batch: list[tuple[int, str]]
+    tag_batch: list[tuple[int, str]]
+    batch_keys: set[tuple[str, int]]
+
+
+def prepare(
+    basic: dict[str, Any],
+    related: list[dict[str, Any]],
+    semantic_hits: list[dict[str, Any]],
+    names: dict[int, str],
+    infos: dict[int, str],
+) -> PreparedResults:
+    sem_files = [h for h in semantic_hits if h.get("kind") == "file"]
+    sem_names = [h for h in semantic_hits if h.get("kind") == "tag_name"]
+    sem_infos = [h for h in semantic_hits if h.get("kind") == "tag_info"]
+    file_entries = merge_file_entries(basic["files"], sem_files)
+    tag_entries = merge_tag_entries(
+        basic.get("tags_name", []),
+        basic.get("tags_info", []),
+        sem_names,
+        sem_infos,
+        names,
+    )
+    for tid, entry in tag_entries.items():
+        entry["info"] = infos.get(tid, "")
+    file_batch, tag_batch = batch_items(file_entries, tag_entries)
+    batch_keys = {
+        ("file", int(fid)) for fid, _name in file_batch
+    } | {
+        ("tag", int(tid)) for tid, _name in tag_batch
+    }
+    return PreparedResults(
+        file_entries=file_entries,
+        tag_entries=tag_entries,
+        file_batch=file_batch,
+        tag_batch=tag_batch,
+        batch_keys=batch_keys,
+    )

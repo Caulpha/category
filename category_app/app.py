@@ -1468,32 +1468,32 @@ class App(Gtk.Application):
             for button in find_buttons(w.stack.get_visible_child())
             if button.get_label()
         ]
-        assert "批量删除" in batch_labels, "搜索结果应提供批量删除入口"
-        assert "删除关系" in batch_labels, "搜索结果应提供批量删除关系"
-        assert "删除文件" in batch_labels, "搜索结果应提供批量删除文件"
-        assert "删除标签" in batch_labels, "搜索结果应提供批量删除标签"
-        assert w._result_batch_toggle.get_visible(), "批量删除入口初始应显示"
-        assert not w._result_batch_actions["files"].get_visible(), "批量操作初始应隐藏"
+        assert w._result_batch_bar.toggle.get_label() == "批量删除", "搜索结果应提供批量删除入口"
+        assert w._result_batch_bar.actions["relations"].get_label() == "删除关系", "搜索结果应提供批量删除关系"
+        assert w._result_batch_bar.actions["files"].get_label() == "删除文件", "搜索结果应提供批量删除文件"
+        assert w._result_batch_bar.actions["tags"].get_label() == "删除标签", "搜索结果应提供批量删除标签"
+        assert w._result_batch_bar.toggle.get_visible(), "批量删除入口初始应显示"
+        assert not w._result_batch_bar.actions["files"].get_visible(), "批量操作初始应隐藏"
         w._enter_result_batch_mode()
         assert w.result_batch.mode, "没有进入搜索结果批量删除模式"
-        assert w._result_batch_actions["files"].get_visible(), "进入后应显示批量操作"
-        assert w._result_batch_select_all.get_visible(), "批量模式应显示全选按钮"
-        assert w._result_batch_select_all.get_label() == "全选"
-        w._result_batch_select_all.emit("clicked")
+        assert w._result_batch_bar.actions["files"].get_visible(), "进入后应显示批量操作"
+        assert w._result_batch_bar.select_all.get_visible(), "批量模式应显示全选按钮"
+        assert w._result_batch_bar.select_all.get_label() == "全选"
+        w._result_batch_bar.select_all.emit("clicked")
         assert set(w.result_batch.order) == w.result_batch.selected, "全选没有选中全部结果"
-        assert w._result_batch_select_all.get_label() == "取消全选"
-        assert w._result_batch_actions["files"].get_sensitive()
-        w._result_batch_select_all.emit("clicked")
+        assert w._result_batch_bar.select_all.get_label() == "取消全选"
+        assert w._result_batch_bar.actions["files"].get_sensitive()
+        w._result_batch_bar.select_all.emit("clicked")
         assert not w.result_batch.selected, "取消全选没有清空选择"
-        assert w._result_batch_select_all.get_label() == "全选"
-        assert not w._result_batch_actions["files"].get_sensitive()
+        assert w._result_batch_bar.select_all.get_label() == "全选"
+        assert not w._result_batch_bar.actions["files"].get_sensitive()
         file_key = next(iter(w._result_chip_buttons))
         file_button = w._result_chip_buttons[file_key]
         file_button.emit("clicked")
         assert file_key in w.result_batch.selected, "点击结果条目没有选中"
         assert file_button.has_css_class("batch-selected"), "选中的结果条目没有高亮"
-        assert w._result_batch_actions["files"].get_label() == "删除文件 (1)"
-        assert w._result_batch_actions["tags"].get_sensitive() is False
+        assert w._result_batch_bar.actions["files"].get_label() == "删除文件 (1)"
+        assert w._result_batch_bar.actions["tags"].get_sensitive() is False
         assert len(w.result_batch.order) >= 2, "拖动范围需要至少两个结果"
         w._batch_drag_anchor = w.result_batch.order[0]
         w._batch_drag_base = set()
@@ -1504,7 +1504,7 @@ class App(Gtk.Application):
         assert not w.result_batch.mode, "Esc 没有退出搜索结果批量删除模式"
         assert not w.result_batch.selected, "退出后搜索结果选择未清空"
         assert not file_button.has_css_class("batch-selected"), "退出后高亮未清除"
-        assert w._result_batch_toggle.get_visible(), "退出后批量删除入口未恢复"
+        assert w._result_batch_bar.toggle.get_visible(), "退出后批量删除入口未恢复"
 
         old_lookup = w._search_file_entry
         w._search_file_entry = lambda file_id, name: {

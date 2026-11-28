@@ -143,3 +143,93 @@ class ResultFlow:
             lambda e, _p, k=key, st=self.section_state: st.__setitem__(k, e.get_expanded()),
         )
         self.target.append(expander)
+
+
+class ResultBatchBar:
+    """The batch-delete toolbar; visibility and labels follow page state."""
+
+    def __init__(
+        self,
+        *,
+        on_enter: Callable[[], None],
+        on_select_all: Callable[[], None],
+        on_delete: Callable[[str], None],
+        on_exit: Callable[[], None],
+    ) -> None:
+        self.widget = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.widget.set_margin_start(4)
+        self.widget.set_margin_bottom(2)
+        self.label = Gtk.Label(label="批量删除：", xalign=0)
+        self.label.add_css_class("dim-label")
+        self.widget.append(self.label)
+        self.toggle = Gtk.Button(label="批量删除")
+        self.toggle.add_css_class("flat")
+        self.toggle.set_tooltip_text("进入批量删除模式，点击或拖动结果条目选择")
+        self.toggle.connect("clicked", lambda _b: on_enter())
+        self.widget.append(self.toggle)
+        self.select_all = Gtk.Button(label="全选")
+        self.select_all.add_css_class("flat")
+        self.select_all.set_tooltip_text("全选当前搜索结果；再次点击取消全选")
+        self.select_all.set_visible(False)
+        self.select_all.connect("clicked", lambda _b: on_select_all())
+        self.widget.append(self.select_all)
+        self.actions: dict[str, Gtk.Button] = {}
+        for title, mode, tooltip in (
+            ("删除关系", "relations", "清除所选文件/标签的挂接和关系边，保留实体"),
+            ("删除文件", "files", "删除所选文件实体和磁盘文件"),
+            ("删除标签", "tags", "删除所选标签实体及其挂接/关系边"),
+        ):
+            button = Gtk.Button(label=title)
+            button.add_css_class("flat")
+            button.set_tooltip_text(tooltip)
+            button.set_visible(False)
+            button.connect("clicked", lambda _b, m=mode: on_delete(m))
+            self.widget.append(button)
+            self.actions[mode] = button
+        self.exit = Gtk.Button(label="退出")
+        self.exit.add_css_class("flat")
+        self.exit.set_tooltip_text("退出批量删除（Esc）")
+        self.exit.set_visible(False)
+        self.exit.connect("clicked", lambda _b: on_exit())
+        self.widget.append(self.exit)
+
+    def update(
+        self,
+        *,
+        mode: bool,
+        selected: set[tuple[str, int]],
+        order: list[tuple[str, int]],
+        chip_buttons: dict[tuple[str, int], Gtk.Button],
+    ) -> None:
+        available = set(chip_buttons)
+        selected.intersection_update(available)
+        for key, button in chip_buttons.items():
+            if key in selected:
+                button.add_css_class("batch-selected")
+            else:
+                button.remove_css_class("batch-selected")
+        file_count = sum(1 for kind, _ident in selected if kind == "file")
+        tag_count = sum(1 for kind, _ident in selected if kind == "tag")
+        total = file_count + tag_count
+        self.toggle.set_visible(not mode)
+        all_selected = bool(order) and all(key in selected for key in order)
+        self.select_all.set_visible(mode)
+        self.select_all.set_sensitive(bool(order))
+        self.select_all.set_label("取消全选" if all_selected else "全选")
+        if mode and total:
+            self.label.set_text(f"已选 {total} 项：")
+        elif mode:
+            self.label.set_text("批量删除（未选择）：")
+        else:
+            self.label.set_text("批量删除：")
+        labels = {"relations": "删除关系", "files": "删除文件", "tags": "删除标签"}
+        for action_mode, button in self.actions.items():
+            count = total if action_mode == "relations" else (
+                file_count if action_mode == "files" else tag_count
+            )
+            button.set_label(
+                labels[action_mode] if count == 0 else f"{labels[action_mode]} ({count})"
+            )
+            button.set_sensitive(count > 0)
+            button.set_visible(mode)
+        self.exit.set_visible(mode)

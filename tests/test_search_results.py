@@ -55,3 +55,33 @@ def test_batch_items_preserve_entry_order_and_ids():
     )
     assert files == [(2, "B"), (1, "A")]
     assert tags == [(4, "T")]
+
+
+def test_prepare_merges_entries_and_batch_keys():
+    prepared = search_results.prepare(
+        {
+            "files": [{"file_id": 1, "original_name": "A.md", "rel_path": "a.md"}],
+            "tags_name": [{"tag_id": 2, "tag_name": "T"}],
+            "tags_info": [],
+        },
+        [],
+        [{"kind": "file", "id": 3, "text": "C", "score": 0.5}],
+        {2: "T"},
+        {2: "备注"},
+    )
+    assert set(prepared.file_entries) == {1, 3}
+    assert prepared.tag_entries[2]["info"] == "备注"
+    assert prepared.batch_keys == {("file", 1), ("file", 3), ("tag", 2)}
+    assert [key for key, _name in prepared.file_batch] == [1, 3]
+
+
+def test_prepare_ignores_semantic_file_hits_for_tag_batch():
+    prepared = search_results.prepare(
+        {"files": [], "tags_name": [], "tags_info": []},
+        [],
+        [{"kind": "tag_name", "id": 7, "text": "seven", "score": 0.9}],
+        {7: "seven"},
+        {},
+    )
+    assert prepared.file_batch == []
+    assert prepared.batch_keys == {("tag", 7)}

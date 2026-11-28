@@ -136,6 +136,8 @@ Window 的可变界面状态集中在 `category_app/workspace.py` 的 `Workspace
 
 结果条目、关系分组和折叠区的 GTK 构造收在 `category_app/search_result_view.py` 的 `ResultFlow`：它只接收条目、回调、批量状态和展开状态，不查询数据库；`SearchPageMixin` 负责准备数据、批量删除动作和打开实体。
 
+批量删除工具栏收在同文件的 `ResultBatchBar`：按钮、动作计数和可见性由 `update()` 统一维护，页面只处理进入/退出、全选和实际删除。搜索结果的数据准备进一步收在 `search_results.prepare()`，页面只查询标签名并分派动作。
+
 ## 7. 页面与状态（清单）
 
 | 页面 | 状态 |
