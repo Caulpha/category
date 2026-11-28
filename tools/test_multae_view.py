@@ -513,6 +513,22 @@ def main() -> int:
                   ["第一章", "第一节", "细节", "第二章"],
                   "outline hierarchy parsed from headings")
             check(view._outline.nodes[1].level == 2, "outline level from hashes")
+            panel = view._outline_panel
+            check(panel is not None, "outline panel exists")
+            check(len(panel._create_buttons) == len(view._outline.nodes) + 1,
+                  "every outline node has a create button")
+            check(panel._create_buttons[()].get_sensitive(),
+                  "the synthetic root can create a top-level heading")
+            check(view._outline_graph_button is not None
+                  and not view._outline_graph_button.get_active(),
+                  "outline graph view starts off")
+            view._outline_graph_button.set_active(True)
+            check(panel.graph_mode(), "graph view switches the outline body")
+            check(panel._graph.layout is not None
+                  and len(panel._graph.layout.edges) == len(view._outline.nodes),
+                  "graph view renders the same parent/child edges")
+            view._outline_graph_button.set_active(False)
+            check(not panel.graph_mode(), "graph view can switch back to the tree")
             if view._editor_expanded:
                 view._toggle_editor_expanded()
             check(not view._editor_panel.get_visible(), "editor is collapsed for outline test")
@@ -567,6 +583,28 @@ def main() -> int:
                   "outline create is a no-op while the editor is collapsed")
             check(not view._editor_expanded,
                   "outline create does not expand the hidden editor")
+            before_plus = view._source_buffer.get_text(
+                view._source_buffer.get_start_iter(),
+                view._source_buffer.get_end_iter(),
+                True,
+            )
+            panel._create_buttons[first.path].emit("clicked")
+            after_plus = view._source_buffer.get_text(
+                view._source_buffer.get_start_iter(),
+                view._source_buffer.get_end_iter(),
+                True,
+            )
+            check(view._editor_expanded,
+                  "a per-node + expands the editor")
+            check(after_plus != before_plus and "新节点" in after_plus,
+                  "a per-node + creates a child heading")
+            view._source_buffer.undo()
+            check(view._source_buffer.get_text(
+                view._source_buffer.get_start_iter(),
+                view._source_buffer.get_end_iter(),
+                True,
+            ) == before_plus, "a per-node + can be undone")
+            view._toggle_editor_expanded()
 
             view._tree_button.set_active(True)
             check(view._view_stack.get_visible_child_name() == "tree",

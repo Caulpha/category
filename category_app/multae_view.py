@@ -76,8 +76,11 @@ _CSS = """
 .multae-outline-root { font-weight: 700; }
 .multae-outline-current { background-color: alpha(#3584e4, 0.22); border-radius: 5px; }
 .multae-outline-toggle { min-width: 18px; min-height: 18px; padding: 0; font-size: 0.85em; }
+.multae-outline-add { min-width: 22px; min-height: 22px; padding: 0; }
 .multae-outline-empty { padding: 8px; }
 .multae-outline-status { padding: 2px 8px 6px 8px; }
+.multae-outline-graph { background: alpha(@theme_bg_color, 0.2); }
+.multae-outline-graph-hint { padding: 2px 8px 6px 8px; }
 .multae-tree { background: alpha(@theme_bg_color, 0.2); }
 .multae-tree-list { padding: 2px 2px 8px 2px; }
 .multae-tree-row { min-height: 24px; }
@@ -250,6 +253,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self._preview_panel: Gtk.Widget | None = None
         self._expand_button: Gtk.Button | None = None
         self._outline_button: Gtk.ToggleButton | None = None
+        self._outline_graph_button: Gtk.ToggleButton | None = None
         self._tree_button: Gtk.ToggleButton | None = None
         self._tree_view: MultaeTreeView | None = None
         self._view_stack: Gtk.Stack | None = None
@@ -344,6 +348,15 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             "toggled", lambda button: self._set_outline_visible(button.get_active())
         )
         bar.append(self._outline_button)
+        self._outline_graph_button = Gtk.ToggleButton(label="graph view")
+        self._outline_graph_button.add_css_class("flat")
+        self._outline_graph_button.set_tooltip_text(
+            "以图显示正文目录；连线只表示标题父子关系"
+        )
+        self._outline_graph_button.connect(
+            "toggled", lambda button: self._set_outline_graph(button.get_active())
+        )
+        bar.append(self._outline_graph_button)
         self._tree_button = Gtk.ToggleButton(label="Tree")
         self._tree_button.add_css_class("flat")
         self._tree_button.set_tooltip_text("按标题块并排浏览（只读）")
@@ -912,10 +925,45 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
     def _set_outline_visible(self, show: bool) -> None:
         if self._outline_panel is None:
             return
+        if (
+            not show
+            and self._outline_graph_button is not None
+            and self._outline_graph_button.get_active()
+        ):
+            self._outline_graph_button.set_active(False)
         self._outline_panel.set_visible(show)
         workspace = getattr(self, "_workspace_paned", None)
         if workspace is not None:
             workspace.set_position(210 if show else 0)
+
+    def _set_outline_graph(self, active: bool) -> None:
+        if self._outline_panel is None:
+            return
+        if active:
+            if self._tree_button is not None and self._tree_button.get_active():
+                self._tree_button.set_active(False)
+            if (
+                self._outline_button is not None
+                and not self._outline_button.get_active()
+            ):
+                self._outline_button.set_active(True)
+            self._outline_panel.set_graph_mode(True)
+            workspace = getattr(self, "_workspace_paned", None)
+            if workspace is not None:
+                workspace.set_position(self._outline_graph_width())
+        else:
+            self._outline_panel.set_graph_mode(False)
+            workspace = getattr(self, "_workspace_paned", None)
+            if workspace is not None:
+                workspace.set_position(210)
+
+    def _outline_graph_width(self) -> int:
+        """Give the graph enough room to stay readable without hiding the text."""
+
+        width = self.get_width()
+        if width <= 1:
+            return 420
+        return max(360, min(560, width - 420))
 
     def _render_block_html(self, text: str) -> str:
         if not text.strip():
@@ -957,12 +1005,16 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             self._view_stack.set_visible_child_name("tree")
             if self._outline_button is not None:
                 self._outline_button.set_sensitive(False)
+            if self._outline_graph_button is not None:
+                self._outline_graph_button.set_sensitive(False)
             if self._expand_button is not None:
                 self._expand_button.set_sensitive(False)
         else:
             self._view_stack.set_visible_child_name("document")
             if self._outline_button is not None:
                 self._outline_button.set_sensitive(True)
+            if self._outline_graph_button is not None:
+                self._outline_graph_button.set_sensitive(True)
             if self._expand_button is not None:
                 self._expand_button.set_sensitive(True)
 
@@ -1194,8 +1246,13 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         if self._source_buffer is None:
             return
         if not self._editor_expanded:
-            self._set_status("编辑页已收起，展开后才能新建标题")
-            return
+            if mode == "child":
+                # A per-node + means "create here"; expand the editor so the
+                # new title can be typed immediately instead of only warning.
+                self._toggle_editor_expanded()
+            else:
+                self._set_status("编辑页已收起，展开后才能新建标题")
+                return
         text = self._source_buffer.get_text(
             self._source_buffer.get_start_iter(),
             self._source_buffer.get_end_iter(),
