@@ -88,6 +88,11 @@ def test_search_page_no_longer_owns_tree_fields() -> None:
         "_result_batch_mode",
         "_result_batch_selected",
         "_result_batch_order",
+        "_sem_pending",
+        "_semantic_seq",
+        "_semantic_backoff_until",
+        "_semantic_last_error",
+        "_backfill_running",
     }
     forbidden_calls = {
         "_new_node",
@@ -96,7 +101,11 @@ def test_search_page_no_longer_owns_tree_fields() -> None:
         "_persistable_nodes",
         "_assemble_parent_links",
     }
-    for rel in ("category_app/search_page.py", "category_app/app.py"):
+    for rel in (
+        "category_app/search_page.py",
+        "category_app/app.py",
+        "category_app/settings_page.py",
+    ):
         tree = ast.parse((root / rel).read_text())
         for node in ast.walk(tree):
             if not isinstance(node, ast.Attribute):
@@ -130,3 +139,35 @@ def test_batch_selection_range_and_exit() -> None:
     batch.exit()
     assert batch.mode is False
     assert batch.selected == set()
+
+
+def test_semantic_state_generation_and_refresh() -> None:
+    from category_app.search_model import SemanticState
+
+    state = SemanticState()
+    first = state.next_generation()
+    second = state.next_generation()
+    assert first == 1
+    assert second == 2
+    assert state.is_current(second)
+    assert not state.is_current(first)
+    assert state.begin_refresh(100.0) is True
+    assert state.begin_refresh(101.0) is False
+    state.finish_refresh()
+    assert state.begin_refresh(102.0) is True
+
+
+def test_semantic_state_backfill_backoff() -> None:
+    from category_app.search_model import SemanticState
+
+    state = SemanticState()
+    assert state.begin_backfill(10.0) is True
+    assert state.begin_backfill(11.0) is False
+    state.finish_backfill("boom", 20.0)
+    assert state.last_error == "boom"
+    assert state.backoff_until == 320.0
+    assert state.begin_backfill(30.0) is False
+    assert state.begin_backfill(30.0, force=True) is True
+    state.finish_backfill(None, 40.0)
+    assert state.last_error == ""
+    assert state.backoff_until == 0.0

@@ -579,8 +579,8 @@ class SettingsPageMixin:
             self.config.data = draft.data
             self.config._validate()
             self._apply_font_size()
-            self._semantic_backoff_until = 0.0
-            self._semantic_last_error = ""
+            self.semantic_state.backoff_until = 0.0
+            self.semantic_state.last_error = ""
             self._refresh_semantic_state()
             removed = 0
             try:

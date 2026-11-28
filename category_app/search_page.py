@@ -18,7 +18,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
 from . import actions, db, operations, semantic, service, writes  # noqa: E402
-from .search_model import BatchSelection, SearchTree  # noqa: E402
+from .search_model import BatchSelection, SearchTree, SemanticState  # noqa: E402
 
 
 class SearchPageMixin:
@@ -46,7 +46,7 @@ class SearchPageMixin:
         self.search_gear.set_can_focus(False)
         self.search_gear.connect("toggled", lambda b: self.search_config.set_reveal_child(b.get_active()))
         row.append(self.search_gear)
-        self._sem_pending = False
+        self.semantic_state = SemanticState()
         self.semantic_star = self._semantic_star_toggle()
         self.semantic_star.connect("toggled", self._on_semantic_toggled)
         row.append(self.semantic_star)
@@ -728,8 +728,7 @@ class SearchPageMixin:
             self._render_search_results(basic, related, positions, [])
 
     def _start_semantic_search(self, query: str) -> None:
-        self._semantic_seq = getattr(self, "_semantic_seq", 0) + 1
-        seq = self._semantic_seq
+        seq = self.semantic_state.next_generation()
         self.semantic_spinner.set_visible(True)
         self.semantic_spinner.start()
         self.status.set_text(f"「{query}」：语义搜索中…（首次加载模型可能较慢，界面仍可操作）")
@@ -755,7 +754,7 @@ class SearchPageMixin:
         hits: list[dict[str, Any]],
         error: str | None,
     ) -> bool:
-        if seq != getattr(self, "_semantic_seq", 0):
+        if not self.semantic_state.is_current(seq):
             return False
         self.semantic_spinner.stop()
         self.semantic_spinner.set_visible(False)
@@ -768,7 +767,7 @@ class SearchPageMixin:
             # A missing model/capability means the star cannot work at all;
             # a one-off query failure should not disable subsequent retries.
             if "不可用" in error or "模型" in error:
-                self._semantic_last_error = error
+                self.semantic_state.last_error = error
                 self._refresh_semantic_state()
             self.status.set_text(error)
             self._render_search_results(last["basic"], last["related"], last["positions"], [])
@@ -797,7 +796,7 @@ class SearchPageMixin:
             else:
                 self.status.set_text("输入内容后开始搜索（已开启语义搜索）")
             return
-        self._semantic_seq = getattr(self, "_semantic_seq", 0) + 1
+        self.semantic_state.invalidate()
         self.semantic_spinner.stop()
         self.semantic_spinner.set_visible(False)
         last = getattr(self, "_last_search", None)
@@ -1610,13 +1609,10 @@ class SearchPageMixin:
             )
 
     def _schedule_semantic_refresh(self) -> None:
-        if getattr(self, "_sem_pending", False):
-            return
         if not semantic.status(self.config)["available"]:
             return
-        if time.monotonic() < getattr(self, "_semantic_backoff_until", 0.0):
+        if not self.semantic_state.begin_refresh(time.monotonic()):
             return
-        self._sem_pending = True
         GLib.timeout_add(800, self._semantic_tick)
 
     def _forget_vectors(self, file_ids=(), tag_ids=()) -> None:
@@ -1643,7 +1639,7 @@ class SearchPageMixin:
             self.status.set_text(f"语义索引已清理 {removed} 条失效向量")
 
     def _semantic_tick(self) -> bool:
-        self._sem_pending = False
+        self.semantic_state.finish_refresh()
         self._semantic_backfill()
         return False
 
@@ -1652,13 +1648,11 @@ class SearchPageMixin:
         if not st["available"]:
             self.status.set_text(f"语义搜索不可用：{st['reason']}")
             return
-        if getattr(self, "_backfill_running", False):
-            return
-        if not force and time.monotonic() < getattr(self, "_semantic_backoff_until", 0.0):
-            if not getattr(self, "_semantic_last_error", ""):
+        now = time.monotonic()
+        if not self.semantic_state.begin_backfill(now, force=force):
+            if now < self.semantic_state.backoff_until and not self.semantic_state.last_error:
                 self.status.set_text("语义索引上次失败，稍后再试")
             return
-        self._backfill_running = True
         self.status.set_text("正在回填语义索引…")
         threading.Thread(target=self._semantic_backfill_worker, daemon=True).start()
 
@@ -1678,15 +1672,11 @@ class SearchPageMixin:
             GLib.idle_add(self._semantic_backfill_done, len(tags), len(files), None)
 
     def _semantic_backfill_done(self, tag_count: int, file_count: int, error: str | None) -> bool:
-        self._backfill_running = False
+        self.semantic_state.finish_backfill(error, time.monotonic())
         if error:
-            self._semantic_last_error = error
-            self._semantic_backoff_until = time.monotonic() + 300
             self.status.set_text(f"{error}（5 分钟内不再自动重试）")
             self._refresh_semantic_state()
             return False
-        self._semantic_last_error = ""
-        self._semantic_backoff_until = 0.0
         self.config.data.setdefault("semantic", {})["indexed"] = True
         try:
             self.config.save()
@@ -1703,7 +1693,7 @@ class SearchPageMixin:
 
     def _refresh_semantic_state(self) -> None:
         st = semantic.status(self.config)
-        error = getattr(self, "_semantic_last_error", "")
+        error = self.semantic_state.last_error
         # A package can be importable while its local model is missing or
         # unreadable.  Treat the recorded load/backfill error as unavailable
         # too, otherwise the star stays active and every search repeats the

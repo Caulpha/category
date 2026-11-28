@@ -128,6 +128,8 @@ Window 的可变界面状态集中在 `category_app/workspace.py` 的 `Workspace
 
 搜索树与搜索结果的批量选择状态集中在同一模块的 `BatchSelection`：模式、选中集合、顺序、全选与拖动区间选择。`SearchPageMixin` 保留按钮映射和 GTK 手势，但不再持有 `_tree_batch_mode`、`_tree_batch_selected`、`_tree_batch_order`、`_result_batch_*` 这些裸字段。
 
+语义搜索的 generation、pending、backoff 与 backfill 运行标记集中在 `SemanticState`：`next_generation()` / `is_current()` 防止过期结果覆盖，`begin_refresh()` / `begin_backfill()` 管理去重和 300 秒退避。`SearchPageMixin` 仍负责线程、GLib idle 和星标/Spinner，但不再直接维护 `_semantic_seq`、`_sem_pending`、`_semantic_backoff_until`、`_semantic_last_error`、`_backfill_running`。
+
 ## 7. 页面与状态（清单）
 
 | 页面 | 状态 |

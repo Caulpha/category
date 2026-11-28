@@ -168,3 +168,50 @@ class BatchSelection:
         selected = set(base)
         selected.update(self.order[start : end + 1])
         return selected
+
+
+class SemanticState:
+    """Generation and retry bookkeeping for semantic search/backfill."""
+
+    def __init__(self) -> None:
+        self.generation = 0
+        self.pending = False
+        self.backfill_running = False
+        self.last_error = ""
+        self.backoff_until = 0.0
+
+    def next_generation(self) -> int:
+        self.generation += 1
+        return self.generation
+
+    def invalidate(self) -> int:
+        return self.next_generation()
+
+    def is_current(self, generation: int) -> bool:
+        return generation == self.generation
+
+    def begin_refresh(self, now: float) -> bool:
+        if self.pending or now < self.backoff_until:
+            return False
+        self.pending = True
+        return True
+
+    def finish_refresh(self) -> None:
+        self.pending = False
+
+    def begin_backfill(self, now: float, *, force: bool = False) -> bool:
+        if self.backfill_running:
+            return False
+        if not force and now < self.backoff_until:
+            return False
+        self.backfill_running = True
+        return True
+
+    def finish_backfill(self, error: str | None, now: float, *, backoff: float = 300.0) -> None:
+        self.backfill_running = False
+        if error:
+            self.last_error = error
+            self.backoff_until = now + backoff
+        else:
+            self.last_error = ""
+            self.backoff_until = 0.0
