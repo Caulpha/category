@@ -106,68 +106,6 @@ class PagesMixin:
         # not only the two header rows.
         self._attach_file_page_menu(box, file_id, path)
 
-        tags_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        tags_head.append(self._section_label(f"标签（{len(data['tags'])}）"))
-        add_tag_btn = Gtk.Button(icon_name="list-add-symbolic")
-        add_tag_btn.add_css_class("flat")
-        add_tag_btn.set_tooltip_text("添加标签")
-        tags_head.append(add_tag_btn)
-        box.append(tags_head)
-        if data["tags"]:
-            flow = Gtk.FlowBox()
-            flow.set_selection_mode(Gtk.SelectionMode.NONE)
-            flow.set_max_children_per_line(12)
-            for tag in data["tags"]:
-                btn = Gtk.Button(label=tag["tag_name"])
-                btn.add_css_class("pill")
-                btn.connect("clicked", lambda _b, t=tag["tag_id"]: self._open_tag(t))
-                flow.append(btn)
-            box.append(flow)
-        else:
-            box.append(self._dim("没有标签"))
-
-        add_tag_area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        add_tag_area.set_visible(False)
-        tag_field = self._candidate_entry("tag", "搜索要添加的标签…")
-        tag_field.set_hexpand(True)
-        tag_confirm = Gtk.Button(label="添加")
-        tag_confirm.set_valign(Gtk.Align.START)
-        tag_confirm.set_tooltip_text("添加")
-        tag_confirm.add_css_class("suggested-action")
-        tag_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        tag_row.append(tag_field)
-        tag_row.append(tag_confirm)
-        add_tag_area.append(tag_row)
-        box.append(add_tag_area)
-
-        def toggle_tag_add(*_args):
-            add_tag_area.set_visible(not add_tag_area.get_visible())
-            if add_tag_area.get_visible():
-                tag_field._entry.grab_focus()
-
-        def add_tag(*_args):
-            chosen = getattr(tag_field._entry, "_sel", None)
-            if chosen is not None and any(int(tag["tag_id"]) == int(chosen[0]) for tag in data["tags"]):
-                self.status.set_text("该标签已经在文件中")
-                return
-            try:
-                tag_id = self._pick_tag(tag_field)
-                tag_name = tag_field._entry.get_text().strip()
-            except actions.ActionError as exc:
-                self.status.set_text(str(exc))
-                return
-
-            if self._run_operation(
-                lambda: operations.add_file_tag(file_id, tag_id),
-                success=f"已添加标签：{tag_name}",
-            ):
-                self._reload_file_view(file_id)
-                self.status.set_text(f"已添加标签：{tag_name}")
-
-        add_tag_btn.connect("clicked", toggle_tag_add)
-        tag_confirm.connect("clicked", add_tag)
-        tag_field._entry.connect("activate", add_tag)
-
         def build_file_side() -> Gtk.Widget:
             return self._file_side(data)
 
@@ -286,6 +224,76 @@ class PagesMixin:
         scroller.set_child(box)
         return scroller, PageSide(f"tag:{tag_id}", build_tag_side, update_tag_side)
 
+    def _append_file_tags(self, box: Gtk.Widget, data: dict[str, Any]) -> None:
+        """Show and edit a file's tags in the right-hand detail pane."""
+        file_id = int(data["file"]["file_id"])
+        tags = data.get("tags") or []
+        tags_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        tags_head.append(self._section_label(f"标签（{len(tags)}）"))
+        add_tag_btn = Gtk.Button(icon_name="list-add-symbolic")
+        add_tag_btn.add_css_class("flat")
+        add_tag_btn.set_tooltip_text("添加标签")
+        tags_head.append(add_tag_btn)
+        box.append(tags_head)
+
+        if tags:
+            flow = Gtk.FlowBox()
+            flow.set_selection_mode(Gtk.SelectionMode.NONE)
+            flow.set_max_children_per_line(3)
+            flow.set_row_spacing(4)
+            flow.set_column_spacing(4)
+            for tag in tags:
+                btn = Gtk.Button(label=tag["tag_name"])
+                btn.add_css_class("pill")
+                btn.set_tooltip_text(tag["tag_name"])
+                btn.connect("clicked", lambda _b, t=tag["tag_id"]: self._open_tag(t))
+                flow.append(btn)
+            box.append(flow)
+        else:
+            box.append(self._dim("没有标签"))
+
+        add_tag_area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        add_tag_area.set_visible(False)
+        tag_field = self._candidate_entry("tag", "搜索要添加的标签…")
+        tag_field.set_hexpand(True)
+        tag_confirm = Gtk.Button(label="添加")
+        tag_confirm.set_valign(Gtk.Align.START)
+        tag_confirm.set_tooltip_text("添加")
+        tag_confirm.add_css_class("suggested-action")
+        tag_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        tag_row.append(tag_field)
+        tag_row.append(tag_confirm)
+        add_tag_area.append(tag_row)
+        box.append(add_tag_area)
+
+        def toggle_tag_add(*_args):
+            add_tag_area.set_visible(not add_tag_area.get_visible())
+            if add_tag_area.get_visible():
+                tag_field._entry.grab_focus()
+
+        def add_tag(*_args):
+            chosen = getattr(tag_field._entry, "_sel", None)
+            if chosen is not None and any(
+                int(tag["tag_id"]) == int(chosen[0]) for tag in tags
+            ):
+                self.status.set_text("该标签已经在文件中")
+                return
+            try:
+                tag_id = self._pick_tag(tag_field)
+                tag_name = tag_field._entry.get_text().strip()
+            except actions.ActionError as exc:
+                self.status.set_text(str(exc))
+                return
+            if self._run_operation(
+                lambda: operations.add_file_tag(file_id, tag_id),
+                success=f"已添加标签：{tag_name}",
+            ):
+                self._refresh_right_detail()
+
+        add_tag_btn.connect("clicked", toggle_tag_add)
+        tag_confirm.connect("clicked", add_tag)
+        tag_field._entry.connect("activate", add_tag)
+
     def _file_side(self, data: dict[str, Any]) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         box.set_margin_start(10)
@@ -298,6 +306,7 @@ class PagesMixin:
     def _fill_file_side(self, box: Gtk.Widget, data: dict[str, Any]) -> None:
         self._clear_side_box(box)
         f = data["file"]
+        self._append_file_tags(box, data)
         self._append_edges(
             box, "出边", data["edges_out"], kind="file",
             self_id=int(f["file_id"]),

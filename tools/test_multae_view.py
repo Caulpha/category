@@ -133,6 +133,29 @@ def main() -> int:
             assert window is not None
             window.config.data.setdefault("editor", {})["vim_mode"] = True
 
+            detail_probe = Gtk.Box()
+            window._append_file_tags(
+                detail_probe,
+                {
+                    "file": {"file_id": 101},
+                    "tags": [{"tag_id": 201, "tag_name": "detail-tag"}],
+                },
+            )
+            detail_labels = [
+                widget.get_label()
+                for widget in _descendants(detail_probe)
+                if isinstance(widget, Gtk.Label)
+            ]
+            check("标签（1）" in detail_labels,
+                  "file tags render in the right-hand detail pane")
+            check("detail-tag" in detail_labels,
+                  "the detail pane lists the file's tags")
+            check(any(
+                isinstance(widget, Gtk.Button)
+                and widget.get_icon_name() == "list-add-symbolic"
+                for widget in _descendants(detail_probe)
+            ), "the detail pane can add a tag")
+
             window._open_multae(empty)
             tab = next(t for t in window.tabs if t.get("multae_path") == str(empty.resolve()))
             view = tab["multae"]
