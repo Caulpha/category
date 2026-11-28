@@ -23,6 +23,7 @@ from .multae_blocks import (
     heading_conflicts,
     parse_blocks,
 )
+from .multae_outline import MAX_LEVEL
 
 MAX_COMPARE_BLOCKS = 3
 
@@ -43,6 +44,8 @@ class _BlockList(Gtk.Box):
         on_remove_compare: Callable[[Block], None] | None = None,
         on_delete: Callable[[Block], None] | None = None,
         on_move: Callable[[Block, Block], bool] | None = None,
+        on_create_child: Callable[[Block], None] | None = None,
+        on_create_top: Callable[[], None] | None = None,
         is_compare: Callable[[Block], bool] | None = None,
         can_add_compare: Callable[[], bool] | None = None,
     ) -> None:
@@ -52,11 +55,14 @@ class _BlockList(Gtk.Box):
         self._on_remove_compare = on_remove_compare
         self._on_delete = on_delete
         self._on_move = on_move
+        self._on_create_child = on_create_child
+        self._on_create_top = on_create_top
         self._is_compare = is_compare or (lambda _block: False)
         self._can_add_compare = can_add_compare or (lambda: True)
         self._collapsed: set[tuple[int, ...]] = set()
         self._current_path: tuple[int, ...] | None = None
         self._blocks: list[Block] = []
+        self._create_buttons: dict[tuple[int, ...], Gtk.Button] = {}
 
         head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         head.add_css_class("multae-outline-head")
@@ -67,6 +73,14 @@ class _BlockList(Gtk.Box):
         self._count.add_css_class("multae-sub")
         self._count.set_hexpand(True)
         head.append(self._count)
+        self._create_top_button = Gtk.Button(icon_name="list-add-symbolic")
+        self._create_top_button.add_css_class("flat")
+        self._create_top_button.add_css_class("multae-tree-add")
+        self._create_top_button.set_tooltip_text("新建一级块")
+        self._create_top_button.connect(
+            "clicked", lambda _button: self._create_top()
+        )
+        head.append(self._create_top_button)
         self.append(head)
 
         self._root_label = Gtk.Label(label=root_title, xalign=0)
@@ -89,6 +103,7 @@ class _BlockList(Gtk.Box):
 
     def set_document(self, document: BlockTree, root_title: str = "") -> None:
         self._blocks = document.blocks
+        self._create_buttons.clear()
         if root_title:
             self._root_label.set_text(root_title)
         self._count.set_text(f"{len(self._blocks)} 个块")
@@ -103,6 +118,14 @@ class _BlockList(Gtk.Box):
             if block.path == path:
                 return block
         return None
+
+    def _create_top(self) -> None:
+        if self._on_create_top is not None:
+            self._on_create_top()
+
+    def _create_child(self, block: Block) -> None:
+        if self._on_create_child is not None:
+            self._on_create_child(block)
 
     def _visible(self, block: Block) -> bool:
         parent = block.parent
@@ -151,6 +174,21 @@ class _BlockList(Gtk.Box):
             if self._is_compare(block):
                 label.add_css_class("multae-tree-compared")
             box.append(label)
+            add = Gtk.Button(icon_name="list-add-symbolic")
+            add.add_css_class("flat")
+            add.add_css_class("multae-tree-add")
+            add.set_sensitive(block.level < MAX_LEVEL)
+            add.set_tooltip_text(
+                "新建子块"
+                if block.level < MAX_LEVEL
+                else "块层级已达上限"
+            )
+            add.connect(
+                "clicked",
+                lambda _button, b=block: self._create_child(b),
+            )
+            box.append(add)
+            self._create_buttons[block.path] = add
             row.set_child(box)
             if block.path == self._current_path:
                 row.add_css_class("multae-tree-current")
@@ -570,6 +608,8 @@ class MultaeTreeView(Gtk.Box):
             on_remove_compare=self.remove_compare,
             on_delete=self._delete_block,
             on_move=self._move_block_before,
+            on_create_child=self._add_child_block,
+            on_create_top=self._add_top_block,
             is_compare=lambda block: block.path in self._compare_paths,
             can_add_compare=lambda: len(self._compare_paths) < MAX_COMPARE_BLOCKS,
         )
@@ -776,6 +816,44 @@ class MultaeTreeView(Gtk.Box):
         self._list.set_current(selected)
         self._render_cards()
         self._status("已从对比栏移除；正文未修改")
+
+    def _add_child_block(self, block: Block) -> None:
+        self._add_block(block)
+
+    def _add_top_block(self) -> None:
+        self._add_block(None)
+
+    def _add_block(self, parent: Block | None) -> None:
+        document = self._document
+        if document is None or self._on_apply is None:
+            return
+        before = document.render()
+        try:
+            block = (
+                document.add_child(parent)
+                if parent is not None
+                else document.add_top()
+            )
+        except ValueError as exc:
+            self._status(str(exc))
+            return
+        rendered = document.render()
+        try:
+            self._on_apply(rendered)
+        except Exception as exc:
+            self.set_text(before)
+            self._status(f"新建失败：{exc}")
+            return
+        self._remember_undo(before)
+        if block.path not in self._compare_paths:
+            if len(self._compare_paths) >= MAX_COMPARE_BLOCKS:
+                self._compare_paths[-1] = block.path
+            else:
+                self._compare_paths.append(block.path)
+        self._selected_path = block.path
+        self.set_text(rendered)
+        self._begin_edit(block)
+        self._status("已新建块；修改后保存写入文件")
 
     def _move_block_before(self, source: Block, target: Block) -> bool:
         document = self._document

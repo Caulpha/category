@@ -79,6 +79,7 @@ _CSS = """
 .multae-outline-current { background-color: alpha(#3584e4, 0.22); border-radius: 5px; }
 .multae-outline-toggle { min-width: 18px; min-height: 18px; padding: 0; font-size: 0.85em; }
 .multae-outline-add { min-width: 22px; min-height: 22px; padding: 0; }
+.multae-tree-add { min-width: 22px; min-height: 22px; padding: 0; }
 .multae-outline-empty { padding: 8px; }
 .multae-outline-status { padding: 2px 8px 6px 8px; }
 .multae-outline-graph { background: alpha(@theme_bg_color, 0.2); }
@@ -290,8 +291,6 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self._format_label: Gtk.Label | None = None
         self._save_button: Gtk.Button | None = None
         self._refresh_button: Gtk.Button | None = None
-        self._history_button: Gtk.Button | None = None
-        self._history_popover: Gtk.Popover | None = None
         self._auto_check: Gtk.CheckButton | None = None
         self._preview_hint: Gtk.Label | None = None
         self._pool_box: Gtk.Box | None = None
@@ -336,16 +335,6 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         bar.set_margin_end(8)
         bar.set_margin_top(6)
         bar.set_margin_bottom(6)
-        verify = Gtk.Button(label="校验")
-        verify.connect("clicked", lambda _b: self._verify())
-        bar.append(verify)
-        reload_btn = Gtk.Button(label="重新载入")
-        reload_btn.connect("clicked", lambda _b: self.reload_if_changed(force=True))
-        bar.append(reload_btn)
-        self._history_button = Gtk.Button(label="历史")
-        self._history_button.set_tooltip_text("查看并恢复保存前的 .multae 快照")
-        self._history_button.connect("clicked", lambda _b: self._show_history())
-        bar.append(self._history_button)
         self._outline_button = Gtk.ToggleButton(label="目录")
         self._outline_button.add_css_class("flat")
         self._outline_button.set_active(True)
@@ -2469,16 +2458,6 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         return False
 
     # -- misc ---------------------------------------------------------
-    def _verify(self) -> None:
-        if self.reader is None:
-            return
-        try:
-            count = self.reader.verify()
-        except Exception as exc:
-            self.app._error(f"校验失败：{exc}")
-            return
-        self._set_status(f"校验通过：{count} 个 packet")
-
     def _set_status(self, text: str) -> None:
         if self._status is not None:
             self._status.set_text(text)

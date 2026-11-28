@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from category_app.multae_blocks import (
     BlockTree,
     escape_heading_lines,
@@ -179,3 +181,35 @@ def test_remove_top_block_keeps_preamble() -> None:
     assert [block.title for block in document.blocks] == ["C"]
     assert document.render().startswith("intro\n\n")
     assert "# C" in document.render()
+
+
+def test_add_child_appends_block_and_renders() -> None:
+    document = parse_blocks("# A\n\n## B\n")
+    new = document.add_child(document.blocks[0], "New child")
+    assert new.parent is document.blocks[0]
+    assert new.level == 2
+    assert new.path == (0, 1)
+    assert document.dirty
+    rendered = document.render()
+    assert "## New child" in rendered
+    assert parse_blocks(rendered).render() == rendered
+
+
+def test_add_top_appends_block_and_renders() -> None:
+    document = parse_blocks("intro\n\n# A\n")
+    new = document.add_top("New top")
+    assert new.parent is None
+    assert new.level == 1
+    assert document.dirty
+    rendered = document.render()
+    assert rendered.startswith("intro\n\n# A\n")
+    assert "# New top" in rendered
+    assert parse_blocks(rendered).render() == rendered
+
+
+def test_add_child_rejects_beyond_max_level() -> None:
+    document = parse_blocks(
+        "# L1\n\n## L2\n\n### L3\n\n#### L4\n\n##### L5\n\n###### L6\n"
+    )
+    with pytest.raises(ValueError):
+        document.add_child(document.blocks[-1], "too deep")

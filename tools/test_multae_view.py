@@ -541,6 +541,17 @@ def main() -> int:
             check(panel._graph.layout is not None
                   and len(panel._graph.layout.edges) == len(view._outline.nodes),
                   "graph view renders the same parent/child edges")
+            check(panel._graph.activate_node(1), "a graph node is clickable")
+            check(view._outline_pending_jump is not None
+                  and view._outline_pending_jump[1] == "第一章",
+                  "clicking a graph node jumps to its heading")
+            labels = [
+                widget.get_label()
+                for widget in _descendants(view)
+                if isinstance(widget, Gtk.Button)
+            ]
+            check(not {"校验", "重新载入", "历史"} & set(labels),
+                  "obsolete toolbar entries are gone")
             view._outline_graph_button.set_active(False)
             check(not panel.graph_mode(), "graph view can switch back to the tree")
             if view._editor_expanded:
@@ -631,6 +642,49 @@ def main() -> int:
                   "tree view starts with one comparison column")
             check(tree is not None and len(tree._blocks()) >= 4,
                   "tree view derives blocks from headings")
+            check(tree is not None
+                  and len(tree._list._create_buttons) == len(tree._blocks()),
+                  "every tree block has a create button")
+            check(tree is not None and tree._list._create_top_button is not None,
+                  "the tree has a top-level create button")
+            if tree is not None:
+                before_child = view._source_buffer.get_text(
+                    view._source_buffer.get_start_iter(),
+                    view._source_buffer.get_end_iter(),
+                    True,
+                )
+                before_count = len(tree._blocks())
+                tree._list._create_child(tree._blocks()[0])
+                after_child = view._source_buffer.get_text(
+                    view._source_buffer.get_start_iter(),
+                    view._source_buffer.get_end_iter(),
+                    True,
+                )
+                check(after_child != before_child and "新块" in after_child
+                      and len(tree._blocks()) == before_count + 1,
+                      "a tree block + creates a child block")
+                check(tree._editing_path is not None,
+                      "a new tree block opens its editor")
+                tree.undo()
+                check(view._source_buffer.get_text(
+                    view._source_buffer.get_start_iter(),
+                    view._source_buffer.get_end_iter(),
+                    True,
+                ) == before_child, "tree add child undo restores the document")
+                tree._list._create_top()
+                after_top = view._source_buffer.get_text(
+                    view._source_buffer.get_start_iter(),
+                    view._source_buffer.get_end_iter(),
+                    True,
+                )
+                check(after_top != before_child and "新块" in after_top,
+                      "the tree top-level + creates a block")
+                tree.undo()
+                check(view._source_buffer.get_text(
+                    view._source_buffer.get_start_iter(),
+                    view._source_buffer.get_end_iter(),
+                    True,
+                ) == before_child, "tree add top undo restores the document")
             if tree is not None and len(tree._blocks()) >= 2:
                 tree._select(tree._blocks()[1])
                 check(tree.selected_block() is tree._blocks()[1],
@@ -986,12 +1040,10 @@ def main() -> int:
             history_view._save_text()
             history_versions = window.history.file_versions(history_file)
             check(bool(history_versions), "multae save creates history snapshot")
-            history_view._history_button.emit("clicked")
-            check(history_view._history_popover is not None,
-                  "history popover is created")
-            check(history_view._history_popover.get_visible(),
-                  "history popover is visible")
-            history_view._history_popover.popdown()
+            check(not hasattr(history_view, "_history_button"),
+                  "history entry is removed")
+            check(not hasattr(history_view, "_history_popover"),
+                  "history popover is removed")
             if history_versions:
                 restored = None
                 for item in history_versions:

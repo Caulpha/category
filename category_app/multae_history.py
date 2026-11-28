@@ -5,13 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
-import time
 from pathlib import Path
-
-import gi
-
-gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk  # noqa: E402
 
 _SAVE_BUSY_BYTES = 512 * 1024
 
@@ -45,97 +39,6 @@ class MultaeHistoryMixin:
         if created:
             self._set_status("已保留上一版快照")
         return True
-
-    def _show_history(self) -> None:
-        if self._history_popover is not None:
-            self._history_popover.popdown()
-            self._history_popover = None
-        if self._history_button is None:
-            return
-        try:
-            versions = self.app.history.file_versions(self.path)
-        except Exception as exc:
-            self.app._error(f"读取历史快照失败：{exc}")
-            return
-        popover = Gtk.Popover()
-        popover.set_parent(self._history_button)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        box.set_margin_top(8)
-        box.set_margin_bottom(8)
-        box.set_margin_start(8)
-        box.set_margin_end(8)
-        title = Gtk.Label(label="历史快照", xalign=0)
-        title.add_css_class("heading")
-        box.append(title)
-        if not versions:
-            empty = Gtk.Label(
-                label="还没有快照。每次保存前会自动保留旧版本。",
-                xalign=0,
-                wrap=True,
-            )
-            empty.add_css_class("dim-label")
-            box.append(empty)
-        else:
-            listing = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            for entry in versions:
-                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-                stamp = time.strftime(
-                    "%Y-%m-%d %H:%M:%S",
-                    time.localtime(float(entry.get("saved_at", 0))),
-                )
-                size = float(entry.get("size", 0)) / (1024 * 1024)
-                label = Gtk.Label(
-                    label=f"{stamp} · {size:.1f} MB",
-                    xalign=0,
-                )
-                label.set_hexpand(True)
-                row.append(label)
-                restore = Gtk.Button(label="恢复")
-                restore.connect(
-                    "clicked",
-                    lambda _b, item=entry: self._confirm_restore_history(item),
-                )
-                row.append(restore)
-                listing.append(row)
-            scroller = Gtk.ScrolledWindow()
-            scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-            scroller.set_min_content_width(320)
-            scroller.set_max_content_height(300)
-            scroller.set_child(listing)
-            box.append(scroller)
-        close = Gtk.Button(label="关闭")
-        close.set_halign(Gtk.Align.END)
-        close.connect("clicked", lambda _b: popover.popdown())
-        box.append(close)
-        popover.set_child(box)
-        self._history_popover = popover
-        popover.connect(
-            "closed",
-            lambda p: setattr(self, "_history_popover", None)
-            if self._history_popover is p
-            else None,
-        )
-        popover.popup()
-
-    def _confirm_restore_history(self, entry: dict) -> None:
-        if self._history_popover is not None:
-            self._history_popover.popdown()
-        stamp = time.strftime(
-            "%Y-%m-%d %H:%M:%S",
-            time.localtime(float(entry.get("saved_at", 0))),
-        )
-        message = (
-            f"用 {stamp} 的快照替换当前文件？\n\n"
-            "恢复前会先为当前磁盘版本再保存一份快照。"
-        )
-        if self.session.dirty:
-            message += "\n\n当前有未保存修改，恢复会丢弃它们。"
-        self.app._confirm(
-            "恢复历史版本",
-            message,
-            lambda: self._restore_history_version(entry),
-            yes="恢复",
-        )
 
     def _restore_history_version(self, entry: dict) -> None:
         if self._busy or self._saving:

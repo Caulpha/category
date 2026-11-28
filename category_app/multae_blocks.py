@@ -164,6 +164,50 @@ class BlockTree:
         self.dirty = True
         return True
 
+    def add_child(self, parent: Block, title: str = "新块") -> Block:
+        """Append a new child block below *parent*.
+
+        The block is inserted as the last child, so an existing subtree keeps
+        its order.  Callers are responsible for writing ``render()`` back to
+        the document.
+        """
+
+        if parent.level >= MAX_LEVEL:
+            raise ValueError("目录层级已达上限")
+        if len(self.blocks) >= MAX_BLOCKS:
+            raise ValueError(f"块数量超过上限（{MAX_BLOCKS}）")
+        clean = _sanitize_title(title)
+        if clean is not None:
+            clean = _clean_title(clean)
+        if not clean:
+            raise ValueError("块标题不能为空")
+        block = Block(
+            title=clean,
+            body="",
+            level=parent.level + 1,
+            parent=parent,
+        )
+        parent.children.append(block)
+        self.reindex()
+        self.dirty = True
+        return block
+
+    def add_top(self, title: str = "新块") -> Block:
+        """Append a new top-level block after the existing top-level blocks."""
+
+        if len(self.blocks) >= MAX_BLOCKS:
+            raise ValueError(f"块数量超过上限（{MAX_BLOCKS}）")
+        clean = _sanitize_title(title)
+        if clean is not None:
+            clean = _clean_title(clean)
+        if not clean:
+            raise ValueError("块标题不能为空")
+        block = Block(title=clean, body="", level=1)
+        self.top.append(block)
+        self.reindex()
+        self.dirty = True
+        return block
+
     def set_body(self, block: Block, body: str) -> None:
         block.body = body
         self.dirty = True

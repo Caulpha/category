@@ -2,12 +2,13 @@
 
 This view is intentionally different from the tag/file relation graph: its
 edges only mean "this heading is a child of that heading".  They therefore
-carry no relation label, tooltip, or hover target.  The WebView is a read-only
-overview; selecting a heading remains the job of the tree beside it.
+carry no relation label, tooltip, or hover target.  Nodes are clickable and
+jump to the corresponding heading, just like the tree rows beside them.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from html import escape
 
@@ -134,12 +135,18 @@ def build_outline_layout(
 
 
 class OutlineGraph(Gtk.Box):
-    """Static heading graph; edges have no labels, hit areas, or hover."""
+    """Heading graph; edges have no labels or hit areas, nodes are clickable."""
 
-    def __init__(self, *, root_title: str = "文档") -> None:
+    def __init__(
+        self,
+        *,
+        root_title: str = "文档",
+        on_jump: Callable[[OutlineNode], None] | None = None,
+    ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.add_css_class("multae-outline-graph")
         self._root_title = root_title or "文档"
+        self._on_jump = on_jump
         self._outline: Outline | None = None
         self._layout: OutlineLayout | None = None
         self._active = False
@@ -149,14 +156,42 @@ class OutlineGraph(Gtk.Box):
         self._webview.set_vexpand(True)
         self._webview.set_size_request(-1, 180)
         self._webview.set_background_color(Gdk.RGBA(0, 0, 0, 0))
+        self._install_node_bridge()
         self.append(self._webview)
 
         self._hint = Gtk.Label(xalign=0)
         self._hint.add_css_class("multae-sub")
         self._hint.add_css_class("multae-outline-graph-hint")
         self._hint.set_wrap(True)
-        self._hint.set_text("标题层级图；连线只表示父子关系，没有悬停标签")
+        self._hint.set_text("标题层级图；点击节点定位；连线只表示父子关系")
         self.append(self._hint)
+
+    def _install_node_bridge(self) -> None:
+        manager = self._webview.get_user_content_manager()
+        manager.register_script_message_handler("outlineNode")
+        manager.connect("script-message-received::outlineNode", self._on_node_message)
+        script = WebKit.UserScript.new(
+            "document.addEventListener('click', function (event) {"
+            " const target = event.target;"
+            " if (!target || !target.closest) { return; }"
+            " const node = target.closest('.node[data-index]');"
+            " if (!node) { return; }"
+            " window.webkit.messageHandlers.outlineNode.postMessage("
+            " parseInt(node.getAttribute('data-index'), 10));"
+            " });",
+            WebKit.UserContentInjectedFrames.TOP_FRAME,
+            WebKit.UserScriptInjectionTime.END,
+            None,
+            None,
+        )
+        manager.add_script(script)
+
+    def _on_node_message(self, _manager, value) -> None:
+        try:
+            index = int(value.to_string())
+        except (AttributeError, TypeError, ValueError):
+            return
+        self.activate_node(index)
 
     # -- public API ----------------------------------------------------
     def set_root_title(self, title: str) -> None:
@@ -179,6 +214,17 @@ class OutlineGraph(Gtk.Box):
         # Keep the API for the panel, but do not reload the page on cursor moves.
         del node
 
+    def activate_node(self, index: int) -> bool:
+        """Invoke the graph's jump callback for the node at *index*."""
+
+        if self._layout is None or index < 0 or index >= len(self._layout.nodes):
+            return False
+        node = self._layout.nodes[index].node
+        if self._on_jump is None:
+            return False
+        self._on_jump(node)
+        return True
+
     @property
     def layout(self) -> OutlineLayout | None:
         return self._layout
@@ -191,17 +237,17 @@ class OutlineGraph(Gtk.Box):
                 self._page('<div class="empty">还没有标题</div>'),
                 "about:blank",
             )
-            self._hint.set_text("标题层级图；连线只表示父子关系，没有悬停标签")
+            self._hint.set_text("标题层级图；点击节点定位；连线只表示父子关系")
             return
         layout = build_outline_layout(self._outline, root_title=self._root_title)
         self._layout = layout
         if layout.truncated:
             self._hint.set_text(
                 f"标题层级图；仅显示前 {MAX_GRAPH_NODES} 个节点（含文档根）。"
-                "连线只表示父子关系，没有悬停标签"
+                "点击节点定位；连线只表示父子关系"
             )
         else:
-            self._hint.set_text("标题层级图；连线只表示父子关系，没有悬停标签")
+            self._hint.set_text("标题层级图；点击节点定位；连线只表示父子关系")
         self._webview.load_html(
             self._page(self._svg(layout)),
             "about:blank",
@@ -210,8 +256,9 @@ class OutlineGraph(Gtk.Box):
     def _svg(self, layout: OutlineLayout) -> str:
         by_node = {id(item.node): item for item in layout.nodes}
         parts = [
-            f'<svg class="outline-graph" width="{layout.width}" '
-            f'height="{layout.height}" viewBox="0 0 {layout.width} {layout.height}" '
+            f'<svg class="outline-graph" viewBox="0 0 {layout.width} {layout.height}" '
+            'preserveAspectRatio="xMidYMin meet" '
+            'style="width:100%;height:auto;display:block" '
             'xmlns="http://www.w3.org/2000/svg">'
         ]
         for edge in layout.edges:
@@ -230,12 +277,12 @@ class OutlineGraph(Gtk.Box):
                 f'<polyline class="edge" points="{x1:.1f},{y1:.1f} '
                 f'{x1:.1f},{mid:.1f} {x2:.1f},{mid:.1f} {x2:.1f},{y2:.1f}"/>'
             )
-        for item in layout.nodes:
+        for index, item in enumerate(layout.nodes):
             cls = "node root" if item.node.synthetic else "node"
             label = _truncate(item.label)
             full = escape(item.label, quote=True)
             parts.append(
-                f'<g class="{cls}"><title>{full}</title>'
+                f'<g class="{cls}" data-index="{index}"><title>{full}</title>'
                 f'<rect class="box" x="{item.x:.1f}" y="{item.y:.1f}" '
                 f'width="{item.width:.1f}" height="{item.height:.1f}" rx="7"/>'
                 f'<text class="label" x="{item.x + item.width / 2:.1f}" '
@@ -251,9 +298,12 @@ class OutlineGraph(Gtk.Box):
             "<!doctype html><html><head><meta charset='utf-8'><style>"
             "html,body{margin:0;padding:0;background:transparent;color:#1d1d1d;"
             "font-family:sans-serif;}"
-            "body{padding:8px;width:max-content;min-width:100%;box-sizing:border-box;}"
-            "svg.outline-graph{display:block;overflow:visible;}"
+            "html,body{width:100%;max-width:100%;box-sizing:border-box;overflow-x:hidden;}"
+            "body{padding:8px;}"
+            "svg.outline-graph{display:block;width:100% !important;height:auto !important;max-width:100%;overflow:visible;}"
             ".edge{fill:none;stroke:#8d8d8d;stroke-width:1.3;pointer-events:none;}"
+            ".node{cursor:pointer;}"
+            ".node:hover .box{fill:#eef5fc;stroke:#3584e4;}"
             ".box{fill:#f5f5f5;stroke:#8d8d8d;stroke-width:1;}"
             ".node.root .box{fill:#e6f0fb;stroke:#2170c9;stroke-width:1.6;}"
             ".label{font-size:11px;fill:#333;text-anchor:middle;pointer-events:none;}"
@@ -262,6 +312,7 @@ class OutlineGraph(Gtk.Box):
             "@media (prefers-color-scheme: dark){"
             "html,body{color:#ddd;}"
             ".edge{stroke:#aaa;}"
+            ".node:hover .box{fill:#2b4661;stroke:#6aa9e6;}"
             ".box{fill:#333;stroke:#aaa;}"
             ".node.root .box{fill:#21384e;stroke:#6aa9e6;}"
             ".label{fill:#ddd;}"

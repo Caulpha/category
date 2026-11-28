@@ -58,7 +58,7 @@ class OutlinePanel(Gtk.Box):
         self._list.add_css_class("multae-outline-list")
         scroller.set_child(self._list)
         self._body.add_named(scroller, "tree")
-        self._graph = OutlineGraph(root_title=root_title)
+        self._graph = OutlineGraph(root_title=root_title, on_jump=self._graph_jump)
         self._body.add_named(self._graph, "graph")
         self.append(self._body)
 
@@ -225,6 +225,12 @@ class OutlinePanel(Gtk.Box):
     def _jump(self, node: OutlineNode) -> None:
         self.set_current(node)
         self._on_jump(node)
+
+    def _graph_jump(self, node: OutlineNode) -> None:
+        if node.synthetic:
+            self._select_root()
+        else:
+            self._jump(node)
 
     def _create_child(self, node: OutlineNode) -> None:
         self._on_create("child", node)
