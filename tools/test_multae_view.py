@@ -642,15 +642,6 @@ def main() -> int:
                     view._source_buffer.get_end_iter(),
                     True,
                 ), "tree undo restores a deleted block")
-                tree.open_compare_window()
-                check(tree._compare_window is not None,
-                      "tree opens a read-only compare window")
-                check(tree._compare_view is not None
-                      and tree._compare_view._on_apply is None,
-                      "tree compare window is read-only")
-                tree._compare_window.close()
-                check(tree._compare_window is None,
-                      "tree compare window closes")
             view._tree_button.set_active(False)
             check(view._view_stack.get_visible_child_name() == "document",
                   "leaving tree mode restores the document view")

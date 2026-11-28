@@ -383,8 +383,6 @@ class MultaeTreeView(Gtk.Box):
         self._status_callback = status
         self._on_apply = on_apply
         self._document: BlockTree | None = None
-        self._compare_window: Gtk.Window | None = None
-        self._compare_view: "MultaeTreeView | None" = None
         self._selected_path: tuple[int, ...] | None = None
         self._editing_path: tuple[int, ...] | None = None
         self._delete_armed_path: tuple[int, ...] | None = None
@@ -408,11 +406,6 @@ class MultaeTreeView(Gtk.Box):
         self._undo_button.set_visible(False)
         self._undo_button.connect("clicked", lambda _button: self.undo())
         title_row.append(self._undo_button)
-        compare = Gtk.Button(label="新窗口")
-        compare.add_css_class("flat")
-        compare.set_tooltip_text("在同一文档的独立只读窗口中打开块视图，便于并排对照")
-        compare.connect("clicked", lambda _button: self.open_compare_window())
-        title_row.append(compare)
         title_row.set_margin_end(10)
         title_row.set_margin_top(8)
         right.append(title_row)
@@ -448,33 +441,6 @@ class MultaeTreeView(Gtk.Box):
         split.set_resize_start_child(False)
         split.set_shrink_start_child(False)
         self.append(split)
-
-    def open_compare_window(self) -> None:
-        """Open a second read-only tree window for side-by-side inspection."""
-
-        if self._compare_window is not None:
-            self._compare_window.present()
-            return
-        window = Gtk.Window()
-        window.set_title(f"{self._root_title} · 块对比")
-        window.set_default_size(1000, 700)
-        view = MultaeTreeView(
-            render_html=self._render_html,
-            root_title=self._root_title,
-            on_apply=None,
-        )
-        if self._document is not None:
-            view.set_text(self._document.render())
-        window.set_child(view)
-        window.connect("close-request", self._on_compare_closed)
-        self._compare_window = window
-        self._compare_view = view
-        window.present()
-
-    def _on_compare_closed(self, _window) -> bool:
-        self._compare_window = None
-        self._compare_view = None
-        return False
 
     def set_text(self, text: str) -> None:
         document = parse_blocks(text)
