@@ -31,7 +31,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib, Gio, Gdk, GObject, Pango  # noqa: E402
 
 from . import config as cfg  # noqa: E402
-from . import actions, db, history, openers, operations, search_results, semantic, service  # noqa: E402
+from . import actions, backup, db, history, openers, operations, search_results, semantic, service  # noqa: E402
 from .command_palette import CommandPalette  # noqa: E402
 from .commands import Command, CommandRegistry  # noqa: E402
 from .dialogs import DialogsMixin  # noqa: E402
@@ -1226,7 +1226,7 @@ class App(Gtk.Application):
             if index + 1 < len(sys.argv):
                 self.demo_search = sys.argv[index + 1]
 
-    def _show_startup_error(self, message: str) -> None:
+    def _show_startup_error(self, message: str, hint: str | None = None) -> None:
         window = Gtk.ApplicationWindow(application=self, title="category 无法启动")
         window.set_default_size(560, 220)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -1237,7 +1237,7 @@ class App(Gtk.Application):
         label = Gtk.Label(label=message, xalign=0, selectable=True, wrap=True)
         box.append(label)
         hint = Gtk.Label(
-            label="正常升级请运行：python -m category_app.migrate",
+            label=hint or "正常升级请运行：python -m category_app.migrate",
             xalign=0,
             selectable=True,
         )
@@ -1250,9 +1250,32 @@ class App(Gtk.Application):
         window.set_child(box)
         window.present()
 
+    def _apply_pending_restore(self) -> None:
+        request = backup.read_restore_request(cfg.config_path())
+        if request is None:
+            return
+        try:
+            backup.verify_backup(request)
+            backup.create_backup(Path.home() / "category-backups")
+            backup.restore_backup(request)
+        except Exception as exc:
+            backup.clear_restore_request(cfg.config_path())
+            raise RuntimeError(f"恢复备份失败：{exc}") from exc
+        backup.clear_restore_request(cfg.config_path())
+
     def do_activate(self) -> None:
         if self._startup_failed:
             return
+        if "--selftest" not in sys.argv:
+            try:
+                self._apply_pending_restore()
+            except Exception as exc:
+                self._startup_failed = True
+                self._show_startup_error(
+                    str(exc),
+                    hint="恢复请求已清除；请检查备份目录后重新请求恢复。",
+                )
+                return
         try:
             with db.connect() as conn:
                 apply_migrations(conn)

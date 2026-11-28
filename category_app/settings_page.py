@@ -674,6 +674,14 @@ class SettingsPageMixin:
         button.set_halign(Gtk.Align.START)
         button.connect("clicked", self._choose_backup_directory)
         row.append(button)
+        restore = Gtk.Button(label="恢复备份…")
+        restore.set_halign(Gtk.Align.START)
+        restore.set_tooltip_text(
+            "选择备份后在下次启动时恢复；应用会先自动备份当前库"
+        )
+        restore.connect("clicked", self._choose_restore_directory)
+        row.append(restore)
+        self._restore_button = restore
         box.append(row)
 
         status = Gtk.Label(xalign=0)
@@ -735,6 +743,56 @@ class SettingsPageMixin:
             GLib.idle_add(self._on_local_backup_finished, None, str(exc))
         else:
             GLib.idle_add(self._on_local_backup_finished, result, "")
+
+    def _choose_restore_directory(self, _button=None) -> None:
+        dialog = Gtk.FileDialog(title="选择要恢复的本地备份")
+        try:
+            path = Path.home() / "category-backups"
+            if path.is_dir():
+                dialog.set_initial_folder(Gio.File.new_for_path(str(path)))
+        except OSError:
+            pass
+        dialog.select_folder(self.get_root(), None, self._on_restore_directory_chosen)
+
+    def _on_restore_directory_chosen(self, dialog, result) -> None:
+        try:
+            folder = dialog.select_folder_finish(result)
+        except GLib.Error:
+            return
+        if folder is None:
+            return
+        path = folder.get_path()
+        if not path:
+            self._error("无法读取所选备份目录")
+            return
+        backup_dir = Path(path)
+        try:
+            manifest = backup_mod.verify_backup(backup_dir, checksum=False)
+        except backup_mod.BackupError as exc:
+            self._error(f"备份不可用：{exc}")
+            return
+        counts = manifest.get("counts", {})
+        created = manifest.get("created_at", "未知时间")
+        self._confirm(
+            "恢复本地备份",
+            f"将从 {backup_dir} 恢复。\n"
+            f"时间：{created}\n"
+            f"文件 {counts.get('files', 0)}，历史 {counts.get('history', 0)}，"
+            f"向量 {counts.get('vectors', 0)}。\n\n"
+            "恢复会覆盖当前数据库和文件；应用将退出，并在下次启动时恢复。"
+            "恢复前会自动创建当前库的安全备份。",
+            lambda: self._request_restore(backup_dir),
+            yes="恢复并退出",
+        )
+
+    def _request_restore(self, backup_dir: Path) -> None:
+        try:
+            backup_mod.write_restore_request(cfg.config_path(), backup_dir)
+        except OSError as exc:
+            self._error(f"无法写入恢复请求：{exc}")
+            return
+        self.status.set_text("恢复请求已记录；应用退出后将在下次启动时恢复")
+        self.get_application().quit()
 
     def _on_local_backup_finished(self, result, error: str) -> bool:
         self._backup_running = False

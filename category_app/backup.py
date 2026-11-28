@@ -255,3 +255,189 @@ def create_backup(
         vector_count=_count_files(final / "vectors"),
         total_bytes=_tree_bytes(final),
     )
+
+
+@dataclass(frozen=True)
+class RestoreResult:
+    path: Path
+    database_restored: bool
+    files_restored: bool
+    history_restored: bool
+    vectors_restored: bool
+
+
+def verify_backup(
+    backup_dir: str | Path, *, checksum: bool = True
+) -> dict[str, object]:
+    """Validate a backup directory and return its manifest."""
+    root = Path(backup_dir).expanduser()
+    manifest_path = root / MANIFEST_NAME
+    dump = root / DUMP_NAME
+    if not manifest_path.is_file():
+        raise BackupError(f"备份缺少 {MANIFEST_NAME}：{root}")
+    if not dump.is_file():
+        raise BackupError(f"备份缺少 {DUMP_NAME}：{root}")
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise BackupError(f"无法读取备份清单：{exc}") from exc
+    if not isinstance(manifest, dict):
+        raise BackupError("备份清单格式无效")
+    if manifest.get("format") != FORMAT_VERSION:
+        raise BackupError(f"不支持的备份格式：{manifest.get('format')!r}")
+    expected = manifest.get("database_sha256")
+    if checksum and expected and _sha256(dump) != expected:
+        raise BackupError("database.dump 校验失败，备份可能已损坏")
+    return manifest
+
+
+def _pg_restore_command(
+    dsn: str, source: Path, executable: str
+) -> tuple[list[str], dict[str, str]]:
+    info = conninfo_to_dict(dsn)
+    command = [
+        executable,
+        "--clean",
+        "--if-exists",
+        "--no-owner",
+        "--no-acl",
+        "--single-transaction",
+        "--dbname",
+        str(info.get("dbname") or ""),
+        str(source),
+    ]
+    for key, flag in (
+        ("host", "--host"),
+        ("port", "--port"),
+        ("user", "--username"),
+    ):
+        value = info.get(key)
+        if value:
+            command.extend([flag, str(value)])
+    env = os.environ.copy()
+    password = info.get("password")
+    if password:
+        env["PGPASSWORD"] = str(password)
+    sslmode = info.get("sslmode")
+    if sslmode:
+        env["PGSSLMODE"] = str(sslmode)
+    return command, env
+
+
+def _run_pg_restore(dsn: str, source: Path) -> None:
+    executable = shutil.which("pg_restore")
+    if executable is None:
+        raise BackupError("找不到 pg_restore；请安装 PostgreSQL 客户端工具")
+    command, env = _pg_restore_command(dsn, source, executable)
+    try:
+        completed = subprocess.run(
+            command,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        raise BackupError(f"无法启动 pg_restore：{exc}") from exc
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip()
+        if len(detail) > 2000:
+            detail = detail[-2000:]
+        raise BackupError(f"pg_restore 失败（退出码 {completed.returncode}）：{detail}")
+
+
+def _replace_tree(source: Path, target: Path) -> None:
+    if not source.is_dir():
+        raise BackupError(f"备份缺少目录：{source}")
+    target.mkdir(parents=True, exist_ok=True)
+    for child in list(target.iterdir()):
+        if child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+    shutil.copytree(source, target, dirs_exist_ok=True, symlinks=True)
+
+
+def restore_backup(
+    backup_dir: str | Path,
+    *,
+    dsn: str | None = None,
+    managed_root: str | Path | None = None,
+    history_root: str | Path | None = None,
+    vectors_root: str | Path | None = None,
+    restore_database: bool = True,
+    restore_files: bool = True,
+    restore_history: bool = True,
+    restore_vectors: bool = True,
+    pg_restore_runner: Callable[[str, Path], None] | None = None,
+) -> RestoreResult:
+    """Restore a backup into the local library.
+
+    The caller is responsible for stopping the application and creating a
+    safety backup first.  The database is restored before the file trees.
+    """
+    root = Path(backup_dir).expanduser()
+    manifest = verify_backup(root)
+    contents = set(manifest.get("contents") or [])
+    managed = Path(managed_root).expanduser() if managed_root else service.MANAGED_ROOT
+    hist = Path(history_root).expanduser() if history_root else history.history_root()
+    vectors = Path(vectors_root).expanduser() if vectors_root else semantic.vectors_root()
+
+    if restore_database:
+        runner = pg_restore_runner or _run_pg_restore
+        runner(dsn or db.dsn(), root / DUMP_NAME)
+
+    files_restored = False
+    if restore_files and "files" in contents:
+        _replace_tree(root / "files", managed)
+        files_restored = True
+    history_restored = False
+    if restore_history and "history" in contents:
+        _replace_tree(root / "history", hist)
+        history_restored = True
+    vectors_restored = False
+    if restore_vectors and "vectors" in contents:
+        _replace_tree(root / "vectors", vectors)
+        vectors_restored = True
+
+    return RestoreResult(
+        path=root,
+        database_restored=bool(restore_database),
+        files_restored=files_restored,
+        history_restored=history_restored,
+        vectors_restored=vectors_restored,
+    )
+
+
+def restore_request_path(config_file: str | Path) -> Path:
+    return Path(config_file).expanduser().parent / "restore-request.json"
+
+
+def write_restore_request(config_file: str | Path, backup_dir: str | Path) -> Path:
+    path = restore_request_path(config_file)
+    payload = {
+        "backup": str(Path(backup_dir).expanduser().resolve()),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+    return path
+
+
+def read_restore_request(config_file: str | Path) -> Path | None:
+    path = restore_request_path(config_file)
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise BackupError(f"无法读取恢复请求：{path}") from exc
+    backup_value = raw.get("backup") if isinstance(raw, dict) else None
+    if not isinstance(backup_value, str) or not backup_value:
+        raise BackupError(f"恢复请求格式无效：{path}")
+    return Path(backup_value).expanduser()
+
+
+def clear_restore_request(config_file: str | Path) -> None:
+    restore_request_path(config_file).unlink(missing_ok=True)

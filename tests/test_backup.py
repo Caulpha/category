@@ -123,3 +123,77 @@ def test_pg_dump_command_keeps_password_out_of_argv(tmp_path):
     assert env["PGPASSWORD"] == "secret"
     assert "--host" in command and "db.example" in command
     assert "--dbname" in command and "notes" in command
+
+
+def test_verify_backup_detects_tampering(tmp_path):
+    managed, history, vectors = _make_roots(tmp_path)
+    result = backup.create_backup(
+        tmp_path / "backups",
+        managed_root=managed,
+        history_root=history,
+        vectors_root=vectors,
+        pg_dump_runner=_fake_dump,
+        schema_versions=(),
+    )
+    (result.path / backup.DUMP_NAME).write_bytes(b"tampered")
+    with pytest.raises(backup.BackupError, match="校验"):
+        backup.verify_backup(result.path)
+
+
+def test_restore_backup_replaces_files_and_calls_pg_restore(tmp_path):
+    managed, history, vectors = _make_roots(tmp_path)
+    result = backup.create_backup(
+        tmp_path / "backups",
+        managed_root=managed,
+        history_root=history,
+        vectors_root=vectors,
+        pg_dump_runner=_fake_dump,
+        schema_versions=(),
+    )
+
+    # Dirty the current library with an extra file; restore must remove it.
+    (managed / "extra.md").write_text("extra", encoding="utf-8")
+    (vectors / "stale").write_text("stale", encoding="utf-8")
+    calls: list[tuple[str, str]] = []
+
+    restored = backup.restore_backup(
+        result.path,
+        dsn="postgresql://u:secret@db.example/notes",
+        managed_root=managed,
+        history_root=history,
+        vectors_root=vectors,
+        pg_restore_runner=lambda dsn, path: calls.append((dsn, path.name)),
+    )
+
+    assert calls == [("postgresql://u:secret@db.example/notes", "database.dump")]
+    assert restored.database_restored
+    assert restored.files_restored
+    assert not (managed / "extra.md").exists()
+    assert (managed / "paper.md").read_text(encoding="utf-8") == "hello"
+    assert (managed / "sub" / "note.txt").exists()
+    assert not (vectors / "stale").exists()
+    assert (vectors / "index").read_text(encoding="utf-8") == "vec"
+
+
+def test_restore_request_roundtrip(tmp_path):
+    config_file = tmp_path / "config" / "config.json"
+    config_file.parent.mkdir()
+    config_file.write_text("{}", encoding="utf-8")
+
+    assert backup.read_restore_request(config_file) is None
+    backup.write_restore_request(config_file, tmp_path / "snap")
+    assert backup.read_restore_request(config_file) == (tmp_path / "snap").resolve()
+    backup.clear_restore_request(config_file)
+    assert backup.read_restore_request(config_file) is None
+
+
+def test_pg_restore_command_keeps_password_out_of_argv(tmp_path):
+    command, env = backup._pg_restore_command(
+        "postgresql://user:secret@db.example:5432/notes",
+        tmp_path / "dump",
+        "/usr/bin/pg_restore",
+    )
+    assert "secret" not in " ".join(command)
+    assert env["PGPASSWORD"] == "secret"
+    assert "--dbname" in command and "notes" in command
+    assert "--single-transaction" in command

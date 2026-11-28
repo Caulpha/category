@@ -115,18 +115,21 @@ python3 -m category_app.app --multae book.multae
 `category-backup-<时间戳>`；目标目录不能位于受管 `file/`、历史或向量目录内。
 备份不包含应用配置、opener、插件和模型文件。
 
-恢复时必须先退出应用，再执行（把路径换成实际备份目录）：
+设置页的「恢复备份…」选择备份目录后，应用会先自动备份当前库，再退出并在下次
+启动时恢复数据库、受管文件、历史和向量。恢复请求写在
+`~/.config/category/restore-request.json`，启动成功后自动删除。
+
+也可以停止应用后从命令行恢复（必须加 `--yes`）：
 
 ```bash
-pg_restore --clean --if-exists --no-owner --no-acl \
-  --dbname "$CATEGORY_DSN" path/to/category-backup-*/database.dump
-cp -a path/to/category-backup-*/files/. file/
-cp -a path/to/category-backup-*/history/. ~/.local/share/category/history/
-cp -a path/to/category-backup-*/vectors/. ~/.local/share/category/vectors/
+.venv/bin/python tools/restore_local_backup.py ~/category-backups/category-backup-20260101-120000 --yes
+.venv/bin/python tools/restore_local_backup.py ... --yes --no-history --no-vectors
+.venv/bin/python tools/restore_local_backup.py ... --yes --no-safety-backup
 ```
 
-如果备份时用了 `--no-history`/`--no-vectors` 或 GUI 未选这些内容，对应目录不存在，
-恢复时跳过即可。恢复数据库会覆盖现有 schema，请先确保应用已停止。
+命令默认先在 `~/category-backups` 创建当前库的安全备份；`--no-safety-backup`
+跳过它。恢复会覆盖当前数据库和文件，恢复前请确认目标备份正确。备份时用了
+`--no-history`/`--no-vectors` 或 GUI 未选这些内容，对应目录不存在，恢复时跳过。
 
 ## 验收
 
