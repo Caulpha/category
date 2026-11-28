@@ -151,7 +151,8 @@ class MultaeSaveMixin:
         )
         self._rebuild_pool()
         self._refresh_highlights()
-        self._preview_text = canonical
+        if self._preview_controller is not None:
+            self._preview_controller.set_text(canonical)
         self._refresh_all_previews()
         self._update_dirty()
         self._set_status("已保存")

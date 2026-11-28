@@ -38,14 +38,13 @@ from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource, Pango, WebKit  # noqa:
 from . import multae  # noqa: E402
 from .markdown_render import (  # noqa: E402
     BodyCache,
-    has_math,
-    preview_font_px,
     render_body,
     render_document,
 )
 from .multae_history import MultaeHistoryMixin  # noqa: E402
 from .multae_outline import Outline, OutlineNode, insertion_for, parse_outline, replace_heading_title
 from .multae_outline_panel import OutlinePanel
+from .multae_preview import MultaePreview
 from .multae_tree_view import MultaeTreeView
 from .multae_media import (
     _HTTP_CHUNK,
@@ -241,14 +240,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             )
         except Exception:
             pass
-        self._preview_stale = False
-        self._preview_timer: int | None = None
-        self._preview_text = ""
-        self._preview: WebKit.WebView | None = None
-        self._preview_pending: WebKit.WebView | None = None
-        self._preview_ready = False
-        self._preview_has_math = False
-        self._preview_generation = 0
+        self._preview_controller: MultaePreview | None = None
         self._body_cache = BodyCache()
         self._web_context = WebKit.WebContext()
         self._web_context.register_uri_scheme("multae-media", self._on_media_uri)
@@ -577,9 +569,18 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         base.set_hexpand(True)
         base.set_vexpand(True)
         self._preview_container.set_child(base)
-        self._preview = self._make_preview()
-        self._preview.connect("load-changed", self._on_initial_preview_loaded)
-        self._preview_container.add_overlay(self._preview)
+        self._preview_controller = MultaePreview(
+            self._preview_container,
+            make_webview=self._make_preview,
+            current_text=self._buffer_text,
+            render_page=self._render_text,
+            render_body=self._render_body_text,
+            font_size=lambda: self.app.config.font_size,
+            auto_preview=lambda: self._auto_preview,
+            on_state_changed=self._update_preview_controls,
+            on_ready=self._apply_pending_outline_jump,
+        )
+        self._preview_controller.attach()
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         scroller.set_child(self._preview_container)
@@ -893,10 +894,9 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             self._rebuild_pool()
             self._refresh_highlights()
             self._update_dirty()
-            self._preview_text = text
-            self._preview_stale = False
+            self._preview_controller.set_text(text)
             self._schedule_proxy_jobs()
-            self._load_preview_html()
+            self._preview_controller.load(text)
             extra = (
                 f" · {len(self._category_pool)} 个文件引用"
                 if self._category_pool
@@ -1246,33 +1246,12 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
 
     def _apply_pending_outline_jump(self) -> None:
         pending = self._outline_pending_jump
-        if pending is None or not self._preview_ready or self._preview is None:
+        controller = self._preview_controller
+        if pending is None or controller is None:
             return
-        self._outline_pending_jump = None
         index, title = pending
-        script = f"""(() => {{
-  const targetIndex = {int(index)};
-  const targetTitle = {json.dumps(title)};
-  const headings = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6'));
-  const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
-  let el = headings[targetIndex];
-  if (!el || norm(el.textContent) !== norm(targetTitle)) {{
-    const matches = headings.filter((h) => norm(h.textContent) === norm(targetTitle));
-    if (matches.length) el = matches[0];
-  }}
-  if (el) {{
-    el.scrollIntoView({{block: 'start', behavior: 'smooth'}});
-    const old = el.style.outline;
-    el.style.outline = '2px solid #3584e4';
-    setTimeout(() => {{ el.style.outline = old; }}, 1200);
-  }}
-}})();"""
-        try:
-            self._preview.evaluate_javascript(
-                script, -1, None, None, None, None, None
-            )
-        except Exception:
-            pass
+        if controller.jump_to_heading(index, title):
+            self._outline_pending_jump = None
 
     def _update_dirty(self) -> None:
         if self._source_buffer is None:
@@ -2125,110 +2104,31 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             pending_media=self._pending_proxy_ids(),
         )
 
-    def _schedule_preview(self) -> None:
-        if self._preview is None:
-            return
-        self._preview_stale = True
-        if not self._auto_preview:
-            self._update_preview_controls()
-            return
-        if self._preview_timer is not None:
-            GLib.source_remove(self._preview_timer)
-        self._preview_timer = GLib.timeout_add(120, self._flush_preview)
-
-    def _flush_preview(self) -> bool:
-        self._preview_timer = None
-        self._preview_stale = False
-        self._update_preview_controls()
-        if self._preview_container is None or self._source_buffer is None:
-            return False
-        self._preview_text = self._source_buffer.get_text(
+    def _buffer_text(self) -> str:
+        if self._source_buffer is None:
+            return ""
+        return self._source_buffer.get_text(
             self._source_buffer.get_start_iter(),
             self._source_buffer.get_end_iter(),
             True,
         )
-        if self._preview is not None and self._preview_ready:
-            body = self._render_body_text(self._preview_text)
-            if "data-tex=" in body and not self._preview_has_math:
-                # The static page was built without KaTeX; a full reload is
-                # cheaper and correct when math first appears.
-                self._preview_ready = False
-            else:
-                script = "window.__multaeSetBody(" + json.dumps(body) + ");"
-                try:
-                    self._preview.evaluate_javascript(
-                        script, -1, None, None, None, None, None
-                    )
-                except Exception:
-                    self._preview_ready = False
-                return False
-        if self._preview_pending is not None:
-            self._preview_container.remove_overlay(self._preview_pending)
-            self._preview_pending = None
-        replacement = self._make_preview()
-        replacement.set_opacity(0.0)
-        replacement.set_can_target(False)
-        self._preview_generation += 1
-        generation = self._preview_generation
-        self._preview_pending = replacement
-        self._preview_container.add_overlay(replacement)
-        replacement.connect(
-            "load-changed", self._on_preview_load_changed, generation
-        )
-        GLib.idle_add(self._load_preview_html)
-        return False
 
-    def _on_preview_load_changed(self, webview, event, generation: int) -> None:
-        if generation != self._preview_generation or webview is not self._preview_pending:
-            return
-        if event == WebKit.LoadEvent.FINISHED:
-            old = self._preview
-            self._preview = webview
-            self._preview_pending = None
-            webview.set_opacity(1.0)
-            webview.set_can_target(True)
-            self._preview_ready = True
-            if old is not None and old is not webview:
-                self._preview_container.remove_overlay(old)
-            self._apply_pending_outline_jump()
-
-    def _on_initial_preview_loaded(self, _webview, event) -> None:
-        if event == WebKit.LoadEvent.FINISHED:
-            self._preview_ready = True
-            self._apply_pending_outline_jump()
-
-    def _load_preview_html(self) -> bool:
-        target = self._preview_pending or self._preview
-        if target is None:
-            return False
-        self._preview_has_math = has_math(self._preview_text)
-        target.load_html(self._render_text(self._preview_text), None)
-        return False
+    def _schedule_preview(self) -> None:
+        if self._preview_controller is not None:
+            self._preview_controller.schedule()
 
     def _refresh_all_previews(self) -> None:
-        if self._preview_timer is not None:
-            GLib.source_remove(self._preview_timer)
-            self._preview_timer = None
-        self._preview_stale = False
-        self._flush_preview()
+        if self._preview_controller is not None:
+            self._preview_controller.refresh()
 
     def apply_preview_font_size(self, font_size: int | None = None) -> None:
         """Update the rendered Markdown without reloading the whole document."""
         if font_size is None:
             font_size = self.app.config.font_size
-        px = preview_font_px(font_size)
-        script = f"window.__categorySetFontSize && window.__categorySetFontSize({px:g});"
         if self._tree_view is not None:
             self._tree_view.set_font_size(font_size)
-        for webview in (self._preview, getattr(self, "_preview_pending", None)):
-            if webview is None:
-                continue
-            try:
-                webview.evaluate_javascript(
-                    script, -1, None, None, None, None, None
-                )
-            except Exception:
-                pass
+        if self._preview_controller is not None:
+            self._preview_controller.apply_font_size(font_size)
 
     def _on_auto_preview_toggled(self, button) -> None:
         self._auto_preview = bool(button.get_active())
@@ -2238,33 +2138,27 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             self.app.config.save()
         except Exception:
             pass
+        controller = self._preview_controller
+        if controller is None:
+            return
         if self._auto_preview:
-            self._refresh_all_previews()
+            controller.refresh()
         else:
-            if self._preview_timer is not None:
-                GLib.source_remove(self._preview_timer)
-                self._preview_timer = None
-            if self._source_buffer is not None:
-                text = self._source_buffer.get_text(
-                    self._source_buffer.get_start_iter(),
-                    self._source_buffer.get_end_iter(),
-                    True,
-                )
-                self._preview_stale = text != self._preview_text
-            else:
-                self._preview_stale = False
-        self._update_preview_controls()
+            controller.cancel()
+            text = self._buffer_text() if self._source_buffer is not None else ""
+            controller.set_stale(text != controller.text)
 
     def _update_preview_controls(self) -> None:
+        stale = bool(self._preview_controller and self._preview_controller.stale)
         if self._refresh_button is not None:
-            self._refresh_button.set_sensitive(self._preview_stale)
-            if self._preview_stale:
+            self._refresh_button.set_sensitive(stale)
+            if stale:
                 self._refresh_button.add_css_class("suggested-action")
             else:
                 self._refresh_button.remove_css_class("suggested-action")
         if self._preview_hint is not None:
             self._preview_hint.set_text(
-                "内容已变更，点击刷新" if self._preview_stale else "已同步"
+                "内容已变更，点击刷新" if stale else "已同步"
             )
 
     # -- embed interactions -------------------------------------------
@@ -2469,8 +2363,8 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             self._busy_spinner.stop()
         if self._monitor_timer is not None:
             GLib.source_remove(self._monitor_timer)
-        if self._preview_timer is not None:
-            GLib.source_remove(self._preview_timer)
+        if self._preview_controller is not None:
+            self._preview_controller.destroy()
         if self._monitor is not None:
             self._monitor.cancel()
             self._monitor = None

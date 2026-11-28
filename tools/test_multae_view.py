@@ -480,14 +480,14 @@ def main() -> int:
             ).count("{{multae:1}}") == 1, "removed token remains invalid")
 
             buffer.set_text("# manual\n")
-            check(view._preview_stale, "edit marks preview stale")
+            check(view._preview_controller.stale, "edit marks preview stale")
             check(view._refresh_button is not None and view._refresh_button.get_sensitive(), "refresh enabled")
             view._refresh_all_previews()
-            check(not view._preview_stale, "manual refresh clears stale")
+            check(not view._preview_controller.stale, "manual refresh clears stale")
             view._auto_check.set_active(True)
             check(view._auto_preview, "auto preview enabled")
             buffer.set_text("# auto\n")
-            check(view._preview_stale, "auto edit schedules a preview refresh")
+            check(view._preview_controller.stale, "auto edit schedules a preview refresh")
             view._save_text()
             view._auto_check.set_active(False)
 

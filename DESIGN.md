@@ -120,6 +120,8 @@ Window 的可变界面状态集中在 `category_app/workspace.py` 的 `Workspace
 
 单个 `.multae` 文档的磁盘基线集中在 `category_app/multae_session.py` 的 `MultaeSession`：文件 id、正文格式、已保存正文/媒体签名、已加载 mtime、dirty 与错误文本。`MultaeView` 及其 save/history mixin 必须通过 `mark_saved()` / `refresh_dirty()` 更新它，不得再各自维护 `_saved_text`、`_saved_pool_sig`、`_loaded_mtime_ns` 等副本。
 
+预览的 WebKit 生命周期集中在 `category_app/multae_preview.py` 的 `MultaePreview`：WebView 创建与交换、120ms debounce、stale 状态、字号注入和标题滚动。`MultaeView` 仍负责把正文渲染成 HTML（媒体 token、文件引用、KaTeX 判断），但不再持有 `_preview_pending`、`_preview_ready`、`_preview_timer` 等浏览器状态。
+
 ## 7. 页面与状态（清单）
 
 | 页面 | 状态 |
