@@ -364,6 +364,18 @@ def main() -> int:
                   "editor expand button starts collapsed")
             check(view._save_button is not None and view._save_button.get_visible(),
                   "save button stays in toolbar")
+            check(view._outline_button is not None
+                  and view._outline_button.get_active(),
+                  "outline button starts active")
+            check(view._outline_panel is not None
+                  and view._outline_panel.get_visible(),
+                  "outline panel starts visible")
+            view._outline_button.set_active(False)
+            check(not view._outline_panel.get_visible(),
+                  "outline button hides the panel")
+            view._outline_button.set_active(True)
+            check(view._outline_panel.get_visible(),
+                  "outline button restores the panel")
             view._expand_button.emit("clicked")
             check(view._editor_panel.get_visible(),
                   "editor expands beside preview")
@@ -467,6 +479,42 @@ def main() -> int:
                 view._source_buffer.get_start_iter(), view._source_buffer.get_end_iter(), True
             ), "external text reloaded")
             check(before != len(view.reader.packets), "external packet count refreshed")
+
+            buffer.set_text(
+                "# 第一章\n\nintro\n\n## 第一节\n\nalpha\n\n### 细节\n\ndetail\n\n# 第二章\n\nomega\n"
+            )
+            view._refresh_outline_now()
+            check(view._outline is not None, "outline parsed")
+            check([node.title for node in view._outline.nodes] ==
+                  ["第一章", "第一节", "细节", "第二章"],
+                  "outline hierarchy parsed from headings")
+            check(view._outline.nodes[1].level == 2, "outline level from hashes")
+            first = view._outline.nodes[0]
+            view._jump_to_outline_node(first)
+            check(view._editor_panel.get_visible(), "outline jump reveals the editor")
+            check(view._source_buffer.get_property("cursor-position") == first.title_offset,
+                  "outline jump places the cursor on the heading")
+            view._toggle_editor_expanded()
+            check(not view._editor_panel.get_visible(), "outline jump leaves a collapsible editor")
+
+            second = view._outline.nodes[-1]
+            view._outline_panel.set_current(second)
+            before_create = view._source_buffer.get_text(
+                view._source_buffer.get_start_iter(),
+                view._source_buffer.get_end_iter(),
+                True,
+            )
+            view._create_outline_node("sibling", second)
+            after_create = view._source_buffer.get_text(
+                view._source_buffer.get_start_iter(),
+                view._source_buffer.get_end_iter(),
+                True,
+            )
+            check(after_create != before_create and "新节点" in after_create,
+                  "outline create inserts a heading")
+            check(view._source_buffer.get_has_selection(), "outline create selects the new title")
+            check([node.title for node in view._outline.nodes].count("新节点") == 1,
+                  "outline create refreshes the tree")
             window._close_tab_now(window.tabs.index(tab))
             check(not window.tabs, "tab closed")
 

@@ -38,6 +38,8 @@ from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource, Pango, WebKit  # noqa:
 from . import multae  # noqa: E402
 from .markdown_render import BodyCache, has_math, render_body, render_document  # noqa: E402
 from .multae_history import MultaeHistoryMixin  # noqa: E402
+from .multae_outline import Outline, OutlineNode, insertion_for, parse_outline, replace_heading_title
+from .multae_outline_panel import OutlinePanel
 from .multae_media import (
     _HTTP_CHUNK,
     _CategoryItem,
@@ -59,6 +61,16 @@ _CSS = """
 .multae-panel { padding: 0; }
 .multae-editor-head { padding: 7px 10px 4px 10px; }
 .multae-hint { opacity: 0.66; font-size: 0.88em; }
+.multae-outline { border-right: 1px solid alpha(currentColor, 0.14); background: alpha(@theme_bg_color, 0.35); }
+.multae-outline-head { padding: 7px 8px 4px 8px; }
+.multae-outline-list { padding: 2px 4px 8px 4px; }
+.multae-outline-row { min-height: 22px; }
+.multae-outline-title { padding: 1px 5px; min-height: 22px; font-size: 0.92em; }
+.multae-outline-root { font-weight: 700; }
+.multae-outline-current { background-color: alpha(#3584e4, 0.22); border-radius: 5px; }
+.multae-outline-toggle { min-width: 18px; min-height: 18px; padding: 0; font-size: 0.85em; }
+.multae-outline-empty { padding: 8px; }
+.multae-outline-status { padding: 2px 8px 6px 8px; }
 .multae-pool { border-top: 1px solid alpha(currentColor, 0.14); padding: 6px 8px; }
 .multae-pool-items { padding: 2px; }
 .multae-pool-card { border: 1px solid alpha(currentColor, 0.14); border-radius: 9px; padding: 4px; margin: 2px; }
@@ -226,8 +238,14 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self._editor_panel: Gtk.Widget | None = None
         self._preview_panel: Gtk.Widget | None = None
         self._expand_button: Gtk.Button | None = None
+        self._outline_button: Gtk.ToggleButton | None = None
         self._editor_expanded = False
         self._split_position = 380
+        self._outline_panel: OutlinePanel | None = None
+        self._outline: Outline | None = None
+        self._outline_timer: int | None = None
+        self._outline_pending_jump: tuple[int, str] | None = None
+        self._outline_pending_select: int | None = None
         self._recent_tag: Gtk.TextTag | None = None
         self._recent_generation = 0
         self._recent_marks: list[tuple[Gtk.TextMark, Gtk.TextMark]] = []
@@ -299,6 +317,14 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self._history_button.set_tooltip_text("查看并恢复保存前的 .multae 快照")
         self._history_button.connect("clicked", lambda _b: self._show_history())
         bar.append(self._history_button)
+        self._outline_button = Gtk.ToggleButton(label="目录")
+        self._outline_button.add_css_class("flat")
+        self._outline_button.set_active(True)
+        self._outline_button.set_tooltip_text("显示或隐藏正文目录")
+        self._outline_button.connect(
+            "toggled", lambda button: self._set_outline_visible(button.get_active())
+        )
+        bar.append(self._outline_button)
         self._auto_check = Gtk.CheckButton(label="自动预览")
         self._auto_check.set_active(self._auto_preview)
         self._auto_check.set_tooltip_text(
@@ -348,7 +374,23 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         # Reading is the common case for .multae: start with the editor
         # folded away and let the reader reveal it with the toolbar button.
         self._editor_panel.set_visible(False)
-        self._content.append(paned)
+        self._outline_panel = OutlinePanel(
+            on_jump=self._jump_to_outline_node,
+            on_create=self._create_outline_node,
+            root_title=self.path.name or "文档",
+        )
+        self._outline_panel.set_vexpand(True)
+        self._outline_panel.set_size_request(210, -1)
+        workspace = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        workspace.set_wide_handle(True)
+        workspace.set_vexpand(True)
+        workspace.set_start_child(self._outline_panel)
+        workspace.set_end_child(paned)
+        workspace.set_position(210)
+        workspace.set_resize_start_child(False)
+        workspace.set_shrink_start_child(False)
+        self._workspace_paned = workspace
+        self._content.append(workspace)
         self._content.append(self._build_pool_panel())
         self._vim_status = Gtk.Label(label="-- NORMAL --", xalign=0)
         self._vim_status.add_css_class("multae-vim-status")
@@ -422,6 +464,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         panel.append(scroller)
 
         buffer.connect("changed", self._on_body_changed)
+        buffer.connect("notify::cursor-position", self._on_cursor_moved)
         buffer.connect("insert-text", self._on_insert_text)
         key = Gtk.EventControllerKey()
         key.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -770,6 +813,14 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             self._error_text = str(exc)
             self._set_status(f"读取文档失败：{exc}")
 
+    def _set_outline_visible(self, show: bool) -> None:
+        if self._outline_panel is None:
+            return
+        self._outline_panel.set_visible(show)
+        workspace = getattr(self, "_workspace_paned", None)
+        if workspace is not None:
+            workspace.set_position(210 if show else 0)
+
     def _set_body_text(self, text: str) -> None:
         if self._source_buffer is None:
             return
@@ -784,6 +835,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             self._format_label.set_text(
                 f"{self._body_format} · {_human_size(len(text.encode('utf-8')))}"
             )
+        self._refresh_outline_now()
 
     def _mtime(self) -> int | None:
         try:
@@ -948,7 +1000,130 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         category_changed = self._sync_category_pool()
         if media_changed or category_changed:
             self._rebuild_pool()
+        self._schedule_outline_refresh()
         self._schedule_preview()
+
+    # -- derived outline ----------------------------------------------
+    def _schedule_outline_refresh(self) -> None:
+        if self._outline_panel is None:
+            return
+        if self._outline_timer is not None:
+            GLib.source_remove(self._outline_timer)
+        self._outline_timer = GLib.timeout_add(180, self._refresh_outline_now)
+
+    def _refresh_outline_now(self, *_args) -> bool:
+        if self._outline_timer is not None:
+            GLib.source_remove(self._outline_timer)
+            self._outline_timer = None
+        if self._outline_panel is None or self._source_buffer is None:
+            return False
+        text = self._source_buffer.get_text(
+            self._source_buffer.get_start_iter(),
+            self._source_buffer.get_end_iter(),
+            True,
+        )
+        outline = parse_outline(text)
+        self._outline = outline
+        self._outline_panel.set_outline(outline)
+        pending = self._outline_pending_select
+        self._outline_pending_select = None
+        if pending is not None:
+            for node in outline.nodes:
+                if node.title_offset == pending:
+                    self._outline_panel.set_current(node)
+                    break
+        else:
+            offset = self._source_buffer.get_property("cursor-position")
+            node = outline.node_at_offset(int(offset))
+            self._outline_panel.set_current(node)
+        return False
+
+    def _on_cursor_moved(self, _buffer, _pspec=None) -> None:
+        if self._loading or self._outline is None or self._outline_panel is None:
+            return
+        offset = self._source_buffer.get_property("cursor-position")
+        self._outline_panel.set_current(self._outline.node_at_offset(int(offset)))
+
+    def _create_outline_node(self, mode: str, node: OutlineNode | None) -> None:
+        if self._source_buffer is None:
+            return
+        text = self._source_buffer.get_text(
+            self._source_buffer.get_start_iter(),
+            self._source_buffer.get_end_iter(),
+            True,
+        )
+        try:
+            position, block, title_start, clean = insertion_for(
+                text, node, mode, "新节点"
+            )
+        except ValueError as exc:
+            self._set_status(str(exc))
+            return
+        if not self._editor_expanded:
+            self._toggle_editor_expanded()
+        buffer = self._source_buffer
+        buffer.begin_user_action()
+        try:
+            buffer.insert(buffer.get_iter_at_offset(position), block)
+            title_offset = position + title_start
+            start = buffer.get_iter_at_offset(title_offset)
+            end = buffer.get_iter_at_offset(title_offset + len(clean))
+            buffer.place_cursor(start)
+            buffer.select_range(start, end)
+        finally:
+            buffer.end_user_action()
+        self._outline_pending_select = title_offset
+        self._refresh_outline_now()
+        if self._text_view is not None:
+            self._text_view.scroll_to_iter(
+                buffer.get_iter_at_offset(position + title_start), 0.15, True, 0.0, 0.0
+            )
+            self._text_view.grab_focus()
+        self._set_status("已新建标题；直接输入标题文字")
+
+    def _jump_to_outline_node(self, node: OutlineNode) -> None:
+        if self._source_buffer is None or node.synthetic:
+            return
+        if not self._editor_expanded:
+            self._toggle_editor_expanded()
+        offset = min(node.title_offset, self._source_buffer.get_char_count())
+        iter_ = self._source_buffer.get_iter_at_offset(offset)
+        self._source_buffer.place_cursor(iter_)
+        if self._text_view is not None:
+            self._text_view.scroll_to_iter(iter_, 0.15, True, 0.0, 0.0)
+            self._text_view.grab_focus()
+        self._outline_pending_jump = (node.index, node.title)
+        self._apply_pending_outline_jump()
+
+    def _apply_pending_outline_jump(self) -> None:
+        pending = self._outline_pending_jump
+        if pending is None or not self._preview_ready or self._preview is None:
+            return
+        self._outline_pending_jump = None
+        index, title = pending
+        script = f"""(() => {{
+  const targetIndex = {int(index)};
+  const targetTitle = {json.dumps(title)};
+  const headings = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6'));
+  const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+  let el = headings[targetIndex];
+  if (!el || norm(el.textContent) !== norm(targetTitle)) {{
+    const matches = headings.filter((h) => norm(h.textContent) === norm(targetTitle));
+    if (matches.length) el = matches[0];
+  }}
+  if (el) {{
+    el.scrollIntoView({{block: 'start', behavior: 'smooth'}});
+    const old = el.style.outline;
+    el.style.outline = '2px solid #3584e4';
+    setTimeout(() => {{ el.style.outline = old; }}, 1200);
+  }}
+}})();"""
+        try:
+            self._preview.evaluate_javascript(
+                script, -1, None, None, None, None, None
+            )
+        except Exception:
+            pass
 
     def _update_dirty(self) -> None:
         if self._source_buffer is None:
@@ -1866,10 +2041,12 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             self._preview_ready = True
             if old is not None and old is not webview:
                 self._preview_container.remove_overlay(old)
+            self._apply_pending_outline_jump()
 
     def _on_initial_preview_loaded(self, _webview, event) -> None:
         if event == WebKit.LoadEvent.FINISHED:
             self._preview_ready = True
+            self._apply_pending_outline_jump()
 
     def _load_preview_html(self) -> bool:
         target = self._preview_pending or self._preview
