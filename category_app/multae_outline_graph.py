@@ -8,6 +8,7 @@ jump to the corresponding heading, just like the tree rows beside them.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from html import escape
@@ -134,6 +135,20 @@ def build_outline_layout(
     )
 
 
+class _GraphWebView(WebKit.WebView):
+    """A WebView that routes its native context menu to the graph owner."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.outline_graph: OutlineGraph | None = None
+
+    def do_context_menu(self, menu, hit_test_result) -> bool:
+        graph = self.outline_graph
+        if graph is None:
+            return False
+        return graph._on_webview_context_menu(self, menu, hit_test_result)
+
+
 class OutlineGraph(Gtk.Box):
     """Heading graph; edges have no labels or hit areas, nodes are clickable."""
 
@@ -141,16 +156,22 @@ class OutlineGraph(Gtk.Box):
         self,
         *,
         on_jump: Callable[[OutlineNode], None] | None = None,
+        on_action: Callable[[OutlineNode, str], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.add_css_class("multae-outline-graph")
         self._on_jump = on_jump
+        self._on_action = on_action
         self._outline: Outline | None = None
         self._layout: OutlineLayout | None = None
         self._active = False
+        self._context_enabled = False
+        self._hover_index: int | None = None
+        self._hover_point = (0, 0)
         self._current_path: tuple[int, ...] = ()
 
-        self._webview = WebKit.WebView()
+        self._webview = _GraphWebView()
+        self._webview.outline_graph = self
         self._webview.set_hexpand(True)
         self._webview.set_vexpand(True)
         self._webview.set_size_request(-1, 180)
@@ -169,6 +190,16 @@ class OutlineGraph(Gtk.Box):
         manager = self._webview.get_user_content_manager()
         manager.register_script_message_handler("outlineNode")
         manager.connect("script-message-received::outlineNode", self._on_node_message)
+        manager.register_script_message_handler("outlineHover")
+        manager.connect(
+            "script-message-received::outlineHover",
+            self._on_hover_message,
+        )
+        manager.register_script_message_handler("outlineAction")
+        manager.connect(
+            "script-message-received::outlineAction",
+            self._on_action_message,
+        )
         script = WebKit.UserScript.new(
             "document.addEventListener('click', function (event) {"
             " const target = event.target;"
@@ -177,7 +208,44 @@ class OutlineGraph(Gtk.Box):
             " if (!node) { return; }"
             " window.webkit.messageHandlers.outlineNode.postMessage("
             " parseInt(node.getAttribute('data-index'), 10));"
-            " });",
+            " });"
+            "document.addEventListener('mousemove', function (event) {"
+            " const target = event.target;"
+            " const node = (target && target.closest)"
+            " ? target.closest('.node[data-index]') : null;"
+            " window.webkit.messageHandlers.outlineHover.postMessage("
+            " JSON.stringify({index: node"
+            " ? parseInt(node.getAttribute('data-index'), 10) : -1,"
+            " x: event.clientX, y: event.clientY}));"
+            " });"
+            "window.__outlineMenu = function (index, x, y) {"
+            " const menu = document.getElementById('outline-menu');"
+            " if (!menu) { return; }"
+            " menu.dataset.index = String(index);"
+            " menu.style.left = Math.max(4, Math.min(x, window.innerWidth - 110)) + 'px';"
+            " menu.style.top = Math.max(4, Math.min(y, window.innerHeight - 44)) + 'px';"
+            " menu.hidden = false;"
+            "};"
+            "window.__outlineMenuHide = function () {"
+            " const menu = document.getElementById('outline-menu');"
+            " if (menu) { menu.hidden = true; }"
+            "};"
+            "document.addEventListener('click', function (event) {"
+            " const menu = document.getElementById('outline-menu');"
+            " if (!menu || menu.hidden) { return; }"
+            " const target = event.target;"
+            " const button = (target && target.closest)"
+            " ? target.closest('#outline-menu button') : null;"
+            " if (button) {"
+            " window.webkit.messageHandlers.outlineAction.postMessage("
+            " JSON.stringify({index: parseInt(menu.dataset.index, 10),"
+            " action: button.getAttribute('data-action')}));"
+            " menu.hidden = true; event.preventDefault(); return;"
+            " }"
+            " if (!target || !target.closest || !target.closest('#outline-menu')) {"
+            " menu.hidden = true;"
+            " }"
+            "});",
             WebKit.UserContentInjectedFrames.TOP_FRAME,
             WebKit.UserScriptInjectionTime.END,
             None,
@@ -185,12 +253,59 @@ class OutlineGraph(Gtk.Box):
         )
         manager.add_script(script)
 
+    def set_context_enabled(self, enabled: bool) -> None:
+        self._context_enabled = enabled
+
+    def _on_webview_context_menu(self, _webview, _menu, _hit_test) -> bool:
+        if (
+            not self._context_enabled
+            or self._layout is None
+            or self._hover_index is None
+            or self._hover_index < 0
+            or self._hover_index >= len(self._layout.nodes)
+        ):
+            return False
+        x, y = self._hover_point
+        script = f"window.__outlineMenu({self._hover_index}, {x}, {y});"
+        self._webview.evaluate_javascript(script, -1, None, None, None, None, None)
+        return True
+
+    def activate_action(self, index: int, action: str) -> bool:
+        if action not in {"add", "remove", "delete"}:
+            return False
+        if self._layout is None or index < 0 or index >= len(self._layout.nodes):
+            return False
+        if self._on_action is None:
+            return False
+        self._on_action(self._layout.nodes[index].node, action)
+        return True
+
     def _on_node_message(self, _manager, value) -> None:
         try:
             index = int(value.to_string())
         except (AttributeError, TypeError, ValueError):
             return
         self.activate_node(index)
+
+    def _on_hover_message(self, _manager, value) -> None:
+        try:
+            payload = json.loads(value.to_string())
+            index = int(payload["index"])
+            x = int(payload["x"])
+            y = int(payload["y"])
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return
+        self._hover_index = index
+        self._hover_point = (x, y)
+
+    def _on_action_message(self, _manager, value) -> None:
+        try:
+            payload = json.loads(value.to_string())
+            index = int(payload["index"])
+            action = str(payload["action"])
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return
+        self.activate_action(index, action)
 
     # -- public API ----------------------------------------------------
     def set_outline(self, outline: Outline | None) -> None:
@@ -319,7 +434,23 @@ class OutlineGraph(Gtk.Box):
             ".node.current .label{fill:#fff;}"
             ".empty{color:#aaa;}"
             "}"
-            "</style></head><body>" + body + "</body></html>"
+            ".ctxmenu{position:fixed;z-index:9;display:flex;gap:2px;padding:3px;"
+            "background:#fff;border:1px solid #bbb;border-radius:6px;"
+            "box-shadow:0 2px 8px rgba(0,0,0,.2);}"
+            ".ctxmenu[hidden]{display:none;}"
+            ".ctxmenu button{width:26px;height:24px;border:0;background:transparent;"
+            "font-size:16px;line-height:1;cursor:pointer;color:#222;border-radius:4px;}"
+            ".ctxmenu button:hover{background:#e8f0fb;}"
+            ".ctxmenu button[data-action='delete']{color:#c01c28;}"
+            "@media (prefers-color-scheme: dark){.ctxmenu{background:#333;border-color:#666;}"
+            ".ctxmenu button{color:#eee;}.ctxmenu button:hover{background:#3d5a78;}"
+            ".ctxmenu button[data-action='delete']{color:#ff7b72;}}"
+            "</style></head><body>" + body
+            + '<div id="outline-menu" class="ctxmenu" hidden>'
+            '<button type="button" data-action="add" title="添加到对比栏">＋</button>'
+            '<button type="button" data-action="remove" title="从对比栏移除">−</button>'
+            '<button type="button" data-action="delete" title="删除块及其子块…">×</button>'
+            "</div></body></html>"
         )
 
 

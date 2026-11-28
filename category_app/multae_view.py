@@ -411,6 +411,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self._outline_panel = OutlinePanel(
             on_jump=self._jump_to_outline_node,
             on_create=self._create_outline_node,
+            on_graph_action=self._on_outline_graph_action,
         )
         self._outline_panel.set_vexpand(True)
         self._outline_panel.set_size_request(210, -1)
@@ -424,9 +425,9 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             on_apply=self._apply_tree_text,
         )
         self._view_stack.add_named(self._tree_view, "tree")
-        # The outline tree, outline graph, and block tree are three peer
-        # views.  Exactly one is active: Tree fills the workspace and hides
-        # the outline, while the other two share the sidebar.
+        # Tree browsing replaces the block list with the outline graph, so
+        # the graph stays available beside the comparison cards.  The plain
+        # outline tree and the graph remain two alternatives of the sidebar.
         workspace = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         workspace.set_wide_handle(True)
         workspace.set_vexpand(True)
@@ -998,14 +999,6 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             self._preview_controller.set_text(text)
             self._schedule_proxy_jobs()
             self._preview_controller.load(text)
-            extra = (
-                f" · {len(self._category_pool)} 个文件引用"
-                if self._category_pool
-                else ""
-            )
-            self._set_status(
-                f"{len(reader.packets)} 个 packet · {len(pool)} 个媒体{extra}"
-            )
         except Exception as exc:
             self.session.set_error(str(exc))
             self._set_status(f"读取文档失败：{exc}")
@@ -1017,16 +1010,26 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
     ) -> None:
         if self._mode_syncing:
             return
-        if button.get_active():
-            self._set_view_mode(mode)
+        if mode == "tree":
+            self._set_view_mode("tree" if button.get_active() else "graph")
             return
-        # One of the three peer views is always active.  Clicking the active
-        # button again is a no-op rather than leaving an empty workspace.
-        self._mode_syncing = True
-        try:
-            button.set_active(True)
-        finally:
-            self._mode_syncing = False
+        if mode == "graph":
+            if button.get_active():
+                if self._view_mode != "tree":
+                    self._set_view_mode("graph")
+                return
+            self._set_view_mode("outline")
+            return
+        # outline button
+        if button.get_active():
+            self._set_view_mode("outline")
+            return
+        if self._view_mode == "outline":
+            self._mode_syncing = True
+            try:
+                button.set_active(True)
+            finally:
+                self._mode_syncing = False
 
     def _set_view_mode(self, mode: str) -> None:
         if mode not in {"outline", "graph", "tree"}:
@@ -1037,7 +1040,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             if self._outline_button is not None:
                 self._outline_button.set_active(mode == "outline")
             if self._outline_graph_button is not None:
-                self._outline_graph_button.set_active(mode == "graph")
+                self._outline_graph_button.set_active(mode in {"graph", "tree"})
             if self._tree_button is not None:
                 self._tree_button.set_active(mode == "tree")
         finally:
@@ -1051,16 +1054,27 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         if mode == "tree":
             self._refresh_tree_view()
             self._view_stack.set_visible_child_name("tree")
-            self._outline_panel.set_graph_mode(False)
-            self._outline_panel.set_visible(False)
+            self._outline_panel.set_visible(True)
+            self._outline_panel.set_graph_mode(True)
+            self._outline_panel.set_graph_context_enabled(True)
+            if self._tree_view is not None:
+                self._tree_view.set_browser_visible(False)
+                block = self._tree_view.selected_block()
+                if block is not None and self._outline is not None:
+                    node = self._outline.find_by_path(block.path)
+                    if node is not None:
+                        self._outline_panel.set_current(node)
             if workspace is not None:
-                workspace.set_position(0)
+                workspace.set_position(self._outline_graph_width())
             if self._expand_button is not None:
                 self._expand_button.set_sensitive(False)
             return
         self._view_stack.set_visible_child_name("document")
         self._outline_panel.set_visible(True)
         self._outline_panel.set_graph_mode(mode == "graph")
+        self._outline_panel.set_graph_context_enabled(False)
+        if self._tree_view is not None:
+            self._tree_view.set_browser_visible(True)
         if workspace is not None:
             workspace.set_position(
                 self._outline_graph_width() if mode == "graph" else 210
@@ -1375,8 +1389,23 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             self._text_view.grab_focus()
         self._set_status("已新建标题；直接输入标题文字")
 
+    def _on_outline_graph_action(self, node: OutlineNode, action: str) -> None:
+        if self._view_mode != "tree" or self._tree_view is None:
+            return
+        block = self._tree_view.block_for_path(node.path)
+        if block is not None:
+            self._tree_view.apply_graph_action(block, action)
+
     def _jump_to_outline_node(self, node: OutlineNode) -> None:
         if self._source_buffer is None or node.synthetic:
+            return
+        if self._view_mode == "tree":
+            if self._tree_view is not None:
+                block = self._tree_view.block_for_path(node.path)
+                if block is not None:
+                    self._tree_view.select_from_graph(block)
+                    if self._outline_panel is not None:
+                        self._outline_panel.set_current(node)
             return
         self._outline_pending_jump = (node.index, node.title)
         if not self._editor_expanded:

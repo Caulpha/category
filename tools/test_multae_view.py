@@ -439,12 +439,17 @@ def main() -> int:
             view._tree_button.set_active(True)
             check(view._view_stack.get_visible_child_name() == "tree",
                   "Tree switches to the block view")
-            check(not view._outline_panel.get_visible(),
-                  "Tree hides the outline sidebar")
+            check(view._outline_panel.get_visible(),
+                  "Tree keeps the outline sidebar")
+            check(view._outline_panel.graph_mode(),
+                  "Tree shows the outline graph beside the cards")
             check(not view._outline_button.get_active(),
-                  "Tree deactivates the outline mode")
-            check(not view._outline_graph_button.get_active(),
-                  "Tree deactivates the graph mode")
+                  "Tree deactivates the plain outline tree")
+            check(view._outline_graph_button.get_active(),
+                  "Tree keeps the graph mode active")
+            check(view._tree_view is not None
+                  and not view._tree_view._list.get_visible(),
+                  "Tree replaces the block list with the graph")
             check(not view._expand_button.get_sensitive(),
                   "Tree disables the editor expand button")
             view._outline_button.set_active(True)
@@ -452,8 +457,15 @@ def main() -> int:
                   "outline mode restores the document view")
             check(view._outline_panel.get_visible(),
                   "outline mode restores the outline sidebar")
+            check(not view._outline_panel.graph_mode(),
+                  "outline mode restores the outline tree")
             check(not view._tree_button.get_active(),
                   "outline mode deactivates Tree")
+            check(not view._outline_graph_button.get_active(),
+                  "outline mode deactivates the graph")
+            check(view._tree_view is not None
+                  and view._tree_view._list.get_visible(),
+                  "outline mode restores the block list")
             check(view._expand_button.get_sensitive(),
                   "outline mode enables the editor expand button")
             view._expand_button.emit("clicked")
@@ -692,11 +704,16 @@ def main() -> int:
             view._tree_button.set_active(True)
             check(view._view_stack.get_visible_child_name() == "tree",
                   "tree mode switches the view stack")
-            check(not view._outline_panel.get_visible(),
-                  "tree mode hides the outline sidebar")
-            check(not view._outline_graph_button.get_active(),
-                  "tree mode turns the outline graph off")
+            check(view._outline_panel.get_visible()
+                  and view._outline_panel.graph_mode(),
+                  "tree mode shows the outline graph")
+            check(view._outline_graph_button.get_active(),
+                  "tree mode keeps the graph active")
+            check(not view._outline_button.get_active(),
+                  "tree mode hides the plain outline tree")
             tree = view._tree_view
+            check(tree is not None and not tree._list.get_visible(),
+                  "tree mode replaces the block list with the graph")
             check(tree is not None, "tree view exists")
             check(tree is not None and not hasattr(tree._list, "_root_label"),
                   "block tree does not render a file root")
@@ -709,6 +726,56 @@ def main() -> int:
             check(tree is not None
                   and len(tree._list._create_buttons) == len(tree._blocks()),
                   "every tree block has a create button")
+            if tree is not None and panel is not None:
+                before_paths = tuple(tree._compare_paths)
+                before_selected = tree.selected_block()
+                before_text = view._source_buffer.get_text(
+                    view._source_buffer.get_start_iter(),
+                    view._source_buffer.get_end_iter(),
+                    True,
+                )
+                target = next(
+                    (block for block in tree._blocks()
+                     if block.path not in tree._compare_paths),
+                    None,
+                )
+                if target is not None:
+                    layout = panel._graph.layout
+                    node_index = next(
+                        (index for index, item in enumerate(layout.nodes)
+                         if item.node.path == target.path),
+                        None,
+                    ) if layout is not None else None
+                    check(node_index is not None,
+                          "the graph contains the target block")
+                    view._outline_pending_jump = None
+                    if node_index is not None:
+                        check(panel._graph.activate_node(node_index),
+                              "a graph node can replace the current card")
+                        check(tree.selected_block() is target,
+                              "graph click selects the matching block")
+                        check(target.path in tree._compare_paths,
+                              "graph click replaces a comparison column")
+                        check(len(tree._compare_paths) == len(before_paths),
+                              "graph click does not append a column")
+                        check(view._outline_pending_jump is None,
+                              "tree graph clicks do not jump the hidden editor")
+                        check(view._source_buffer.get_text(
+                            view._source_buffer.get_start_iter(),
+                            view._source_buffer.get_end_iter(),
+                            True,
+                        ) == before_text, "graph click leaves the document intact")
+                        graph_page = panel._graph._page("<svg></svg>")
+                        check('data-action="add"' in graph_page
+                              and 'data-action="remove"' in graph_page
+                              and 'data-action="delete"' in graph_page,
+                              "the graph has a compact symbol context menu")
+                        check('title="添加到对比栏"' in graph_page
+                              and 'title="从对比栏移除"' in graph_page
+                              and 'title="删除块及其子块…"' in graph_page,
+                              "graph menu symbols carry hover descriptions")
+                    tree._compare_paths = list(before_paths)
+                    tree._select(before_selected)
             check(tree is not None and tree._list._create_top_button is not None,
                   "the tree has a top-level create button")
             if tree is not None:
@@ -848,27 +915,54 @@ def main() -> int:
                     view._source_buffer.get_end_iter(),
                     True,
                 ), "tree undo restores a deleted block")
-            check(not view._outline_panel.get_visible(),
-                  "tree mode does not show the outline sidebar")
-            check(not view._outline_graph_button.get_active(),
-                  "tree mode does not show the outline graph")
-            view._outline_graph_button.set_active(True)
+            check(view._outline_panel.get_visible()
+                  and view._outline_panel.graph_mode(),
+                  "tree mode keeps the outline graph visible")
+            check(view._outline_graph_button.get_active(),
+                  "tree mode keeps the graph button active")
+            check(not view._outline_button.get_active(),
+                  "tree mode keeps the plain outline tree off")
+            view._outline_graph_button.set_active(False)
+            check(view._view_mode == "outline",
+                  "turning the graph off exits Tree to the outline")
             check(not view._tree_button.get_active(),
-                  "opening graph view exits tree mode")
+                  "turning the graph off deactivates Tree")
             check(view._view_stack.get_visible_child_name() == "document",
-                  "graph mode restores the document view")
-            check(view._outline_panel.get_visible(),
-                  "graph mode shows the outline sidebar")
-            check(view._outline_panel.graph_mode(),
+                  "outline mode restores the document view")
+            check(view._outline_panel.get_visible()
+                  and not view._outline_panel.graph_mode(),
+                  "outline mode restores the outline tree")
+            check(view._tree_view is not None
+                  and view._tree_view._list.get_visible(),
+                  "outline mode restores the block list")
+            view._outline_graph_button.set_active(True)
+            check(view._view_mode == "graph",
+                  "graph mode can follow the outline")
+            check(view._view_stack.get_visible_child_name() == "document",
+                  "graph mode shows the document view")
+            check(view._outline_panel.get_visible()
+                  and view._outline_panel.graph_mode(),
                   "graph mode shows the graph body")
             view._tree_button.set_active(True)
-            check(view._view_stack.get_visible_child_name() == "tree",
-                  "Tree can replace graph mode")
-            check(not view._outline_panel.get_visible(),
-                  "Tree hides the graph sidebar again")
-            check(not view._outline_graph_button.get_active(),
-                  "Tree deactivates graph mode")
+            check(view._view_mode == "tree",
+                  "Tree can be entered from graph mode")
+            check(view._outline_panel.get_visible()
+                  and view._outline_panel.graph_mode(),
+                  "Tree keeps the graph beside the cards")
+            check(not view._tree_view._list.get_visible(),
+                  "Tree hides the block list")
+            view._tree_button.set_active(False)
+            check(view._view_mode == "graph",
+                  "turning Tree off returns to graph mode")
+            check(view._view_stack.get_visible_child_name() == "document",
+                  "graph mode restores the document view")
+            check(view._tree_view._list.get_visible(),
+                  "turning Tree off restores the block list")
+            check(view._outline_graph_button.get_active(),
+                  "graph mode remains active after Tree")
             view._outline_button.set_active(True)
+            check(view._view_mode == "outline",
+                  "outline mode exits graph mode")
             check(view._view_stack.get_visible_child_name() == "document",
                   "outline mode restores the document view")
             check(view._outline_panel.get_visible()

@@ -619,14 +619,6 @@ class MultaeTreeView(Gtk.Box):
         title_row.set_margin_end(10)
         title_row.set_margin_top(8)
         right.append(title_row)
-        self._hint = Gtk.Label(
-            label="默认 1 个对比栏；右键目录树添加；拖动分隔条调整宽度；拖动块调整同级顺序",
-            xalign=0,
-        )
-        self._hint.add_css_class("multae-sub")
-        self._hint.set_margin_start(10)
-        self._hint.set_margin_bottom(6)
-        right.append(self._hint)
         self._cards_scroller = Gtk.ScrolledWindow()
         self._cards_scroller.set_policy(
             Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC
@@ -650,6 +642,7 @@ class MultaeTreeView(Gtk.Box):
         split.set_position(190)
         split.set_resize_start_child(False)
         split.set_shrink_start_child(False)
+        self._split = split
         self.append(split)
 
     def set_text(self, text: str) -> None:
@@ -685,6 +678,44 @@ class MultaeTreeView(Gtk.Box):
         if self._document is None or self._selected_path is None:
             return None
         return self._document.find_by_path(self._selected_path)
+
+    def block_for_path(self, path: tuple[int, ...]) -> Block | None:
+        if self._document is None:
+            return None
+        return self._document.find_by_path(path)
+
+    def set_browser_visible(self, visible: bool) -> None:
+        """Hide the block list when the graph replaces it in Tree mode."""
+
+        self._list.set_visible(visible)
+        self._split.set_position(190 if visible else 0)
+
+    def select_from_graph(self, block: Block) -> None:
+        """Show *block* in the current comparison column.
+
+        Clicking a graph node is a browsing action: it replaces the current
+        card in place instead of appending a fourth column.  A node that is
+        already on screen only moves the current highlight.
+        """
+
+        if block.path not in self._compare_paths:
+            if not self._compare_paths:
+                self._compare_paths = [block.path]
+            else:
+                index = 0
+                if self._selected_path in self._compare_paths:
+                    index = self._compare_paths.index(self._selected_path)
+                self._compare_paths[index] = block.path
+            self._compare_initialized = True
+        self._select(block)
+
+    def apply_graph_action(self, block: Block, action: str) -> None:
+        if action == "add":
+            self.add_compare(block)
+        elif action == "remove":
+            self.remove_compare(block)
+        elif action == "delete":
+            self._delete_block(block)
 
     def _status(self, message: str) -> None:
         if self._status_callback is not None:

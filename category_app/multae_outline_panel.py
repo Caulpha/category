@@ -24,11 +24,13 @@ class OutlinePanel(Gtk.Box):
         *,
         on_jump,
         on_create,
+        on_graph_action=None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.add_css_class("multae-outline")
         self._on_jump = on_jump
         self._on_create = on_create
+        self._on_graph_action = on_graph_action
         self._outline: Outline | None = None
         self._current_path: tuple[int, ...] = ()
         self._collapsed: set[tuple[int, ...]] = set()
@@ -64,7 +66,10 @@ class OutlinePanel(Gtk.Box):
         self._list.add_css_class("multae-outline-list")
         scroller.set_child(self._list)
         self._body.add_named(scroller, "tree")
-        self._graph = OutlineGraph(on_jump=self._graph_jump)
+        self._graph = OutlineGraph(
+            on_jump=self._graph_jump,
+            on_action=self._graph_action,
+        )
         self._body.add_named(self._graph, "graph")
         self.append(self._body)
 
@@ -210,6 +215,13 @@ class OutlinePanel(Gtk.Box):
 
     def _graph_jump(self, node: OutlineNode) -> None:
         self._jump(node)
+
+    def set_graph_context_enabled(self, enabled: bool) -> None:
+        self._graph.set_context_enabled(enabled)
+
+    def _graph_action(self, node, action: str) -> None:
+        if self._on_graph_action is not None:
+            self._on_graph_action(node, action)
 
     def _create_child(self, node: OutlineNode) -> None:
         self._on_create("child", node)
