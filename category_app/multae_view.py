@@ -72,6 +72,8 @@ _CSS = """
 .multae-outline-empty { padding: 8px; }
 .multae-outline-status { padding: 2px 8px 6px 8px; }
 .multae-pool { border-top: 1px solid alpha(currentColor, 0.14); padding: 6px 8px; }
+.multae-pool-toggle { padding: 2px 6px; border-radius: 6px; }
+.multae-pool-toggle:checked { background-image: none; background-color: alpha(currentColor, 0.08); }
 .multae-pool-items { padding: 2px; }
 .multae-pool-card { border: 1px solid alpha(currentColor, 0.14); border-radius: 9px; padding: 4px; margin: 2px; }
 .multae-pool-card:hover { background: alpha(currentColor, 0.06); }
@@ -272,6 +274,11 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self._preview_hint: Gtk.Label | None = None
         self._pool_box: Gtk.Box | None = None
         self._backup_box: Gtk.Box | None = None
+        self._pool_body: Gtk.Box | None = None
+        self._pool_toggle: Gtk.ToggleButton | None = None
+        self._pool_hint: Gtk.Label | None = None
+        self._pool_add_buttons: list[Gtk.Button] = []
+        self._pool_expanded = False
         self._pool_refs: tuple[int, ...] = ()
         self._category_refs: tuple[int, ...] = ()
         self._status: Gtk.Label | None = None
@@ -548,25 +555,33 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         panel.add_css_class("multae-pool")
         head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        label = Gtk.Label(label="资源池", xalign=0)
-        label.add_css_class("multae-title")
-        head.append(label)
-        head.append(self._dim("点击媒体插入 token"))
+        self._pool_toggle = Gtk.ToggleButton(label="▸ 资源池 · 空")
+        self._pool_toggle.add_css_class("flat")
+        self._pool_toggle.add_css_class("multae-pool-toggle")
+        self._pool_toggle.set_tooltip_text("展开资源池")
+        self._pool_toggle.connect("toggled", self._on_pool_toggled)
+        head.append(self._pool_toggle)
+        self._pool_hint = self._dim("点击媒体插入 token")
+        head.append(self._pool_hint)
         spacer = Gtk.Box()
         spacer.set_hexpand(True)
         head.append(spacer)
+        self._pool_add_buttons = []
         for kind, text in (("image", "+ 图片"), ("video", "+ 视频"), ("file", "+ 文件")):
             button = Gtk.Button(label=text)
             button.connect("clicked", lambda _b, k=kind: self._choose_media(k))
             head.append(button)
+            self._pool_add_buttons.append(button)
         panel.append(head)
+
+        self._pool_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self._pool_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         self._pool_box.add_css_class("multae-pool-items")
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
         scroller.set_child(self._pool_box)
         scroller.set_min_content_height(92)
-        panel.append(scroller)
+        self._pool_body.append(scroller)
 
         backup_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         backup_head.add_css_class("multae-editor-head")
@@ -576,15 +591,57 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         backup_head.append(
             self._dim("手动移入；仅本次会话有效，不写入 .multae")
         )
-        panel.append(backup_head)
+        self._pool_body.append(backup_head)
         self._backup_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         self._backup_box.add_css_class("multae-pool-items")
         backup_scroller = Gtk.ScrolledWindow()
         backup_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
         backup_scroller.set_child(self._backup_box)
         backup_scroller.set_min_content_height(76)
-        panel.append(backup_scroller)
+        self._pool_body.append(backup_scroller)
+        panel.append(self._pool_body)
+        self._pool_expanded = False
+        self._apply_pool_expanded()
         return panel
+
+    def _on_pool_toggled(self, button: Gtk.ToggleButton) -> None:
+        self._pool_expanded = bool(button.get_active())
+        self._apply_pool_expanded()
+
+    def _set_pool_expanded(self, expanded: bool) -> None:
+        expanded = bool(expanded)
+        if self._pool_toggle is not None and self._pool_toggle.get_active() != expanded:
+            self._pool_toggle.set_active(expanded)
+        else:
+            self._pool_expanded = expanded
+            self._apply_pool_expanded()
+
+    def _apply_pool_expanded(self) -> None:
+        if self._pool_body is not None:
+            self._pool_body.set_visible(self._pool_expanded)
+        if self._pool_hint is not None:
+            self._pool_hint.set_visible(self._pool_expanded)
+        for button in self._pool_add_buttons:
+            button.set_visible(self._pool_expanded)
+        if self._pool_toggle is not None:
+            self._pool_toggle.set_tooltip_text(
+                "收起资源池" if self._pool_expanded else "展开资源池"
+            )
+        self._update_pool_header()
+
+    def _update_pool_header(self) -> None:
+        if self._pool_toggle is None:
+            return
+        main = sum(1 for item in self._pool.values() if not item.backup)
+        main += sum(1 for item in self._category_pool.values() if not item.backup)
+        backup = sum(1 for item in self._pool.values() if item.backup)
+        backup += sum(1 for item in self._category_pool.values() if item.backup)
+        text = "资源池"
+        text += f" · {main} 项" if main else " · 空"
+        if backup:
+            text += f" · 备用 {backup}"
+        arrow = "▾" if self._pool_expanded else "▸"
+        self._pool_toggle.set_label(f"{arrow} {text}")
 
     @staticmethod
     def _dim(text: str) -> Gtk.Label:
@@ -1695,6 +1752,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
                     )
             else:
                 self._backup_box.append(self._dim("没有备用资源"))
+        self._update_pool_header()
 
     def _build_pool_card(self, item: _PoolItem) -> Gtk.Widget:
         card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)

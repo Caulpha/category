@@ -132,6 +132,20 @@ def main() -> int:
             check(view._auto_check is not None and not view._auto_check.get_active(), "manual check")
             check(view._recent_count == 2, "recent highlight count from config")
             check(view._recent_persistent, "recent highlight mode from config")
+            check(view._pool_toggle is not None
+                  and not view._pool_toggle.get_active(),
+                  "resource pool starts collapsed")
+            check(view._pool_body is not None and not view._pool_body.get_visible(),
+                  "collapsed pool body hidden")
+            view._set_pool_expanded(True)
+            check(view._pool_toggle.get_active() and view._pool_body.get_visible(),
+                  "resource pool expands")
+            check(all(button.get_visible() for button in view._pool_add_buttons),
+                  "pool add buttons visible when expanded")
+            view._set_pool_expanded(False)
+            check(not view._pool_toggle.get_active()
+                  and not view._pool_body.get_visible(),
+                  "resource pool collapses to one row")
             media_id = view._add_media_from_bytes(PNG, "image/png", "shot")
             check(media_id == 1, "new resource id")
             check("{{multae:1}}" in view._source_buffer.get_text(
@@ -139,6 +153,7 @@ def main() -> int:
             ), "visible token inserted")
             check(view._vim is not None, "vim engine built")
             check(view._pool_box.get_first_child() is not None, "pool card built")
+            check("1 项" in view._pool_toggle.get_label(), "collapsed header shows count")
             end = view._source_buffer.get_end_iter()
             for ch in "abc":
                 view._source_buffer.insert(end, ch)
