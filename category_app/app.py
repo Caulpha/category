@@ -31,7 +31,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib, Gio, Gdk, GObject, Pango  # noqa: E402
 
 from . import config as cfg  # noqa: E402
-from . import actions, db, history, openers, operations, semantic, service  # noqa: E402
+from . import actions, db, history, openers, operations, search_results, semantic, service  # noqa: E402
 from .command_palette import CommandPalette  # noqa: E402
 from .commands import Command, CommandRegistry  # noqa: E402
 from .dialogs import DialogsMixin  # noqa: E402
@@ -1407,7 +1407,7 @@ class App(Gtk.Application):
         assert not w.tb_left.get_visible(), "标题栏左段应随左栏收起"
         w._show_left(True)
         assert w.tb_left.get_visible(), "标题栏左段应随左栏展开"
-        merged_tags = w._merge_tag_entries(
+        merged_tags = search_results.merge_tag_entries(
             [{"tag_id": 1, "tag_name": "x"}],
             [{"tag_id": 1, "tag_name": "x"}],
             [{"id": 1, "score": 0.4}],
@@ -1418,7 +1418,7 @@ class App(Gtk.Application):
         assert merged_tags[1]["badges"] == [
             "名称匹配", "备注匹配", "名称语义匹配 40.0%", "备注语义匹配 60.0%"
         ], merged_tags[1]["badges"]
-        merged_files = w._merge_file_entries(
+        merged_files = search_results.merge_file_entries(
             [{"file_id": 2, "original_name": "a.md", "rel_path": "a.md"}],
             [{"id": 2, "text": "a.md", "score": 0.5}],
         )

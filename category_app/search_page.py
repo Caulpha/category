@@ -16,7 +16,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
-from . import actions, db, operations, search_semantic, semantic, service  # noqa: E402
+from . import actions, db, operations, search_results, search_semantic, semantic, service  # noqa: E402
 from .search_model import BatchSelection, SearchTree, SemanticState  # noqa: E402
 
 
@@ -1045,62 +1045,6 @@ class SearchPageMixin:
         self.status.set_text(f"已删除标签：{name}")
         self._do_search()
 
-    def _merge_file_entries(
-        self, files: list[dict[str, Any]], sem_files: list[dict[str, Any]]
-    ) -> dict[int, dict[str, Any]]:
-        entries: dict[int, dict[str, Any]] = {}
-        for f in files:
-            fid = int(f["file_id"])
-            entry = entries.setdefault(
-                fid, {"name": f["original_name"] or f["rel_path"], "badges": []}
-            )
-            entry["badges"].append("匹配")
-        for h in sem_files:
-            fid = int(h["id"])
-            entry = entries.setdefault(fid, {"name": h.get("text", ""), "badges": []})
-            score = h.get("score")
-            entry["badges"].append(
-                f"语义匹配 {score * 100:.1f}%" if isinstance(score, (int, float)) else "语义匹配"
-            )
-        return entries
-
-    def _merge_tag_entries(
-        self,
-        tags_name: list[dict[str, Any]],
-        tags_info: list[dict[str, Any]],
-        sem_names: list[dict[str, Any]],
-        sem_infos: list[dict[str, Any]],
-        names: dict[int, str],
-    ) -> dict[int, dict[str, Any]]:
-        entries: dict[int, dict[str, Any]] = {}
-
-        def add_tag(tid: int, name: str, badge: str) -> None:
-            entry = entries.setdefault(int(tid), {"name": name, "badges": []})
-            if badge not in entry["badges"]:
-                entry["badges"].append(badge)
-
-        for t in tags_name:
-            add_tag(t["tag_id"], t["tag_name"], "名称匹配")
-        for t in tags_info:
-            add_tag(t["tag_id"], t["tag_name"], "备注匹配")
-        for h in sem_names:
-            tid = int(h["id"])
-            score = h.get("score")
-            add_tag(
-                tid,
-                names.get(tid, h.get("text", "")),
-                f"名称语义匹配 {score * 100:.1f}%" if isinstance(score, (int, float)) else "名称语义匹配",
-            )
-        for h in sem_infos:
-            tid = int(h["id"])
-            score = h.get("score")
-            add_tag(
-                tid,
-                names.get(tid, h.get("text", "")),
-                f"备注语义匹配 {score * 100:.1f}%" if isinstance(score, (int, float)) else "备注语义匹配",
-            )
-        return entries
-
     def _enter_result_batch_mode(self) -> None:
         if not getattr(self, "_result_chip_buttons", None):
             self.status.set_text("没有可批量删除的结果")
@@ -1314,12 +1258,7 @@ class SearchPageMixin:
         sem_files = [h for h in semantic_hits if h.get("kind") == "file"]
         sem_names = [h for h in semantic_hits if h.get("kind") == "tag_name"]
         sem_infos = [h for h in semantic_hits if h.get("kind") == "tag_info"]
-        tag_ids = {int(h["id"]) for h in [*sem_names, *sem_infos]}
-        for t in [*basic.get("tags_name", []), *basic.get("tags_info", [])]:
-            tag_ids.add(int(t["tag_id"]))
-        for item in related:
-            if item.get("kind") == "tag":
-                tag_ids.add(int(item["id"]))
+        tag_ids = search_results.collect_tag_ids(basic, related, semantic_hits)
         names: dict[int, str] = {}
         infos: dict[int, str] = {}
         if tag_ids:
@@ -1333,8 +1272,8 @@ class SearchPageMixin:
             names = {int(row["tag_id"]): row["tag_name"] for row in rows}
             infos = {int(row["tag_id"]): row["tag_info"] for row in rows}
 
-        file_entries = self._merge_file_entries(basic["files"], sem_files)
-        tag_entries = self._merge_tag_entries(
+        file_entries = search_results.merge_file_entries(basic["files"], sem_files)
+        tag_entries = search_results.merge_tag_entries(
             basic.get("tags_name", []),
             basic.get("tags_info", []),
             sem_names,
@@ -1345,12 +1284,7 @@ class SearchPageMixin:
         for tid, entry in tag_entries.items():
             entry["info"] = infos.get(tid, "")
 
-        file_batch = [
-            (int(fid), entry["name"]) for fid, entry in file_entries.items()
-        ]
-        tag_batch = [
-            (int(tid), entry["name"]) for tid, entry in tag_entries.items()
-        ]
+        file_batch, tag_batch = search_results.batch_items(file_entries, tag_entries)
         self._batch_items = {"files": file_batch, "tags": tag_batch}
         batch_keys = {
             ("file", int(fid)) for fid, _name in file_batch

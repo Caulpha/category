@@ -132,6 +132,8 @@ Window 的可变界面状态集中在 `category_app/workspace.py` 的 `Workspace
 
 语义搜索的后台边界收在 `category_app/search_semantic.py`：`SemanticRunner.start_search()` / `start_backfill()` 负责线程和回调投递，`backfill_index()` 负责读标签/文件并更新向量。`SearchPageMixin` 只负责 Spinner、状态文字和结果渲染，测试可注入同步 runner，不启动真实线程。
 
+搜索结果的合并与批量条目准备收在 `category_app/search_results.py`：`collect_tag_ids()`、`merge_file_entries()`、`merge_tag_entries()`、`batch_items()` 都是纯函数；`SearchPageMixin` 只负责查询标签名、构建 GTK 行和按钮。
+
 ## 7. 页面与状态（清单）
 
 | 页面 | 状态 |
