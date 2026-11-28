@@ -432,11 +432,30 @@ def main() -> int:
                   and view._outline_panel.get_visible(),
                   "outline panel starts visible")
             view._outline_button.set_active(False)
-            check(not view._outline_panel.get_visible(),
-                  "outline button hides the panel")
-            view._outline_button.set_active(True)
+            check(view._outline_button.get_active(),
+                  "the active view mode cannot be blank")
             check(view._outline_panel.get_visible(),
-                  "outline button restores the panel")
+                  "the active outline mode stays visible")
+            view._tree_button.set_active(True)
+            check(view._view_stack.get_visible_child_name() == "tree",
+                  "Tree switches to the block view")
+            check(not view._outline_panel.get_visible(),
+                  "Tree hides the outline sidebar")
+            check(not view._outline_button.get_active(),
+                  "Tree deactivates the outline mode")
+            check(not view._outline_graph_button.get_active(),
+                  "Tree deactivates the graph mode")
+            check(not view._expand_button.get_sensitive(),
+                  "Tree disables the editor expand button")
+            view._outline_button.set_active(True)
+            check(view._view_stack.get_visible_child_name() == "document",
+                  "outline mode restores the document view")
+            check(view._outline_panel.get_visible(),
+                  "outline mode restores the outline sidebar")
+            check(not view._tree_button.get_active(),
+                  "outline mode deactivates Tree")
+            check(view._expand_button.get_sensitive(),
+                  "outline mode enables the editor expand button")
             view._expand_button.emit("clicked")
             check(view._editor_panel.get_visible(),
                   "editor expands beside preview")
@@ -589,8 +608,10 @@ def main() -> int:
             ]
             check(not {"校验", "重新载入", "历史"} & set(labels),
                   "obsolete toolbar entries are gone")
-            view._outline_graph_button.set_active(False)
-            check(not panel.graph_mode(), "graph view can switch back to the tree")
+            view._outline_button.set_active(True)
+            check(not panel.graph_mode(), "outline mode switches the graph back to the tree")
+            check(not view._outline_graph_button.get_active(),
+                  "outline mode deactivates the graph view")
             if view._editor_expanded:
                 view._toggle_editor_expanded()
             check(not view._editor_panel.get_visible(), "editor is collapsed for outline test")
@@ -671,6 +692,10 @@ def main() -> int:
             view._tree_button.set_active(True)
             check(view._view_stack.get_visible_child_name() == "tree",
                   "tree mode switches the view stack")
+            check(not view._outline_panel.get_visible(),
+                  "tree mode hides the outline sidebar")
+            check(not view._outline_graph_button.get_active(),
+                  "tree mode turns the outline graph off")
             tree = view._tree_view
             check(tree is not None, "tree view exists")
             check(tree is not None and not hasattr(tree._list, "_root_label"),
@@ -823,23 +848,34 @@ def main() -> int:
                     view._source_buffer.get_end_iter(),
                     True,
                 ), "tree undo restores a deleted block")
-            check(view._outline_graph_button.get_sensitive(),
-                  "graph view stays available in tree mode")
+            check(not view._outline_panel.get_visible(),
+                  "tree mode does not show the outline sidebar")
+            check(not view._outline_graph_button.get_active(),
+                  "tree mode does not show the outline graph")
             view._outline_graph_button.set_active(True)
-            check(view._tree_button.get_active(),
-                  "graph view and tree mode can be active together")
-            check(view._view_stack.get_visible_child_name() == "tree",
-                  "showing the outline graph keeps the tree view")
-            check(view._outline_panel.graph_mode(),
-                  "opening graph view while in tree mode shows the graph")
-            check(view._outline_panel.get_visible(),
-                  "the outline sidebar stays visible beside tree mode")
-            view._outline_graph_button.set_active(False)
-            check(view._tree_button.get_active(),
-                  "closing graph view leaves tree mode active")
-            view._tree_button.set_active(False)
+            check(not view._tree_button.get_active(),
+                  "opening graph view exits tree mode")
             check(view._view_stack.get_visible_child_name() == "document",
-                  "leaving tree mode restores the document view")
+                  "graph mode restores the document view")
+            check(view._outline_panel.get_visible(),
+                  "graph mode shows the outline sidebar")
+            check(view._outline_panel.graph_mode(),
+                  "graph mode shows the graph body")
+            view._tree_button.set_active(True)
+            check(view._view_stack.get_visible_child_name() == "tree",
+                  "Tree can replace graph mode")
+            check(not view._outline_panel.get_visible(),
+                  "Tree hides the graph sidebar again")
+            check(not view._outline_graph_button.get_active(),
+                  "Tree deactivates graph mode")
+            view._outline_button.set_active(True)
+            check(view._view_stack.get_visible_child_name() == "document",
+                  "outline mode restores the document view")
+            check(view._outline_panel.get_visible()
+                  and not view._outline_panel.graph_mode(),
+                  "outline mode restores the outline tree")
+            check(not view._tree_button.get_active(),
+                  "outline mode deactivates Tree")
             window._close_tab_now(window.tabs.index(tab))
             check(not window.tabs, "tab closed")
 

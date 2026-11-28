@@ -260,6 +260,8 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self._outline_button: Gtk.ToggleButton | None = None
         self._outline_graph_button: Gtk.ToggleButton | None = None
         self._tree_button: Gtk.ToggleButton | None = None
+        self._view_mode = "outline"
+        self._mode_syncing = False
         self._tree_view: MultaeTreeView | None = None
         self._view_stack: Gtk.Stack | None = None
         self._editor_expanded = False
@@ -336,9 +338,9 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self._outline_button = Gtk.ToggleButton(label="目录")
         self._outline_button.add_css_class("flat")
         self._outline_button.set_active(True)
-        self._outline_button.set_tooltip_text("显示或隐藏正文目录")
+        self._outline_button.set_tooltip_text("查看正文目录树")
         self._outline_button.connect(
-            "toggled", lambda button: self._set_outline_visible(button.get_active())
+            "toggled", lambda button: self._on_view_mode_toggled("outline", button)
         )
         bar.append(self._outline_button)
         self._outline_graph_button = Gtk.ToggleButton(label="graph view")
@@ -347,14 +349,14 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             "以图显示正文目录；连线只表示标题父子关系"
         )
         self._outline_graph_button.connect(
-            "toggled", lambda button: self._set_outline_graph(button.get_active())
+            "toggled", lambda button: self._on_view_mode_toggled("graph", button)
         )
         bar.append(self._outline_graph_button)
         self._tree_button = Gtk.ToggleButton(label="Tree")
         self._tree_button.add_css_class("flat")
         self._tree_button.set_tooltip_text("按标题块并排浏览（只读）")
         self._tree_button.connect(
-            "toggled", lambda button: self._set_tree_mode(button.get_active())
+            "toggled", lambda button: self._on_view_mode_toggled("tree", button)
         )
         bar.append(self._tree_button)
         self._auto_check = Gtk.CheckButton(label="自动预览")
@@ -422,9 +424,9 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             on_apply=self._apply_tree_text,
         )
         self._view_stack.add_named(self._tree_view, "tree")
-        # Keep the outline sidebar outside the document/tree stack.  Tree mode
-        # therefore shows the block browser and the outline (or its graph) at
-        # the same time instead of replacing the sidebar.
+        # The outline tree, outline graph, and block tree are three peer
+        # views.  Exactly one is active: Tree fills the workspace and hides
+        # the outline, while the other two share the sidebar.
         workspace = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         workspace.set_wide_handle(True)
         workspace.set_vexpand(True)
@@ -445,6 +447,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             # The editor starts folded, so the mode bar starts hidden too.
             self._vim_status.set_visible(False)
         self._update_vim_status()
+        self._apply_view_mode(self._view_mode)
 
     def _build_editor_panel(self) -> Gtk.Widget:
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -1007,38 +1010,63 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             self.session.set_error(str(exc))
             self._set_status(f"读取文档失败：{exc}")
 
-    def _set_outline_visible(self, show: bool) -> None:
-        if self._outline_panel is None:
+    def _on_view_mode_toggled(
+        self,
+        mode: str,
+        button: Gtk.ToggleButton,
+    ) -> None:
+        if self._mode_syncing:
             return
-        if (
-            not show
-            and self._outline_graph_button is not None
-            and self._outline_graph_button.get_active()
-        ):
-            self._outline_graph_button.set_active(False)
-        self._outline_panel.set_visible(show)
-        workspace = getattr(self, "_workspace_paned", None)
-        if workspace is not None:
-            workspace.set_position(210 if show else 0)
+        if button.get_active():
+            self._set_view_mode(mode)
+            return
+        # One of the three peer views is always active.  Clicking the active
+        # button again is a no-op rather than leaving an empty workspace.
+        self._mode_syncing = True
+        try:
+            button.set_active(True)
+        finally:
+            self._mode_syncing = False
 
-    def _set_outline_graph(self, active: bool) -> None:
-        if self._outline_panel is None:
+    def _set_view_mode(self, mode: str) -> None:
+        if mode not in {"outline", "graph", "tree"}:
             return
-        if active:
-            if (
-                self._outline_button is not None
-                and not self._outline_button.get_active()
-            ):
-                self._outline_button.set_active(True)
-            self._outline_panel.set_graph_mode(True)
-            workspace = getattr(self, "_workspace_paned", None)
-            if workspace is not None:
-                workspace.set_position(self._outline_graph_width())
-        else:
+        self._view_mode = mode
+        self._mode_syncing = True
+        try:
+            if self._outline_button is not None:
+                self._outline_button.set_active(mode == "outline")
+            if self._outline_graph_button is not None:
+                self._outline_graph_button.set_active(mode == "graph")
+            if self._tree_button is not None:
+                self._tree_button.set_active(mode == "tree")
+        finally:
+            self._mode_syncing = False
+        self._apply_view_mode(mode)
+
+    def _apply_view_mode(self, mode: str) -> None:
+        if self._view_stack is None or self._outline_panel is None:
+            return
+        workspace = getattr(self, "_workspace_paned", None)
+        if mode == "tree":
+            self._refresh_tree_view()
+            self._view_stack.set_visible_child_name("tree")
             self._outline_panel.set_graph_mode(False)
-            workspace = getattr(self, "_workspace_paned", None)
+            self._outline_panel.set_visible(False)
             if workspace is not None:
-                workspace.set_position(210)
+                workspace.set_position(0)
+            if self._expand_button is not None:
+                self._expand_button.set_sensitive(False)
+            return
+        self._view_stack.set_visible_child_name("document")
+        self._outline_panel.set_visible(True)
+        self._outline_panel.set_graph_mode(mode == "graph")
+        if workspace is not None:
+            workspace.set_position(
+                self._outline_graph_width() if mode == "graph" else 210
+            )
+        if self._expand_button is not None:
+            self._expand_button.set_sensitive(True)
 
     def _outline_graph_width(self) -> int:
         """Give the graph enough room to stay readable without hiding the text."""
@@ -1079,27 +1107,6 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         buffer.insert(buffer.get_start_iter(), text)
         buffer.end_user_action()
         self._set_status("块修改已应用到正文；按保存写入文件")
-
-    def _set_tree_mode(self, active: bool) -> None:
-        if self._view_stack is None:
-            return
-        if active:
-            self._refresh_tree_view()
-            self._view_stack.set_visible_child_name("tree")
-            if self._outline_button is not None:
-                self._outline_button.set_sensitive(True)
-            if self._outline_graph_button is not None:
-                self._outline_graph_button.set_sensitive(True)
-            if self._expand_button is not None:
-                self._expand_button.set_sensitive(False)
-        else:
-            self._view_stack.set_visible_child_name("document")
-            if self._outline_button is not None:
-                self._outline_button.set_sensitive(True)
-            if self._outline_graph_button is not None:
-                self._outline_graph_button.set_sensitive(True)
-            if self._expand_button is not None:
-                self._expand_button.set_sensitive(True)
 
     def _set_body_text(self, text: str) -> None:
         if self._source_buffer is None:
