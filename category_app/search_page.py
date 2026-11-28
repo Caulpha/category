@@ -17,7 +17,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
-from . import actions, db, writes, semantic, service  # noqa: E402
+from . import actions, db, operations, semantic, service, writes  # noqa: E402
 
 
 class SearchPageMixin:
@@ -966,8 +966,7 @@ class SearchPageMixin:
     def _do_delete_search_file(self, entry: dict[str, Any]) -> None:
         file_id = int(entry["file_id"])
         try:
-            with writes.transaction() as conn:
-                actions.unregister_file(conn, file_id)
+            operations.unregister_files([file_id])
             Path(entry["path"]).unlink()
         except OSError as exc:
             self._error(f"删除磁盘文件失败：{exc}")
@@ -1099,8 +1098,7 @@ class SearchPageMixin:
 
     def _do_delete_search_tag(self, tag_id: int, name: str) -> None:
         try:
-            with writes.transaction() as conn:
-                actions.delete_tag(conn, tag_id)
+            operations.delete_tags([tag_id])
         except Exception as exc:
             self._error(f"删除失败：{exc}")
             return
@@ -1328,9 +1326,7 @@ class SearchPageMixin:
                         f = data["file"]
                         paths.append((file_id, Path(f["root_key"]) / f["rel_path"]))
             try:
-                with writes.transaction() as conn:
-                    for file_id, _path in paths:
-                        actions.unregister_file(conn, file_id)
+                operations.unregister_files([file_id for file_id, _path in paths])
             except Exception as exc:
                 self._error(f"批量删除文件失败：{exc}")
                 return
@@ -1346,20 +1342,21 @@ class SearchPageMixin:
                 + (f"，{failed} 个磁盘文件删除失败" if failed else "")
             )
         else:
-            removed_roots = 0
             roots = [int(x) for x in self.config.data.get("virtual_roots", [])]
+            removed_roots = len([tag_id for tag_id in tag_ids if tag_id in roots])
             try:
-                with writes.transaction() as conn:
-                    for tag_id in tag_ids:
-                        actions.delete_tag(conn, tag_id)
-                        if tag_id in roots:
-                            self.config.remove_virtual_root(tag_id)
-                            removed_roots += 1
-                if removed_roots:
-                    self.config.save()
+                operations.delete_tags(tag_ids)
             except Exception as exc:
                 self._error(f"批量删除标签失败：{exc}")
                 return
+            for tag_id in tag_ids:
+                if tag_id in roots:
+                    self.config.remove_virtual_root(tag_id)
+            if removed_roots:
+                try:
+                    self.config.save()
+                except Exception as exc:
+                    self._error(f"配置保存失败：{exc}")
             self._forget_vectors(tag_ids=tag_ids)
             self.status.set_text(
                 f"已删除 {len(tag_ids)} 个标签"

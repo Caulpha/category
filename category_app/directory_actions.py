@@ -11,7 +11,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from . import actions, db, service
+from . import actions, db, operations, service
 
 
 class DirectoryActionsMixin:
@@ -102,9 +102,10 @@ class DirectoryActionsMixin:
         except OSError as exc:
             self._error(f"重命名失败：{exc}")
             return
-        def work(conn):
-            actions.move_tree_records(conn, root, old_rel, new_rel)
-        self._run(work, success=f"已重命名目录：{new_name}")
+        self._run_operation(
+            lambda: operations.move_tree(root, old_rel, new_rel),
+            success=f"已重命名目录：{new_name}",
+        )
 
     def _unregister_dir(self, entry: dict[str, Any]) -> None:
         path = Path(entry["path"]).resolve()
@@ -127,12 +128,12 @@ class DirectoryActionsMixin:
             return
         removed: list[int] = []
 
-        def work(conn):
-            for root, rel, _n in targets:
-                removed.extend(actions.unregister_tree_records(conn, root, rel))
-
         def apply():
-            if self._run(work):
+            if self._run_operation(
+                lambda: removed.extend(
+                    operations.unregister_trees([(root, rel) for root, rel, _n in targets])
+                )
+            ):
                 self._forget_vectors(file_ids=removed)
                 self.status.set_text(f"已注销 {len(removed)} 个文件：{entry['name']}")
 
@@ -153,11 +154,9 @@ class DirectoryActionsMixin:
             targets = self._registration_targets(path)
             removed: list[int] = []
 
-            def work(conn):
-                for root, rel in targets:
-                    removed.extend(actions.delete_tree_records(conn, root, rel))
-
-            if not self._run(work):
+            if not self._run_operation(
+                lambda: removed.extend(operations.delete_trees(targets))
+            ):
                 return
             self._forget_vectors(file_ids=removed)
             try:

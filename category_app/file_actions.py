@@ -16,7 +16,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gio, Gtk  # noqa: E402
 
-from . import actions, db, multae, openers, service  # noqa: E402
+from . import actions, db, multae, openers, operations, service  # noqa: E402
 
 
 class FileActionsMixin:
@@ -64,9 +64,9 @@ class FileActionsMixin:
             return
         root = self._root_for(path)
         rel = path.relative_to(root)
-        self._run(
-            lambda conn: actions.create_file_record(
-                conn, root_key=root, rel_path=rel, original_name=name
+        self._run_operation(
+            lambda: operations.register_file(
+                root_key=root, rel_path=rel, original_name=name
             ),
             success=f"已创建并登记：{name}",
         )
@@ -145,33 +145,22 @@ class FileActionsMixin:
         source = Path(entry["path"])
         old_id = int(entry["file_id"]) if entry.get("file_id") else None
 
-        def work(conn):
-            try:
-                multae.write_v1_document(target, text, [], allow_empty=True)
-                root = self._root_for(target)
-                rel = target.relative_to(root)
-                tag_ids: list[int] = []
-                if old_id is not None:
-                    old = service.file_page(conn, old_id)
-                    if old:
-                        tag_ids = [int(t["tag_id"]) for t in old["tags"]]
-                new_id = actions.create_file_record(
-                    conn,
-                    root_key=root,
-                    rel_path=rel,
-                    original_name=target.name,
-                    tag_ids=tag_ids,
-                )
-                if old_id is not None and not keep_original:
-                    actions.copy_file_relations(conn, old_id, new_id)
-                    actions.unregister_file(conn, old_id)
-                    source.unlink()
-            except Exception:
-                target.unlink(missing_ok=True)
-                raise
-
+        root = self._root_for(target)
+        rel = target.relative_to(root)
         mode = "原文件已删除" if not keep_original else "原文件保留"
-        if self._run(work, success=f"已转换为：{target.name}（{mode}）"):
+        if self._run_operation(
+            lambda: operations.convert_file(
+                old_file_id=old_id,
+                source=source,
+                target=target,
+                root_key=root,
+                rel_path=rel,
+                original_name=target.name,
+                text=text,
+                keep_original=keep_original,
+            ),
+            success=f"已转换为：{target.name}（{mode}）",
+        ):
             if old_id is not None and not keep_original:
                 self._forget_vectors(file_ids=[old_id])
 
@@ -225,7 +214,9 @@ class FileActionsMixin:
         return None
 
     def _register_real_root(self, path: Path) -> None:
-        if not self._run(lambda conn: actions.register_tree(conn, path), success=f"已扫描登记：{path}"):
+        if not self._run_operation(
+            lambda: operations.register_tree(path), success=f"已扫描登记：{path}"
+        ):
             return
         self.config.add_real_root(path)
         try:
@@ -302,15 +293,14 @@ class FileActionsMixin:
             self._error(f"复制失败：{exc}")
             return
 
-        def work(conn):
-            actions.create_file_record(
-                conn,
+        self._run_operation(
+            lambda: operations.register_file(
                 root_key=service.MANAGED_ROOT,
                 rel_path=Path("default") / source.name,
                 original_name=source.name,
-            )
-
-        self._run(work, success=f"已复制并登记：{dest}")
+            ),
+            success=f"已复制并登记：{dest}",
+        )
 
     def _register(self, entry: dict[str, Any]) -> None:
         default = entry["name"]
@@ -335,28 +325,23 @@ class FileActionsMixin:
             if candidates and not self._confirm_similar(tag_name, candidates):
                 return
 
-        def work(conn):
-            ids = []
-            for tag_name in tags:
-                tag = actions.find_tag_by_name(conn, tag_name)
-                ids.append(int(tag["tag_id"]) if tag else actions.create_tag(conn, tag_name))
-            actions.create_file_record(
-                conn,
+        self._run_operation(
+            lambda: operations.register_file(
                 root_key=root,
                 rel_path=rel,
                 original_name=name,
                 mime=entry.get("mime") or actions.guess_mime(name),
-                tag_ids=ids,
-            )
-
-        self._run(work, success=f"已登记：{name}")
+                tag_names=tags,
+            ),
+            success=f"已登记：{name}",
+        )
 
     def _unregister(self, entry: dict[str, Any]) -> None:
         file_id = int(entry["file_id"])
 
         def apply():
-            if self._run(
-                lambda conn: actions.unregister_file(conn, file_id),
+            if self._run_operation(
+                lambda: operations.unregister_files([file_id]),
                 success=f"已注销：{entry['name']}",
             ):
                 self._forget_vectors(file_ids=[file_id])
@@ -372,11 +357,9 @@ class FileActionsMixin:
             file_id = int(entry.get("file_id") or 0)
             registered = bool(entry.get("registered"))
 
-            def work(conn):
-                if registered:
-                    actions.unregister_file(conn, file_id)
-
-            if not self._run(work):
+            if not self._run_operation(
+                lambda: operations.unregister_files([file_id]) if registered else None
+            ):
                 return
             if registered and file_id:
                 self._forget_vectors(file_ids=[file_id])

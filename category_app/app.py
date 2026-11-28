@@ -31,7 +31,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib, Gio, Gdk, GObject, Pango  # noqa: E402
 
 from . import config as cfg  # noqa: E402
-from . import actions, db, writes, history, openers, semantic, service  # noqa: E402
+from . import actions, db, history, openers, operations, semantic, service, writes  # noqa: E402
 from .command_palette import CommandPalette  # noqa: E402
 from .commands import Command, CommandRegistry  # noqa: E402
 from .dialogs import DialogsMixin  # noqa: E402
@@ -823,8 +823,7 @@ class Window(
 
         def apply():
             try:
-                with writes.transaction() as conn:
-                    actions.rename_tag(conn, tag_id, name)
+                operations.rename_tag(tag_id, name)
             except Exception as exc:
                 self._error(f"重命名失败：{exc}")
                 return
@@ -1181,6 +1180,14 @@ class Window(
 
 
     # -- 目录动作 -----------------------------------------------------
+    def _after_write(self, success: str | None = None) -> bool:
+        if success:
+            self.status.set_text(success)
+        self._invalidate_search_cache()
+        self.refresh()
+        self._schedule_semantic_refresh()
+        return True
+
     def _run(self, fn, success: str | None = None) -> bool:
         try:
             with writes.transaction() as conn:
@@ -1188,12 +1195,16 @@ class Window(
         except Exception as exc:
             self._error(str(exc))
             return False
-        if success:
-            self.status.set_text(success)
-        self._invalidate_search_cache()
-        self.refresh()
-        self._schedule_semantic_refresh()
-        return True
+        return self._after_write(success)
+
+    def _run_operation(self, operation, success: str | None = None) -> bool:
+        """Run an operation that owns its transaction; the UI only shows values."""
+        try:
+            operation()
+        except Exception as exc:
+            self._error(str(exc))
+            return False
+        return self._after_write(success)
 
     def _invalidate_search_cache(self) -> None:
         def walk(node: dict[str, Any]) -> None:

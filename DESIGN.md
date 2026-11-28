@@ -116,6 +116,8 @@ create_file(path) / rename_file / move_file
 
 写操作的目标契约是：统一经 `category_app/writes.py` 的 `writes.transaction()` 打开写事务，GUI 不直接开事务、不直接写 SQL；`actions`/service 提供带连接的业务函数和校验。只读查询可以使用短生命周期的 `db.connect()`。新增写路径不得绕过这一层。
 
+高风险、跨表且带业务顺序的写流程统一收在 `category_app/operations.py`：`register_file`、`register_tree`、`unregister_files`、`unregister_trees`、`delete_trees`、`move_tree`、`convert_file`、`rename_tag`、`delete_tags`、`virtual_move_node`、`virtual_delete`、`virtual_extract`、`unhook_virtual`、`add_virtual_child`、`move_file_tag`。这些入口自己开事务、先做参数校验再写库；GUI 通过 `Window._run_operation()` 调用，只传值并展示结果，不再为这些流程直接调用 `actions.*`。
+
 Window 的可变界面状态集中在 `category_app/workspace.py` 的 `WorkspaceState`：标签页列表、当前标签页、侧栏行、当前目录、展开目录与分区开合。标签页生命周期仍由 `tabs.py` 管理，但不再直接维护裸列表；新增 mixin 应通过 `self.workspace` 的方法读写标签状态，而不是各自持有副本。
 
 单个 `.multae` 文档的磁盘基线集中在 `category_app/multae_session.py` 的 `MultaeSession`：文件 id、正文格式、已保存正文/媒体签名、已加载 mtime、dirty 与错误文本。`MultaeView` 及其 save/history mixin 必须通过 `mark_saved()` / `refresh_dirty()` 更新它，不得再各自维护 `_saved_text`、`_saved_pool_sig`、`_loaded_mtime_ns` 等副本。

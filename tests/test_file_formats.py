@@ -27,6 +27,9 @@ class _Dummy(FileActionsMixin):
     def _run(self, _fn, success: str | None = None) -> bool:
         return True
 
+    def _run_operation(self, _op, success: str | None = None) -> bool:
+        return True
+
 
 def test_multae_target_drops_text_suffix() -> None:
     actions = FileActionsMixin()

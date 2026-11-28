@@ -15,7 +15,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
-from . import actions, db, writes, semantic, service  # noqa: E402
+from . import actions, db, operations, semantic, service, writes  # noqa: E402
 
 
 class VirtualDirsMixin:
@@ -267,14 +267,12 @@ class VirtualDirsMixin:
             return
         try:
             path.write_text("")
-            with writes.transaction() as conn:
-                actions.create_file_record(
-                    conn,
-                    root_key=service.MANAGED_ROOT,
-                    rel_path=Path("default") / name,
-                    original_name=name,
-                    tag_ids=[tag_id],
-                )
+            operations.register_file(
+                root_key=service.MANAGED_ROOT,
+                rel_path=Path("default") / name,
+                original_name=name,
+                tag_ids=[tag_id],
+            )
         except Exception as exc:
             try:
                 path.unlink(missing_ok=True)
@@ -309,8 +307,7 @@ class VirtualDirsMixin:
             ):
                 return
         try:
-            with writes.transaction() as conn:
-                actions.rename_tag(conn, tag_id, name)
+            operations.rename_tag(tag_id, name)
         except Exception as exc:
             self._error(f"重命名失败：{exc}")
             return
@@ -338,12 +335,10 @@ class VirtualDirsMixin:
         parent = int(tag["tag_id"])
         root = int(entry["root_id"])
         node = int(entry["tag_id"])
-        work = (
-            lambda conn: actions.virtual_copy_node(conn, root, node, parent)
-            if copy
-            else actions.virtual_move_node(conn, root, node, parent)
+        self._run_operation(
+            lambda: operations.virtual_move_node(root, node, parent, copy=copy),
+            success=("已复制" if copy else "已移动") + f"到：{name}",
         )
-        self._run(work, success=("已复制" if copy else "已移动") + f"到：{name}")
 
     def _virtual_remove_file(self, entry: dict[str, Any]) -> None:
         self._confirm(
@@ -382,12 +377,12 @@ class VirtualDirsMixin:
             self._error("目标就是当前虚目录")
             return
 
-        def work(conn):
-            if move:
-                actions.remove_tag_from_file(conn, entry["file_id"], entry["tag_id"])
-            actions.add_tag_to_file(conn, entry["file_id"], target)
-
-        self._run(work, success=("已移动" if move else "已复制") + f"：{entry['name']} → {name}")
+        self._run_operation(
+            lambda: operations.move_file_tag(
+                entry["file_id"], entry["tag_id"], target, move=move
+            ),
+            success=("已移动" if move else "已复制") + f"：{entry['name']} → {name}",
+        )
         self._schedule_semantic_refresh()
 
     def _highlight_tag(self, tag_id: int) -> None:
@@ -432,16 +427,7 @@ class VirtualDirsMixin:
         root = int(entry["root_id"])
         node = int(entry["tag_id"])
         try:
-            with writes.transaction() as conn:
-                rows = db.rows(
-                    conn,
-                    "select src from category.tag_rel where dst = %s and rel = %s",
-                    (node, root),
-                )
-                parents = {int(r["src"]) for r in rows}
-                if len(parents) != 1:
-                    raise actions.ActionError("该虚目录有多个父目录，不能直接注销")
-                actions.remove_tag_edge(conn, next(iter(parents)), node, root)
+            operations.unhook_virtual(root, node)
         except Exception as exc:
             self._error(f"注销失败：{exc}")
             return
@@ -462,8 +448,7 @@ class VirtualDirsMixin:
     def _do_delete_virtual_tag(self, entry: dict[str, Any]) -> None:
         tag_id = int(entry["tag_id"])
         try:
-            with writes.transaction() as conn:
-                actions.delete_tag(conn, tag_id)
+            operations.delete_tags([tag_id])
         except Exception as exc:
             self._error(f"删除失败：{exc}")
             return
@@ -490,8 +475,7 @@ class VirtualDirsMixin:
 
     def _do_delete_virtual(self, entry: dict[str, Any]) -> None:
         try:
-            with writes.transaction() as conn:
-                n = actions.virtual_delete(conn, entry["root_id"], entry["tag_id"])
+            n = operations.virtual_delete(entry["root_id"], entry["tag_id"])
         except Exception as exc:
             self._error(f"删除失败：{exc}")
             return
@@ -508,8 +492,7 @@ class VirtualDirsMixin:
 
     def _do_extract_virtual(self, entry: dict[str, Any]) -> None:
         try:
-            with writes.transaction() as conn:
-                n = actions.virtual_extract(conn, entry["root_id"], entry["tag_id"])
+            n = operations.virtual_extract(entry["root_id"], entry["tag_id"])
         except Exception as exc:
             self._error(f"抽出失败：{exc}")
             return
@@ -541,11 +524,7 @@ class VirtualDirsMixin:
         if candidates and not self._confirm_similar(name, candidates):
             return
         try:
-            with writes.transaction() as conn:
-                tag = actions.find_tag_by_name(conn, name)
-                tag_id = tag["tag_id"] if tag else actions.create_tag(conn, name)
-                actions.ensure_relation(conn, root_id)
-                actions.add_tag_edge(conn, parent_id, tag_id, root_id)
+            operations.add_virtual_child(root_id, parent_id, name)
         except Exception as exc:
             self._error(f"添加虚子目录失败：{exc}")
             return
