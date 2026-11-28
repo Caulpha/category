@@ -739,6 +739,11 @@ def main() -> int:
                     break
             settings = window._settings_page()
             check(settings is not None, "settings page builds with quick openers")
+            check(
+                getattr(window, "_backup_button", None) is not None
+                and window._backup_button.get_label() == "立即备份…",
+                "settings page exposes local backup",
+            )
 
             from category_app.editor import CarpeEditor
             sample_carpe = root / "carpe.md"

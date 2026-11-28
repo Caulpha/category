@@ -93,6 +93,41 @@ python3 -m category_app.app --multae book.multae
 
 需要 `poppler-utils`（`pdftotext` / `pdfimages`）和 Pillow。`--register` 只接受受管根内的输出；`--no-images` 只提取文字，`--force` 覆盖已有输出，`--min-pixels`/`--min-area`/`--max-image-size`/`--max-images` 控制图片过滤。扫描版 PDF 没有文字层，需要先 OCR；脚本会明确报错而不是生成空文档。
 
+## 本地备份
+
+设置页的「本地备份」可以立即创建一份带时间戳的本地快照；也可以从命令行执行：
+
+```bash
+.venv/bin/python tools/local_backup.py
+.venv/bin/python tools/local_backup.py --output /media/usb/category-backups
+.venv/bin/python tools/local_backup.py --no-history --no-vectors
+```
+
+备份目录包含：
+
+- `database.dump`：PostgreSQL custom-format dump；
+- `files/`：受管 `file/` 根；
+- `history/`：文件历史（可选）；
+- `vectors/`：语义向量（可选）；
+- `manifest.json`：格式版本、应用 schema 版本、清单、数量和 dump 的 SHA-256。
+
+需要 `pg_dump`（PostgreSQL 客户端）。备份先写入临时目录，全部成功后才改名为
+`category-backup-<时间戳>`；目标目录不能位于受管 `file/`、历史或向量目录内。
+备份不包含应用配置、opener、插件和模型文件。
+
+恢复时必须先退出应用，再执行（把路径换成实际备份目录）：
+
+```bash
+pg_restore --clean --if-exists --no-owner --no-acl \
+  --dbname "$CATEGORY_DSN" path/to/category-backup-*/database.dump
+cp -a path/to/category-backup-*/files/. file/
+cp -a path/to/category-backup-*/history/. ~/.local/share/category/history/
+cp -a path/to/category-backup-*/vectors/. ~/.local/share/category/vectors/
+```
+
+如果备份时用了 `--no-history`/`--no-vectors` 或 GUI 未选这些内容，对应目录不存在，
+恢复时跳过即可。恢复数据库会覆盖现有 schema，请先确保应用已停止。
+
 ## 验收
 
 ```bash

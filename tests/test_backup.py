@@ -1,0 +1,125 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from category_app import backup
+
+
+def _fake_dump(dsn: str, path):
+    path.write_bytes(b"custom dump")
+
+
+def _make_roots(tmp_path):
+    managed = tmp_path / "managed"
+    history = tmp_path / "history"
+    vectors = tmp_path / "vectors"
+    managed.mkdir()
+    history.mkdir()
+    vectors.mkdir()
+    (managed / "paper.md").write_text("hello", encoding="utf-8")
+    (managed / "sub").mkdir()
+    (managed / "sub" / "note.txt").write_text("note", encoding="utf-8")
+    (history / "v1").write_text("old", encoding="utf-8")
+    (vectors / "index").write_text("vec", encoding="utf-8")
+    return managed, history, vectors
+
+
+def test_create_backup_copies_database_files_history_and_vectors(tmp_path):
+    managed, history, vectors = _make_roots(tmp_path)
+    destination = tmp_path / "backups"
+
+    result = backup.create_backup(
+        destination,
+        managed_root=managed,
+        history_root=history,
+        vectors_root=vectors,
+        pg_dump_runner=_fake_dump,
+        schema_versions=("001", "002"),
+    )
+
+    assert result.path.parent == destination
+    assert result.path.name.startswith("category-backup-")
+    assert (result.path / backup.DUMP_NAME).read_bytes() == b"custom dump"
+    assert (result.path / "files" / "paper.md").read_text(encoding="utf-8") == "hello"
+    assert (result.path / "files" / "sub" / "note.txt").read_text(encoding="utf-8") == "note"
+    assert (result.path / "history" / "v1").read_text(encoding="utf-8") == "old"
+    assert (result.path / "vectors" / "index").read_text(encoding="utf-8") == "vec"
+    assert result.file_count == 2
+    assert result.history_count == 1
+    assert result.vector_count == 1
+    assert result.dump_bytes == len(b"custom dump")
+    assert result.total_bytes > 0
+
+    manifest = json.loads((result.path / backup.MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert manifest["format"] == backup.FORMAT_VERSION
+    assert manifest["application"] == "category"
+    assert manifest["schema_versions"] == ["001", "002"]
+    assert manifest["counts"] == {"files": 2, "history": 1, "vectors": 1}
+    assert "database.dump" in manifest["contents"]
+
+
+def test_create_backup_can_skip_history_and_vectors(tmp_path):
+    managed, history, vectors = _make_roots(tmp_path)
+    result = backup.create_backup(
+        tmp_path / "backups",
+        managed_root=managed,
+        history_root=history,
+        vectors_root=vectors,
+        include_history=False,
+        include_vectors=False,
+        pg_dump_runner=_fake_dump,
+        schema_versions=(),
+    )
+
+    assert not (result.path / "history").exists()
+    assert not (result.path / "vectors").exists()
+    assert result.history_count == 0
+    assert result.vector_count == 0
+
+
+def test_create_backup_refuses_destination_inside_managed_root(tmp_path):
+    managed, history, vectors = _make_roots(tmp_path)
+    with pytest.raises(backup.BackupError):
+        backup.create_backup(
+            managed / "backups",
+            managed_root=managed,
+            history_root=history,
+            vectors_root=vectors,
+            pg_dump_runner=_fake_dump,
+            schema_versions=(),
+        )
+
+
+def test_create_backup_removes_staging_after_dump_failure(tmp_path):
+    managed, history, vectors = _make_roots(tmp_path)
+    destination = tmp_path / "backups"
+    destination.mkdir()
+
+    def fail(_dsn: str, _path):
+        raise backup.BackupError("boom")
+
+    with pytest.raises(backup.BackupError, match="boom"):
+        backup.create_backup(
+            destination,
+            managed_root=managed,
+            history_root=history,
+            vectors_root=vectors,
+            pg_dump_runner=fail,
+            schema_versions=(),
+        )
+
+    assert list(destination.iterdir()) == []
+
+
+def test_pg_dump_command_keeps_password_out_of_argv(tmp_path):
+    command, env = backup._pg_dump_command(
+        "postgresql://user:secret@db.example:5432/notes",
+        tmp_path / "dump",
+        "/usr/bin/pg_dump",
+    )
+    assert "secret" not in " ".join(command)
+    assert env["PGPASSWORD"] == "secret"
+    assert "--host" in command and "db.example" in command
+    assert "--dbname" in command and "notes" in command

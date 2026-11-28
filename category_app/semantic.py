@@ -29,6 +29,11 @@ def _data_root() -> Path:
     return _category_data_root() / "vectors"
 
 
+def vectors_root() -> Path:
+    """Return the directory that stores the semantic vector index."""
+    return _data_root()
+
+
 def _model_root() -> Path:
     """Persistent model assets live with category data, not in disposable cache."""
     override = os.environ.get("CATEGORY_MODEL_DIR")

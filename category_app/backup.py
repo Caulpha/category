@@ -1,0 +1,257 @@
+"""Create a self-contained local backup of the knowledge library.
+
+A backup contains a PostgreSQL custom-format dump plus the managed file
+root, file history, and semantic vectors.  The application database is the
+only thing that cannot be reconstructed from the file tree, so the dump is
+written first into a staging directory.  The staging directory is renamed
+into place only after every component has been copied successfully.
+
+The DSN password is passed to ``pg_dump`` through ``PGPASSWORD`` rather than
+the command line, so it never appears in ``ps`` output.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, Sequence
+
+from psycopg.conninfo import conninfo_to_dict
+
+from . import db, history, semantic, service
+
+FORMAT_VERSION = 1
+MANIFEST_NAME = "manifest.json"
+DUMP_NAME = "database.dump"
+
+
+class BackupError(RuntimeError):
+    """A local backup could not be created."""
+
+
+@dataclass(frozen=True)
+class BackupResult:
+    path: Path
+    dump_bytes: int
+    file_count: int
+    history_count: int
+    vector_count: int
+    total_bytes: int
+
+
+def _is_within(path: Path, root: Path) -> bool:
+    try:
+        path.resolve(strict=False).relative_to(root.resolve(strict=False))
+    except ValueError:
+        return False
+    return True
+
+
+def _unique_directory(parent: Path, stamp: str) -> Path:
+    candidate = parent / f"category-backup-{stamp}"
+    if not candidate.exists():
+        return candidate
+    index = 2
+    while True:
+        candidate = parent / f"category-backup-{stamp}-{index}"
+        if not candidate.exists():
+            return candidate
+        index += 1
+
+
+def _count_files(root: Path) -> int:
+    if not root.exists():
+        return 0
+    return sum(1 for item in root.rglob("*") if item.is_file() or item.is_symlink())
+
+
+def _tree_bytes(root: Path) -> int:
+    if not root.exists():
+        return 0
+    total = 0
+    for item in root.rglob("*"):
+        if item.is_file():
+            try:
+                total += item.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _schema_versions() -> tuple[str, ...]:
+    try:
+        with db.connect() as conn:
+            rows = db.rows(
+                conn,
+                "select version from category.schema_migrations order by version",
+            )
+    except Exception:
+        return ()
+    return tuple(str(row.get("version", "")) for row in rows if row.get("version"))
+
+
+def _pg_dump_command(
+    dsn: str, destination: Path, executable: str
+) -> tuple[list[str], dict[str, str]]:
+    info = conninfo_to_dict(dsn)
+    command = [
+        executable,
+        "--format=custom",
+        "--no-owner",
+        "--no-acl",
+        "--file",
+        str(destination),
+    ]
+    for key, flag in (
+        ("host", "--host"),
+        ("port", "--port"),
+        ("user", "--username"),
+        ("dbname", "--dbname"),
+    ):
+        value = info.get(key)
+        if value:
+            command.extend([flag, str(value)])
+
+    env = os.environ.copy()
+    password = info.get("password")
+    if password:
+        env["PGPASSWORD"] = str(password)
+    sslmode = info.get("sslmode")
+    if sslmode:
+        env["PGSSLMODE"] = str(sslmode)
+    return command, env
+
+
+def _run_pg_dump(dsn: str, destination: Path) -> None:
+    executable = shutil.which("pg_dump")
+    if executable is None:
+        raise BackupError("找不到 pg_dump；请安装 PostgreSQL 客户端工具")
+    command, env = _pg_dump_command(dsn, destination, executable)
+    try:
+        completed = subprocess.run(
+            command,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        raise BackupError(f"无法启动 pg_dump：{exc}") from exc
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip()
+        if len(detail) > 2000:
+            detail = detail[-2000:]
+        raise BackupError(f"pg_dump 失败（退出码 {completed.returncode}）：{detail}")
+    if not destination.is_file() or destination.stat().st_size == 0:
+        raise BackupError("pg_dump 没有生成有效的数据库文件")
+
+
+def _copy_tree(source: Path, destination: Path) -> None:
+    if not source.exists():
+        return
+    shutil.copytree(source, destination, dirs_exist_ok=True, symlinks=True)
+
+
+def _write_manifest(path: Path, manifest: dict[str, object]) -> None:
+    payload = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(payload + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def create_backup(
+    destination: str | Path,
+    *,
+    dsn: str | None = None,
+    managed_root: str | Path | None = None,
+    history_root: str | Path | None = None,
+    vectors_root: str | Path | None = None,
+    include_history: bool = True,
+    include_vectors: bool = True,
+    pg_dump_runner: Callable[[str, Path], None] | None = None,
+    schema_versions: Sequence[str] | None = None,
+) -> BackupResult:
+    """Create a timestamped backup directory below *destination*.
+
+    *destination* is the parent directory chosen by the user.  A new
+    ``category-backup-YYYYmmdd-HHMMSS`` directory is created inside it.
+    The operation is staged and only becomes visible under its final name
+    after all components have been copied.
+    """
+
+    destination = Path(destination).expanduser()
+    managed = Path(managed_root).expanduser() if managed_root else service.MANAGED_ROOT
+    hist = Path(history_root).expanduser() if history_root else history.history_root()
+    vectors = Path(vectors_root).expanduser() if vectors_root else semantic.vectors_root()
+
+    for root in (managed, hist, vectors):
+        if _is_within(destination, root):
+            raise BackupError("备份目录不能位于受管文件、历史或向量目录内")
+
+    destination.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    final = _unique_directory(destination, stamp)
+    staging = Path(tempfile.mkdtemp(prefix=".category-backup-", dir=str(destination)))
+    try:
+        dump = staging / DUMP_NAME
+        runner = pg_dump_runner or _run_pg_dump
+        runner(dsn or db.dsn(), dump)
+        if not dump.is_file() or dump.stat().st_size == 0:
+            raise BackupError("数据库备份文件为空")
+
+        contents: list[str] = [DUMP_NAME]
+        _copy_tree(managed, staging / "files")
+        contents.append("files")
+        if include_history:
+            _copy_tree(hist, staging / "history")
+            if (staging / "history").exists():
+                contents.append("history")
+        if include_vectors:
+            _copy_tree(vectors, staging / "vectors")
+            if (staging / "vectors").exists():
+                contents.append("vectors")
+
+        versions = tuple(schema_versions) if schema_versions is not None else _schema_versions()
+        manifest = {
+            "format": FORMAT_VERSION,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "application": "category",
+            "schema_versions": list(versions),
+            "contents": contents,
+            "counts": {
+                "files": _count_files(staging / "files"),
+                "history": _count_files(staging / "history"),
+                "vectors": _count_files(staging / "vectors"),
+            },
+            "database_sha256": _sha256(dump),
+            "database_bytes": dump.stat().st_size,
+        }
+        _write_manifest(staging / MANIFEST_NAME, manifest)
+        os.replace(staging, final)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+    return BackupResult(
+        path=final,
+        dump_bytes=(final / DUMP_NAME).stat().st_size,
+        file_count=_count_files(final / "files"),
+        history_count=_count_files(final / "history"),
+        vector_count=_count_files(final / "vectors"),
+        total_bytes=_tree_bytes(final),
+    )

@@ -8,14 +8,16 @@ they did on :class:`category_app.app.Window`.
 from __future__ import annotations
 
 import copy
+import threading
+from pathlib import Path
 from typing import Any
 
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, GLib, GObject, Gtk, Pango  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
-from . import config as cfg, history, semantic  # noqa: E402
+from . import backup as backup_mod, config as cfg, history, semantic  # noqa: E402
 
 
 class SettingsPageMixin:
@@ -647,7 +649,111 @@ class SettingsPageMixin:
         shortcut_expander.set_expanded(True)
         shortcut_expander.set_child(shortcut_box)
         page.append(shortcut_expander)
+
+        backup_expander = Gtk.Expander(label="本地备份")
+        backup_expander.set_expanded(True)
+        backup_expander.set_child(self._build_local_backup_settings())
+        page.append(backup_expander)
         return page
+
+    def _build_local_backup_settings(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        hint = Gtk.Label(
+            label=(
+                "把数据库、受管文件、文件历史和语义向量写入一个带时间戳的目录。"
+                "备份不会包含应用配置和已安装插件。"
+            ),
+            xalign=0,
+        )
+        hint.add_css_class("dim-label")
+        hint.set_wrap(True)
+        box.append(hint)
+
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        button = Gtk.Button(label="立即备份…")
+        button.set_halign(Gtk.Align.START)
+        button.connect("clicked", self._choose_backup_directory)
+        row.append(button)
+        box.append(row)
+
+        status = Gtk.Label(xalign=0)
+        status.add_css_class("dim-label")
+        status.set_wrap(True)
+        status.set_selectable(True)
+        if getattr(self, "_backup_status_text", ""):
+            status.set_text(self._backup_status_text)
+        box.append(status)
+
+        self._backup_button = button
+        self._backup_status = status
+        return box
+
+    def _choose_backup_directory(self, _button=None) -> None:
+        if getattr(self, "_backup_running", False):
+            return
+        dialog = Gtk.FileDialog(title="选择本地备份保存位置")
+        default = Path.home() / "category-backups"
+        try:
+            default.mkdir(parents=True, exist_ok=True)
+            dialog.set_initial_folder(Gio.File.new_for_path(str(default)))
+        except OSError:
+            pass
+        dialog.select_folder(self.get_root(), None, self._on_backup_directory_chosen)
+
+    def _on_backup_directory_chosen(self, dialog, result) -> None:
+        try:
+            folder = dialog.select_folder_finish(result)
+        except GLib.Error:
+            return
+        if folder is None:
+            return
+        path = folder.get_path()
+        if not path:
+            self._error("无法读取所选备份目录")
+            return
+        self._start_local_backup(Path(path))
+
+    def _start_local_backup(self, parent: Path) -> None:
+        if getattr(self, "_backup_running", False):
+            return
+        self._backup_running = True
+        self._backup_status_text = f"正在备份到 {parent}…"
+        if getattr(self, "_backup_button", None) is not None:
+            self._backup_button.set_sensitive(False)
+        if getattr(self, "_backup_status", None) is not None:
+            self._backup_status.set_text(self._backup_status_text)
+        threading.Thread(
+            target=self._run_local_backup,
+            args=(parent,),
+            daemon=True,
+        ).start()
+
+    def _run_local_backup(self, parent: Path) -> None:
+        try:
+            result = backup_mod.create_backup(parent)
+        except Exception as exc:
+            GLib.idle_add(self._on_local_backup_finished, None, str(exc))
+        else:
+            GLib.idle_add(self._on_local_backup_finished, result, "")
+
+    def _on_local_backup_finished(self, result, error: str) -> bool:
+        self._backup_running = False
+        if getattr(self, "_backup_button", None) is not None:
+            self._backup_button.set_sensitive(True)
+        if error:
+            message = f"备份失败：{error}"
+        else:
+            assert result is not None
+            message = f"备份完成：{result.path}"
+            message += (
+                f"（文件 {result.file_count}，历史 {result.history_count}，"
+                f"向量 {result.vector_count}，{result.total_bytes / 1024 / 1024:.1f} MiB）"
+            )
+        self._backup_status_text = message
+        if getattr(self, "_backup_status", None) is not None:
+            self._backup_status.set_text(message)
+        self.status.set_text(message)
+        return False
 
     def _build_shortcut_settings(
         self, draft: cfg.Config
