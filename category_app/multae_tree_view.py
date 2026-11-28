@@ -426,6 +426,8 @@ class _BlockCard(Gtk.Box):
         self.set_hexpand(True)
         self.set_vexpand(True)
         self.set_tooltip_text("点击选中该块；拖动卡间分隔条调整宽度")
+        self._block = block
+        self._edit_button: Gtk.Button | None = None
 
         def select(*_args) -> None:
             if on_select is not None:
@@ -437,13 +439,15 @@ class _BlockCard(Gtk.Box):
         self._depth = Gtk.Label(label=f"#{block.level}", xalign=0)
         self._depth.add_css_class("multae-tree-depth")
         head.append(self._depth)
-        if current and on_edit is not None:
+        if on_edit is not None:
             edit = Gtk.Button(label="✎")
             edit.add_css_class("flat")
             edit.add_css_class("multae-tree-edit")
             edit.set_tooltip_text("编辑当前块（只允许一块处于编辑状态）")
+            edit.set_visible(current)
             edit.connect("clicked", lambda _button: on_edit(block))
             head.append(edit)
+            self._edit_button = edit
         title = Gtk.Label(label=block.title or "（未命名）", xalign=0)
         title.add_css_class("multae-tree-card-title")
         title.set_ellipsize(Pango.EllipsizeMode.END)
@@ -524,6 +528,14 @@ class _BlockCard(Gtk.Box):
             body.set_margin_end(4)
             self.append(body)
 
+    def set_current(self, current: bool) -> None:
+        if current:
+            self.add_css_class("multae-tree-card-current")
+        else:
+            self.remove_css_class("multae-tree-card-current")
+        if self._edit_button is not None:
+            self._edit_button.set_visible(current)
+
 
 class MultaeTreeView(Gtk.Box):
     """Derived block browser with user-managed comparison columns."""
@@ -548,10 +560,11 @@ class MultaeTreeView(Gtk.Box):
         self._compare_paths: list[tuple[int, ...]] = []
         self._compare_initialized = False
         self._split_positions: list[int] = []
+        self._card_widgets: dict[tuple[int, ...], _BlockCard] = {}
         self._undo_stack: list[str] = []
 
         self._list = _BlockList(
-            on_select=self._select,
+            on_select=self._select_tree,
             root_title=root_title,
             on_add_compare=self.add_compare,
             on_remove_compare=self.remove_compare,
@@ -663,16 +676,29 @@ class MultaeTreeView(Gtk.Box):
         self._selected_path = new_path
         self._list.set_current(block)
         if block is not None:
-            if block.path not in self._compare_paths:
-                if len(self._compare_paths) == 1:
-                    self._compare_paths = [block.path]
-                elif not self._compare_paths and not self._compare_initialized:
-                    self._compare_paths = [block.path]
             self._title.set_text(
                 f"块 {self._index_of(block) + 1} / {len(self._blocks())}"
             )
             self._status(f"已选择块：{block.title}")
         self._render_cards()
+
+    def _select_tree(self, block: Block) -> None:
+        """Select a block from the tree without touching comparison columns.
+
+        The columns are a user-managed set: browsing the tree must not replace
+        a column or reload its WebView.  Only the current-card highlight moves,
+        and only when the block is already displayed.
+        """
+
+        self._list.set_current(block)
+        self._status(f"已选择块：{block.title}")
+        if self._editing_path is not None:
+            # Leave the editor and its card structure untouched while editing;
+            # selecting another tree row only moves the tree highlight.
+            return
+        self._selected_path = block.path
+        for path, card in self._card_widgets.items():
+            card.set_current(path == self._selected_path)
 
     def _begin_edit(self, block: Block) -> None:
         if self._on_apply is None:
@@ -879,20 +905,23 @@ class MultaeTreeView(Gtk.Box):
                 on_cancel=self._cancel_edit,
             )
         editable = self._on_apply is not None
-        return _BlockCard(
+        card = _BlockCard(
             block,
             current=current,
             render_html=self._render_html,
             on_select=self._select,
-            on_edit=self._begin_edit if current and editable else None,
+            on_edit=self._begin_edit if editable else None,
             on_remove=self.remove_compare,
         )
+        self._card_widgets[block.path] = card
+        return card
 
     def _render_cards(self) -> None:
         if self._cards.get_first_child() is not None:
             old_positions = self._collect_split_positions(self._cards.get_first_child())
             if old_positions:
                 self._split_positions = old_positions
+        self._card_widgets = {}
         child = self._cards.get_first_child()
         while child is not None:
             self._cards.remove(child)

@@ -583,7 +583,16 @@ def main() -> int:
                 tree._select(tree._blocks()[1])
                 check(tree.selected_block() is tree._blocks()[1],
                       "tree view selects a block")
-                tree.add_compare(tree._blocks()[0])
+                before_card = tree._cards.get_first_child()
+                before_paths = tuple(tree._compare_paths)
+                tree._select_tree(tree._blocks()[0])
+                check(tree._cards.get_first_child() is before_card,
+                      "tree click does not rebuild comparison columns")
+                check(tuple(tree._compare_paths) == before_paths,
+                      "tree click does not replace comparison columns")
+                check(tree.selected_block() is tree._blocks()[0],
+                      "tree click selects the row without switching columns")
+                tree.add_compare(tree._blocks()[2])
                 check(len(tree._compare_paths) == 2,
                       "tree right-click add creates a second comparison column")
                 check(isinstance(tree._cards.get_first_child(), Gtk.Paned),
@@ -593,7 +602,7 @@ def main() -> int:
                     view._source_buffer.get_end_iter(),
                     True,
                 )
-                tree.remove_compare(tree._blocks()[1])
+                tree.remove_compare(tree._blocks()[2])
                 check(len(tree._compare_paths) == 1,
                       "tree close button removes a comparison column")
                 check(view._source_buffer.get_text(
