@@ -67,6 +67,8 @@ _CSS = """
 .multae-sub { opacity: 0.65; font-size: 0.9em; }
 .multae-panel { padding: 0; }
 .multae-editor-head { padding: 7px 10px 4px 10px; }
+.multae-title-entry { font-weight: 700; font-size: 1.05em; min-height: 30px; }
+.multae-title-suffix { opacity: 0.55; font-size: 0.9em; }
 .multae-hint { opacity: 0.66; font-size: 0.88em; }
 .multae-outline { border-right: 1px solid alpha(currentColor, 0.14); background: alpha(@theme_bg_color, 0.35); }
 .multae-outline-head { padding: 7px 8px 4px 8px; }
@@ -193,12 +195,16 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         path: str | os.PathLike[str],
         *,
         on_title_changed: Callable[[str], None] | None = None,
+        on_path_changed: Callable[[Path], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         _install_css()
         self.app = app
         self.path = Path(path)
         self.on_title_changed = on_title_changed
+        self.on_path_changed = on_path_changed
+        self._title_entry: Gtk.Entry | None = None
+        self._renaming_title = False
         file_id: int | None = None
         try:
             file_id = app.file_id_for_path(self.path)
@@ -455,25 +461,45 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
     def _build_editor_panel(self) -> Gtk.Widget:
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         panel.add_css_class("multae-panel")
-        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
         head.add_css_class("multae-editor-head")
-        title = Gtk.Label(label="正文", xalign=0)
-        title.add_css_class("multae-title")
-        head.append(title)
-        self._format_label = Gtk.Label(xalign=1)
-        self._format_label.add_css_class("multae-sub")
-        self._format_label.set_hexpand(True)
-        head.append(self._format_label)
+        self._title_entry = Gtk.Entry()
+        self._title_entry.set_text(self.path.stem)
+        self._title_entry.set_position(0)
+        self._title_entry.set_placeholder_text("文档标题")
+        self._title_entry.set_hexpand(True)
+        self._title_entry.set_width_chars(10)
+        self._title_entry.add_css_class("multae-title-entry")
+        self._title_entry.set_tooltip_text(
+            "编辑文档标题；按 Enter 或离开输入框后重命名 .multae 文件"
+        )
+        self._title_entry.connect("activate", self._commit_title)
+        title_focus = Gtk.EventControllerFocus()
+        title_focus.connect("leave", self._commit_title)
+        self._title_entry.add_controller(title_focus)
+        head.append(self._title_entry)
+        suffix = Gtk.Label(label=self.path.suffix or ".multae", xalign=0)
+        suffix.add_css_class("multae-title-suffix")
+        head.append(suffix)
         panel.append(head)
+
+        info = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        info.set_margin_start(10)
+        info.set_margin_end(10)
+        info.set_margin_bottom(4)
         hint = Gtk.Label(
             label="Ctrl+S 保存；在正文中输入 {{multae:N}}，或点击下方资源池插入",
             xalign=0,
         )
         hint.add_css_class("multae-hint")
-        hint.set_margin_start(10)
-        hint.set_margin_end(10)
-        hint.set_margin_bottom(4)
-        panel.append(hint)
+        hint.set_hexpand(True)
+        hint.set_ellipsize(Pango.EllipsizeMode.END)
+        info.append(hint)
+        self._format_label = Gtk.Label(xalign=1)
+        self._format_label.add_css_class("multae-sub")
+        self._format_label.set_halign(Gtk.Align.END)
+        info.append(self._format_label)
+        panel.append(info)
 
         buffer = GtkSource.Buffer()
         language = GtkSource.LanguageManager.get_default().get_language("markdown")
@@ -535,6 +561,77 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             )
             self._update_vim_status()
         return panel
+
+    def _reset_title_entry(self) -> None:
+        if self._title_entry is not None:
+            self._title_entry.set_text(self.path.stem)
+            self._title_entry.set_position(0)
+
+    def _title_error(self, message: str) -> None:
+        self._reset_title_entry()
+        self._set_status(message)
+
+    def _commit_title(self, *_args) -> None:
+        """Rename the .multae file when the inline title entry changes."""
+        if self._renaming_title or self._title_entry is None:
+            return
+        raw = self._title_entry.get_text().strip()
+        suffix = self.path.suffix or ".multae"
+        if suffix and raw.endswith(suffix):
+            raw = raw[: -len(suffix)].rstrip()
+        if not raw:
+            self._title_error("标题不能为空")
+            return
+        if raw in {".", ".."} or any(char in raw for char in ("/", "\\", "\x00")):
+            self._title_error("标题不能包含路径分隔符")
+            return
+        if raw == self.path.stem:
+            self._reset_title_entry()
+            return
+        old_path = self.path
+        new_path = old_path.with_name(raw + suffix)
+        if new_path.exists() and new_path != old_path:
+            self._title_error(f"已存在同名文件：{new_path.name}")
+            return
+        if not old_path.exists():
+            self._title_error(f"文件不存在：{old_path}")
+            return
+        self._renaming_title = True
+        try:
+            try:
+                old_path.rename(new_path)
+            except OSError as exc:
+                self._title_error(f"重命名失败：{exc}")
+                return
+            if self.session.file_id is not None:
+                try:
+                    from . import operations
+
+                    targets = self.app._registration_targets(new_path)
+                    if targets:
+                        root, rel_path = targets[0]
+                        operations.move_file(
+                            self.session.file_id,
+                            new_name=new_path.name,
+                            root_key=root,
+                            rel_path=rel_path,
+                        )
+                except Exception as exc:
+                    try:
+                        new_path.rename(old_path)
+                    except OSError:
+                        pass
+                    self._title_error(f"重命名失败：{exc}")
+                    return
+            self.path = new_path
+            if self.on_path_changed is not None:
+                self.on_path_changed(new_path)
+            if self.on_title_changed is not None:
+                self.on_title_changed(self.tab_title())
+            self._reset_title_entry()
+            self._set_status(f"已重命名为「{new_path.name}」")
+        finally:
+            self._renaming_title = False
 
     def _toggle_editor_expanded(self) -> None:
         """Show the editor beside the preview, or fold it away."""

@@ -173,6 +173,20 @@ def main() -> int:
                 check(reader.version == 2, "empty save is v1")
                 check(len(reader.packets) == 2, "empty save text+media")
                 check("{{multae:2}}" in reader.read_packet(1).decode(), "saved anchor")
+
+            check(view._title_entry is not None, "title entry built")
+            check(view._title_entry.get_text() == "empty", "title entry starts with file stem")
+            renamed = empty.with_name("empty-renamed.multae")
+            view._title_entry.set_text("empty-renamed")
+            view._title_entry.emit("activate")
+            check(view.path == renamed, "title renames the .multae path")
+            check(not empty.exists() and renamed.exists(), "title rename moves the file")
+            check(tab.get("multae_path") == str(renamed.resolve()), "tab path follows title")
+            check(tab.get("title") == renamed.name, "tab title follows title")
+            view._title_entry.set_text("")
+            view._title_entry.emit("activate")
+            check(renamed.exists() and view._title_entry.get_text() == "empty-renamed",
+                  "empty title is rejected")
             window._close_tab_now(window.tabs.index(tab))
 
             window._open_multae(v0)

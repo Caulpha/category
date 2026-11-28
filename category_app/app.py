@@ -1026,13 +1026,24 @@ class Window(
             return
         tab["multae_path"] = target
         tab["multae"] = page
-        page.on_title_changed = lambda title, p=target: self._set_multae_tab_title(p, title)
-        self._set_multae_tab_title(target, page.tab_title())
+        page.on_title_changed = lambda title, page=page: self._set_multae_tab_title(page, title)
+        page.on_path_changed = lambda path, page=page: self._set_multae_tab_path(page, path)
+        self._set_multae_tab_title(page, page.tab_title())
 
-    def _set_multae_tab_title(self, path: str, title: str) -> None:
+    def _set_multae_tab_title(self, page, title: str) -> None:
         for tab in self.workspace.tabs:
-            if tab.get("multae_path") == path:
+            if tab.get("multae") is page:
                 tab["title"] = title
+                self._refresh_tabbar()
+                return
+
+    def _set_multae_tab_path(self, page, path: Path | str) -> None:
+        target = str(Path(path).expanduser().resolve(strict=False))
+        for tab in self.workspace.tabs:
+            if tab.get("multae") is page:
+                tab["multae_path"] = target
+                tab["key"] = f"multae:{target}"
+                tab["title"] = page.tab_title()
                 self._refresh_tabbar()
                 return
 
