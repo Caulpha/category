@@ -504,13 +504,23 @@ def main() -> int:
                   ["第一章", "第一节", "细节", "第二章"],
                   "outline hierarchy parsed from headings")
             check(view._outline.nodes[1].level == 2, "outline level from hashes")
+            if view._editor_expanded:
+                view._toggle_editor_expanded()
+            check(not view._editor_panel.get_visible(), "editor is collapsed for outline test")
             first = view._outline.nodes[0]
+            hidden_cursor = view._source_buffer.get_property("cursor-position")
             view._jump_to_outline_node(first)
-            check(view._editor_panel.get_visible(), "outline jump reveals the editor")
-            check(view._source_buffer.get_property("cursor-position") == first.title_offset,
-                  "outline jump places the cursor on the heading")
+            check(not view._editor_panel.get_visible(),
+                  "outline jump keeps a collapsed editor closed")
+            check(not view._editor_expanded,
+                  "outline jump does not expand the hidden editor")
+            check(view._source_buffer.get_property("cursor-position") == hidden_cursor,
+                  "outline jump does not move the hidden editor cursor")
             view._toggle_editor_expanded()
-            check(not view._editor_panel.get_visible(), "outline jump leaves a collapsible editor")
+            check(view._editor_panel.get_visible(), "editor can still be expanded")
+            view._jump_to_outline_node(first)
+            check(view._source_buffer.get_property("cursor-position") == first.title_offset,
+                  "outline jump places the cursor when the editor is open")
 
             second = view._outline.nodes[-1]
             view._outline_panel.set_current(second)
@@ -530,6 +540,24 @@ def main() -> int:
             check(view._source_buffer.get_has_selection(), "outline create selects the new title")
             check([node.title for node in view._outline.nodes].count("新节点") == 1,
                   "outline create refreshes the tree")
+            view._toggle_editor_expanded()
+            check(not view._editor_panel.get_visible(),
+                  "outline create leaves a collapsible editor")
+            before_hidden_create = view._source_buffer.get_text(
+                view._source_buffer.get_start_iter(),
+                view._source_buffer.get_end_iter(),
+                True,
+            )
+            view._create_outline_node("sibling", second)
+            after_hidden_create = view._source_buffer.get_text(
+                view._source_buffer.get_start_iter(),
+                view._source_buffer.get_end_iter(),
+                True,
+            )
+            check(after_hidden_create == before_hidden_create,
+                  "outline create is a no-op while the editor is collapsed")
+            check(not view._editor_expanded,
+                  "outline create does not expand the hidden editor")
             window._close_tab_now(window.tabs.index(tab))
             check(not window.tabs, "tab closed")
 

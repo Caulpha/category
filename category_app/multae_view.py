@@ -1110,6 +1110,9 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
     def _create_outline_node(self, mode: str, node: OutlineNode | None) -> None:
         if self._source_buffer is None:
             return
+        if not self._editor_expanded:
+            self._set_status("编辑页已收起，展开后才能新建标题")
+            return
         text = self._source_buffer.get_text(
             self._source_buffer.get_start_iter(),
             self._source_buffer.get_end_iter(),
@@ -1122,8 +1125,6 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         except ValueError as exc:
             self._set_status(str(exc))
             return
-        if not self._editor_expanded:
-            self._toggle_editor_expanded()
         buffer = self._source_buffer
         buffer.begin_user_action()
         try:
@@ -1147,15 +1148,17 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
     def _jump_to_outline_node(self, node: OutlineNode) -> None:
         if self._source_buffer is None or node.synthetic:
             return
+        self._outline_pending_jump = (node.index, node.title)
         if not self._editor_expanded:
-            self._toggle_editor_expanded()
+            self._apply_pending_outline_jump()
+            self._set_status("编辑页已收起；仅在预览中定位")
+            return
         offset = min(node.title_offset, self._source_buffer.get_char_count())
         iter_ = self._source_buffer.get_iter_at_offset(offset)
         self._source_buffer.place_cursor(iter_)
         if self._text_view is not None:
             self._text_view.scroll_to_iter(iter_, 0.15, True, 0.0, 0.0)
             self._text_view.grab_focus()
-        self._outline_pending_jump = (node.index, node.title)
         self._apply_pending_outline_jump()
 
     def _apply_pending_outline_jump(self) -> None:
