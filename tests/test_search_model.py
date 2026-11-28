@@ -77,7 +77,18 @@ def test_search_page_no_longer_owns_tree_fields() -> None:
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
-    forbidden_attrs = {"search_nodes", "current_search_node", "search_expanded", "_node_seq"}
+    forbidden_attrs = {
+        "search_nodes",
+        "current_search_node",
+        "search_expanded",
+        "_node_seq",
+        "_tree_batch_mode",
+        "_tree_batch_selected",
+        "_tree_batch_order",
+        "_result_batch_mode",
+        "_result_batch_selected",
+        "_result_batch_order",
+    }
     forbidden_calls = {
         "_new_node",
         "_walk_nodes",
@@ -93,3 +104,29 @@ def test_search_page_no_longer_owns_tree_fields() -> None:
             assert node.attr not in forbidden_attrs, f"{rel}: 仍直接访问 {node.attr}"
             if isinstance(node.value, ast.Name) and node.value.id in {"self", "w"}:
                 assert node.attr not in forbidden_calls, f"{rel}: 仍调用旧搜索树方法 {node.attr}"
+
+
+def test_batch_selection_toggle_and_select_all() -> None:
+    from category_app.search_model import BatchSelection
+
+    batch = BatchSelection()
+    batch.enter(["a", "b"])
+    batch.toggle("a", True)
+    assert batch.selected == {"a"}
+    assert batch.select_all() == {"a", "b"}
+    batch.selected.update({"a", "b"})
+    assert batch.select_all() == set()
+
+
+def test_batch_selection_range_and_exit() -> None:
+    from category_app.search_model import BatchSelection
+
+    batch = BatchSelection()
+    batch.enter(["a", "b", "c", "d"])
+    assert batch.range_selection("b", "d", {"a"}) == {"a", "b", "c", "d"}
+    assert batch.range_selection("z", "d", {"a"}) == {"a"}
+    batch.adopt_order(["a", "b"])
+    assert batch.order == ["a", "b"]
+    batch.exit()
+    assert batch.mode is False
+    assert batch.selected == set()

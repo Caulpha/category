@@ -120,3 +120,51 @@ class SearchTree:
             self.current = None
         self.assemble()
         return removed, current_cleared
+
+
+class BatchSelection:
+    """Selection state shared by the search tree and result batch modes."""
+
+    def __init__(self) -> None:
+        self.mode = False
+        self.selected: set[Any] = set()
+        self.order: list[Any] = []
+
+    def enter(self, order: list[Any] | None = None) -> None:
+        self.mode = True
+        self.selected.clear()
+        if order is not None:
+            self.order = list(order)
+
+    def exit(self) -> None:
+        self.mode = False
+        self.selected.clear()
+
+    def adopt_order(self, order: list[Any]) -> None:
+        self.order = list(order)
+        available = set(order)
+        self.selected.intersection_update(available)
+
+    def toggle(self, key: Any, active: bool) -> None:
+        if active:
+            self.selected.add(key)
+        else:
+            self.selected.discard(key)
+
+    def select_all(self) -> set[Any]:
+        if not self.order:
+            return set()
+        if all(key in self.selected for key in self.order):
+            return set()
+        return set(self.order)
+
+    def range_selection(self, anchor: Any, current: Any, base: set[Any]) -> set[Any]:
+        try:
+            left = self.order.index(anchor)
+            right = self.order.index(current)
+        except ValueError:
+            return set(base)
+        start, end = sorted((left, right))
+        selected = set(base)
+        selected.update(self.order[start : end + 1])
+        return selected

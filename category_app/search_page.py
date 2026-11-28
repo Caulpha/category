@@ -18,7 +18,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
 from . import actions, db, operations, semantic, service, writes  # noqa: E402
-from .search_model import SearchTree  # noqa: E402
+from .search_model import BatchSelection, SearchTree  # noqa: E402
 
 
 class SearchPageMixin:
@@ -77,13 +77,9 @@ class SearchPageMixin:
         page.append(self.search_config)
 
         self.search = SearchTree(self.config.data.setdefault("search_trees", []))
-        self._tree_batch_mode = False
-        self._tree_batch_selected: set[str] = set()
-        self._tree_batch_order: list[str] = []
+        self.tree_batch = BatchSelection()
+        self.result_batch = BatchSelection()
         self._tree_batch_buttons: dict[str, Gtk.ToggleButton] = {}
-        self._result_batch_mode = False
-        self._result_batch_selected: set[tuple[str, int]] = set()
-        self._result_batch_order: list[tuple[str, int]] = []
         self._result_chip_buttons: dict[tuple[str, int], Gtk.Button] = {}
         self._result_batch_actions: dict[str, Gtk.Button] = {}
         self._batch_drag_kind: str | None = None
@@ -146,7 +142,7 @@ class SearchPageMixin:
             child = nxt
 
         self._update_tree_batch_controls()
-        self._tree_batch_order = []
+        self.tree_batch.order = []
         self._tree_batch_buttons = {}
 
         def walk(nodes: list[dict[str, Any]], depth: int) -> None:
@@ -154,7 +150,7 @@ class SearchPageMixin:
                 row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
                 row.set_margin_start(depth * 12)
                 children = node.get("children") or []
-                if self._tree_batch_mode:
+                if self.tree_batch.mode:
                     text = node.get("query") or "（空）"
                     descendants = list(self.search.walk(children))
                     if descendants:
@@ -165,11 +161,11 @@ class SearchPageMixin:
                     toggle.set_hexpand(True)
                     toggle.set_halign(Gtk.Align.FILL)
                     node_id = str(node.get("id", ""))
-                    toggle.set_active(node_id in self._tree_batch_selected)
+                    toggle.set_active(node_id in self.tree_batch.selected)
                     toggle.connect(
                         "toggled", lambda b, n=node: self._on_tree_batch_toggled(b, n)
                     )
-                    self._tree_batch_order.append(node_id)
+                    self.tree_batch.order.append(node_id)
                     self._tree_batch_buttons[node_id] = toggle
                     row.append(toggle)
                     self.tree_box.append(row)
@@ -231,11 +227,11 @@ class SearchPageMixin:
         return [
             node
             for node in self.search.walk(self.search.nodes)
-            if str(node.get("id", "")) in self._tree_batch_selected
+            if str(node.get("id", "")) in self.tree_batch.selected
         ]
 
     def _on_tree_bulk_clicked(self) -> None:
-        if self._tree_batch_mode:
+        if self.tree_batch.mode:
             self._delete_tree_batch_selection()
         else:
             self._enter_tree_batch_mode()
@@ -245,16 +241,16 @@ class SearchPageMixin:
             self.status.set_text("搜索树为空")
             return
         self._reset_batch_drag()
-        self._tree_batch_mode = True
-        self._tree_batch_selected.clear()
+        self.tree_batch.mode = True
+        self.tree_batch.selected.clear()
         self._render_search_tree()
         self.status.set_text("批量删除：点击或拖动节点选中，再点“删除所选”；Esc 退出")
 
     def _exit_tree_batch_mode(self, *, message: str | None = "已退出批量删除") -> None:
-        if not self._tree_batch_mode:
+        if not self.tree_batch.mode:
             return
-        self._tree_batch_mode = False
-        self._tree_batch_selected.clear()
+        self.tree_batch.mode = False
+        self.tree_batch.selected.clear()
         self._reset_batch_drag()
         self._render_search_tree()
         if message is not None:
@@ -263,15 +259,15 @@ class SearchPageMixin:
     def _update_tree_batch_controls(self) -> None:
         if not hasattr(self, "tree_bulk_button"):
             return
-        if self._tree_batch_mode:
-            count = len(self._tree_batch_selected)
+        if self.tree_batch.mode:
+            count = len(self.tree_batch.selected)
             self.tree_bulk_button.set_label(
                 "删除所选" if count == 0 else f"删除所选 ({count})"
             )
             self.tree_bulk_button.set_sensitive(count > 0)
-            order = list(getattr(self, "_tree_batch_order", []))
+            order = list(self.tree_batch.order)
             all_selected = bool(order) and all(
-                node_id in self._tree_batch_selected for node_id in order
+                node_id in self.tree_batch.selected for node_id in order
             )
             self.tree_select_all.set_visible(True)
             self.tree_select_all.set_sensitive(bool(order))
@@ -286,12 +282,12 @@ class SearchPageMixin:
             self.tree_title.set_text("搜索树")
 
     def _toggle_tree_batch_all(self) -> None:
-        if not getattr(self, "_tree_batch_mode", False):
+        if not self.tree_batch.mode:
             return
-        order = list(self._tree_batch_order)
+        order = list(self.tree_batch.order)
         if not order:
             return
-        if all(node_id in self._tree_batch_selected for node_id in order):
+        if all(node_id in self.tree_batch.selected for node_id in order):
             selected: set[str] = set()
         else:
             selected = set(order)
@@ -305,11 +301,11 @@ class SearchPageMixin:
     def _set_tree_batch_selected(self, node: dict[str, Any], selected: bool) -> None:
         nid = str(node.get("id", ""))
         if selected:
-            self._tree_batch_selected.add(nid)
+            self.tree_batch.selected.add(nid)
         else:
-            self._tree_batch_selected.discard(nid)
+            self.tree_batch.selected.discard(nid)
         self._update_tree_batch_controls()
-        count = len(self._tree_batch_selected)
+        count = len(self.tree_batch.selected)
         if count:
             self.status.set_text(f"已选择 {count} 个搜索节点；再点“删除所选”")
         else:
@@ -366,9 +362,9 @@ class SearchPageMixin:
         x: float,
         y: float,
     ) -> None:
-        if kind == "tree" and not self._tree_batch_mode:
+        if kind == "tree" and not self.tree_batch.mode:
             return
-        if kind == "result" and not self._result_batch_mode:
+        if kind == "result" and not self.result_batch.mode:
             return
         key = self._batch_key_at(kind, host, x, y)
         if key is None:
@@ -378,9 +374,9 @@ class SearchPageMixin:
         self._batch_drag_start = (float(x), float(y))
         self._batch_drag_anchor = key
         selected = (
-            self._tree_batch_selected
+            self.tree_batch.selected
             if kind == "tree"
-            else self._result_batch_selected
+            else self.result_batch.selected
         )
         self._batch_drag_base = set(selected)
         self._apply_batch_range(kind, key)
@@ -404,9 +400,9 @@ class SearchPageMixin:
         current: str | tuple[str, int],
     ) -> None:
         order = (
-            self._tree_batch_order
+            self.tree_batch.order
             if kind == "tree"
-            else self._result_batch_order
+            else self.result_batch.order
         )
         anchor = self._batch_drag_anchor
         if anchor is None:
@@ -425,26 +421,26 @@ class SearchPageMixin:
             self._sync_result_batch_selection(selected)
 
     def _sync_tree_batch_selection(self, selected: set[str]) -> None:
-        self._tree_batch_selected = set(selected)
+        self.tree_batch.selected = set(selected)
         self._syncing_batch_selection = True
         try:
             for node_id, button in self._tree_batch_buttons.items():
-                active = node_id in self._tree_batch_selected
+                active = node_id in self.tree_batch.selected
                 if button.get_active() != active:
                     button.set_active(active)
         finally:
             self._syncing_batch_selection = False
         self._update_tree_batch_controls()
-        count = len(self._tree_batch_selected)
+        count = len(self.tree_batch.selected)
         if count:
             self.status.set_text(f"已选择 {count} 个搜索节点；再点“删除所选”")
         else:
             self.status.set_text("未选择节点；点击或拖动条目选择，Esc 退出")
 
     def _sync_result_batch_selection(self, selected: set[tuple[str, int]]) -> None:
-        self._result_batch_selected = set(selected)
+        self.result_batch.selected = set(selected)
         self._update_result_batch_controls()
-        count = len(self._result_batch_selected)
+        count = len(self.result_batch.selected)
         if count:
             self.status.set_text(f"已选择 {count} 个结果；再点“删除关系/文件/标签”")
         else:
@@ -474,9 +470,9 @@ class SearchPageMixin:
 
     def _do_delete_tree_batch(self, chosen: list[dict[str, Any]]) -> None:
         self._delete_search_nodes(chosen)
-        self._tree_batch_selected.clear()
+        self.tree_batch.selected.clear()
         if not self.search.nodes:
-            self._tree_batch_mode = False
+            self.tree_batch.mode = False
         self._render_search_tree()
 
     def _delete_search_nodes(self, chosen: list[dict[str, Any]]) -> int:
@@ -704,7 +700,7 @@ class SearchPageMixin:
         if not q:
             self.status.set_text("搜索内容为空")
             return
-        if getattr(self, "_result_batch_mode", False):
+        if self.result_batch.mode:
             self._exit_result_batch_mode(message=None)
         positions = self._selected_positions()
         node = self.search.current
@@ -812,7 +808,7 @@ class SearchPageMixin:
     def _show_result_menu(
         self, anchor: Gtk.Widget, kind: str, entity_id: int, name: str
     ) -> None:
-        if getattr(self, "_result_batch_mode", False):
+        if self.result_batch.mode:
             self.status.set_text("批量删除模式中；先退出再打开右键菜单")
             return
         previous = getattr(self, "_search_result_popover", None)
@@ -1111,28 +1107,28 @@ class SearchPageMixin:
             self.status.set_text("没有可批量删除的结果")
             return
         self._reset_batch_drag()
-        self._result_batch_mode = True
-        self._result_batch_selected.clear()
+        self.result_batch.mode = True
+        self.result_batch.selected.clear()
         self._update_result_batch_controls()
         self.status.set_text("批量删除：点击或拖动结果条目选择；Esc 退出")
 
     def _exit_result_batch_mode(self, *, message: str | None = "已退出批量删除") -> None:
-        if not getattr(self, "_result_batch_mode", False):
+        if not self.result_batch.mode:
             return
-        self._result_batch_mode = False
-        self._result_batch_selected.clear()
+        self.result_batch.mode = False
+        self.result_batch.selected.clear()
         self._reset_batch_drag()
         self._update_result_batch_controls()
         if message is not None:
             self.status.set_text(message)
 
     def _toggle_result_batch_all(self) -> None:
-        if not getattr(self, "_result_batch_mode", False):
+        if not self.result_batch.mode:
             return
-        order = list(self._result_batch_order)
+        order = list(self.result_batch.order)
         if not order:
             return
-        if all(key in self._result_batch_selected for key in order):
+        if all(key in self.result_batch.selected for key in order):
             selected: set[tuple[str, int]] = set()
         else:
             selected = set(order)
@@ -1140,14 +1136,14 @@ class SearchPageMixin:
 
     def _toggle_result_chip(self, button: Gtk.Button, kind: str, entity_id: int) -> None:
         key = (str(kind), int(entity_id))
-        if key in self._result_batch_selected:
-            self._result_batch_selected.discard(key)
+        if key in self.result_batch.selected:
+            self.result_batch.selected.discard(key)
             button.remove_css_class("batch-selected")
         else:
-            self._result_batch_selected.add(key)
+            self.result_batch.selected.add(key)
             button.add_css_class("batch-selected")
         self._update_result_batch_controls()
-        count = len(self._result_batch_selected)
+        count = len(self.result_batch.selected)
         if count:
             self.status.set_text(f"已选择 {count} 个结果；再点“删除关系/文件/标签”")
         else:
@@ -1157,22 +1153,22 @@ class SearchPageMixin:
         if not hasattr(self, "_result_batch_toggle"):
             return
         available = set(getattr(self, "_result_chip_buttons", {}))
-        self._result_batch_selected.intersection_update(available)
+        self.result_batch.selected.intersection_update(available)
         for key, button in getattr(self, "_result_chip_buttons", {}).items():
-            if key in self._result_batch_selected:
+            if key in self.result_batch.selected:
                 button.add_css_class("batch-selected")
             else:
                 button.remove_css_class("batch-selected")
-        mode = bool(getattr(self, "_result_batch_mode", False))
-        file_count = sum(1 for kind, _ident in self._result_batch_selected if kind == "file")
-        tag_count = sum(1 for kind, _ident in self._result_batch_selected if kind == "tag")
+        mode = bool(self.result_batch.mode)
+        file_count = sum(1 for kind, _ident in self.result_batch.selected if kind == "file")
+        tag_count = sum(1 for kind, _ident in self.result_batch.selected if kind == "tag")
         total = file_count + tag_count
         self._result_batch_toggle.set_visible(not mode)
         select_all = getattr(self, "_result_batch_select_all", None)
         if select_all is not None:
-            order = list(getattr(self, "_result_batch_order", []))
+            order = list(self.result_batch.order)
             all_selected = bool(order) and all(
-                key in self._result_batch_selected for key in order
+                key in self.result_batch.selected for key in order
             )
             select_all.set_visible(mode)
             select_all.set_sensitive(bool(order))
@@ -1198,9 +1194,9 @@ class SearchPageMixin:
         self._result_batch_exit.set_visible(mode)
 
     def _delete_result_batch_selection(self, mode: str) -> None:
-        if not getattr(self, "_result_batch_mode", False):
+        if not self.result_batch.mode:
             return
-        chosen = sorted(self._result_batch_selected)
+        chosen = sorted(self.result_batch.selected)
         if mode == "files":
             chosen = [(kind, ident) for kind, ident in chosen if kind == "file"]
         elif mode == "tags":
@@ -1316,7 +1312,7 @@ class SearchPageMixin:
         target.set_margin_end(12)
         target.set_margin_top(8)
         target.set_margin_bottom(10)
-        self._result_batch_order = []
+        self.result_batch.order = []
         self._reset_batch_drag()
         self._result_batch_drag = self._attach_batch_drag(target, "result")
         q = self.search_entry.get_text().strip()
@@ -1367,8 +1363,8 @@ class SearchPageMixin:
             ("tag", int(tid)) for tid, _name in tag_batch
         }
         # A re-render replaces every chip; any old selection is no longer valid.
-        self._result_batch_mode = False
-        self._result_batch_selected.clear()
+        self.result_batch.mode = False
+        self.result_batch.selected.clear()
         self._result_chip_buttons = {}
         self._result_batch_actions = {}
         if file_batch or tag_batch:
@@ -1482,7 +1478,7 @@ class SearchPageMixin:
                     _b, h=handler, k=kind, i=entity_id, b=btn
                 ):
                     if (
-                        getattr(self, "_result_batch_mode", False)
+                        self.result_batch.mode
                         and k and i is not None
                     ):
                         self._toggle_result_chip(b, str(k), int(i))
@@ -1494,7 +1490,7 @@ class SearchPageMixin:
                     key = (str(kind), int(entity_id))
                     self._result_chip_buttons[key] = btn
                     if key in batch_keys:
-                        self._result_batch_order.append(key)
+                        self.result_batch.order.append(key)
                     right = Gtk.GestureClick()
                     right.set_button(3)
                     right.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -1593,9 +1589,9 @@ class SearchPageMixin:
 
         if file_batch or tag_batch:
             self._update_result_batch_controls()
-        elif getattr(self, "_result_batch_mode", False):
-            self._result_batch_mode = False
-            self._result_batch_selected.clear()
+        elif self.result_batch.mode:
+            self.result_batch.mode = False
+            self.result_batch.selected.clear()
 
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
