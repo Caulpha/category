@@ -31,7 +31,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib, Gio, Gdk, GObject, Pango  # noqa: E402
 
 from . import config as cfg  # noqa: E402
-from . import actions, db, history, openers, semantic, service  # noqa: E402
+from . import actions, db, writes, history, openers, semantic, service  # noqa: E402
 from .command_palette import CommandPalette  # noqa: E402
 from .commands import Command, CommandRegistry  # noqa: E402
 from .dialogs import DialogsMixin  # noqa: E402
@@ -764,7 +764,7 @@ class Window(
 
         def apply():
             try:
-                with db.connect() as conn, conn.transaction():
+                with writes.transaction() as conn:
                     actions.rename_file_record(conn, file_id, name)
             except Exception as exc:
                 self._error(f"重命名失败：{exc}")
@@ -810,7 +810,7 @@ class Window(
 
         def apply():
             try:
-                with db.connect() as conn, conn.transaction():
+                with writes.transaction() as conn:
                     actions.rename_tag(conn, tag_id, name)
             except Exception as exc:
                 self._error(f"重命名失败：{exc}")
@@ -833,7 +833,7 @@ class Window(
     def _submit_tag_info(self, tag_id: int, entry) -> None:
         info = entry.get_text().strip()
         try:
-            with db.connect() as conn, conn.transaction():
+            with writes.transaction() as conn:
                 actions.update_tag_info(conn, tag_id, info or None)
         except Exception as exc:
             self._error(f"保存备注失败：{exc}")
@@ -1161,9 +1161,8 @@ class Window(
     # -- 目录动作 -----------------------------------------------------
     def _run(self, fn, success: str | None = None) -> bool:
         try:
-            with db.connect() as conn:
-                with conn.transaction():
-                    fn(conn)
+            with writes.transaction() as conn:
+                fn(conn)
         except Exception as exc:
             self._error(str(exc))
             return False

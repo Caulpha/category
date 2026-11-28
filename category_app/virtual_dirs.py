@@ -15,7 +15,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
-from . import actions, db, semantic, service  # noqa: E402
+from . import actions, db, writes, semantic, service  # noqa: E402
 
 
 class VirtualDirsMixin:
@@ -227,7 +227,7 @@ class VirtualDirsMixin:
                 status.set_text("该标签已经是虚根目录")
                 return
             try:
-                with db.connect() as conn, conn.transaction():
+                with writes.transaction() as conn:
                     actions.ensure_relation(conn, tag_id)
             except Exception as exc:
                 status.set_text(f"添加失败：{exc}")
@@ -267,7 +267,7 @@ class VirtualDirsMixin:
             return
         try:
             path.write_text("")
-            with db.connect() as conn, conn.transaction():
+            with writes.transaction() as conn:
                 actions.create_file_record(
                     conn,
                     root_key=service.MANAGED_ROOT,
@@ -309,7 +309,7 @@ class VirtualDirsMixin:
             ):
                 return
         try:
-            with db.connect() as conn, conn.transaction():
+            with writes.transaction() as conn:
                 actions.rename_tag(conn, tag_id, name)
         except Exception as exc:
             self._error(f"重命名失败：{exc}")
@@ -432,7 +432,7 @@ class VirtualDirsMixin:
         root = int(entry["root_id"])
         node = int(entry["tag_id"])
         try:
-            with db.connect() as conn, conn.transaction():
+            with writes.transaction() as conn:
                 rows = db.rows(
                     conn,
                     "select src from category.tag_rel where dst = %s and rel = %s",
@@ -462,7 +462,7 @@ class VirtualDirsMixin:
     def _do_delete_virtual_tag(self, entry: dict[str, Any]) -> None:
         tag_id = int(entry["tag_id"])
         try:
-            with db.connect() as conn, conn.transaction():
+            with writes.transaction() as conn:
                 actions.delete_tag(conn, tag_id)
         except Exception as exc:
             self._error(f"删除失败：{exc}")
@@ -490,7 +490,7 @@ class VirtualDirsMixin:
 
     def _do_delete_virtual(self, entry: dict[str, Any]) -> None:
         try:
-            with db.connect() as conn, conn.transaction():
+            with writes.transaction() as conn:
                 n = actions.virtual_delete(conn, entry["root_id"], entry["tag_id"])
         except Exception as exc:
             self._error(f"删除失败：{exc}")
@@ -508,7 +508,7 @@ class VirtualDirsMixin:
 
     def _do_extract_virtual(self, entry: dict[str, Any]) -> None:
         try:
-            with db.connect() as conn, conn.transaction():
+            with writes.transaction() as conn:
                 n = actions.virtual_extract(conn, entry["root_id"], entry["tag_id"])
         except Exception as exc:
             self._error(f"抽出失败：{exc}")
@@ -541,7 +541,7 @@ class VirtualDirsMixin:
         if candidates and not self._confirm_similar(name, candidates):
             return
         try:
-            with db.connect() as conn, conn.transaction():
+            with writes.transaction() as conn:
                 tag = actions.find_tag_by_name(conn, name)
                 tag_id = tag["tag_id"] if tag else actions.create_tag(conn, name)
                 actions.ensure_relation(conn, root_id)

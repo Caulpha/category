@@ -17,7 +17,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
-from . import actions, db, semantic, service  # noqa: E402
+from . import actions, db, writes, semantic, service  # noqa: E402
 
 
 class SearchPageMixin:
@@ -966,7 +966,7 @@ class SearchPageMixin:
     def _do_delete_search_file(self, entry: dict[str, Any]) -> None:
         file_id = int(entry["file_id"])
         try:
-            with db.connect() as conn, conn.transaction():
+            with writes.transaction() as conn:
                 actions.unregister_file(conn, file_id)
             Path(entry["path"]).unlink()
         except OSError as exc:
@@ -1013,7 +1013,7 @@ class SearchPageMixin:
             return
         tag_id = int(tag["tag_id"])
         try:
-            with db.connect() as conn, conn.transaction():
+            with writes.transaction() as conn:
                 actions.add_tag_to_file(conn, file_id, tag_id)
         except Exception as exc:
             self._error(f"添加失败：{exc}")
@@ -1057,7 +1057,7 @@ class SearchPageMixin:
             self.status.set_text(f"找不到标签：{tag_name}")
             return
         try:
-            with db.connect() as conn, conn.transaction():
+            with writes.transaction() as conn:
                 actions.remove_tag_from_file(conn, file_id, int(tag["tag_id"]))
         except Exception as exc:
             self._error(f"移除失败：{exc}")
@@ -1072,7 +1072,7 @@ class SearchPageMixin:
             self.status.set_text(f"已经是虚目录：{name}")
             return
         try:
-            with db.connect() as conn, conn.transaction():
+            with writes.transaction() as conn:
                 actions.ensure_relation(conn, tag_id)
         except Exception as exc:
             self._error(f"添加失败：{exc}")
@@ -1099,7 +1099,7 @@ class SearchPageMixin:
 
     def _do_delete_search_tag(self, tag_id: int, name: str) -> None:
         try:
-            with db.connect() as conn, conn.transaction():
+            with writes.transaction() as conn:
                 actions.delete_tag(conn, tag_id)
         except Exception as exc:
             self._error(f"删除失败：{exc}")
@@ -1307,7 +1307,7 @@ class SearchPageMixin:
         tag_ids = [ident for kind, ident in chosen if kind == "tag"]
         if mode == "relations":
             try:
-                with db.connect() as conn, conn.transaction():
+                with writes.transaction() as conn:
                     for file_id in file_ids:
                         actions.clear_file_relations(conn, file_id)
                     for tag_id in tag_ids:
@@ -1328,7 +1328,7 @@ class SearchPageMixin:
                         f = data["file"]
                         paths.append((file_id, Path(f["root_key"]) / f["rel_path"]))
             try:
-                with db.connect() as conn, conn.transaction():
+                with writes.transaction() as conn:
                     for file_id, _path in paths:
                         actions.unregister_file(conn, file_id)
             except Exception as exc:
@@ -1349,7 +1349,7 @@ class SearchPageMixin:
             removed_roots = 0
             roots = [int(x) for x in self.config.data.get("virtual_roots", [])]
             try:
-                with db.connect() as conn, conn.transaction():
+                with writes.transaction() as conn:
                     for tag_id in tag_ids:
                         actions.delete_tag(conn, tag_id)
                         if tag_id in roots:

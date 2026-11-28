@@ -16,7 +16,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk, Pango  # noqa: E402
 
-from . import actions, db, semantic, service  # noqa: E402
+from . import actions, db, writes, semantic, service  # noqa: E402
 
 
 class DialogsMixin:
@@ -426,7 +426,7 @@ class DialogsMixin:
             flags = {key: check.get_active() for key, check in checks.items()}
             info = info_entry.get_text().strip() or None
             try:
-                with db.connect() as conn, conn.transaction():
+                with writes.transaction() as conn:
                     existing = actions.find_tag_by_name(conn, name)
                     if existing is not None:
                         tag_id = int(existing["tag_id"])
@@ -491,7 +491,7 @@ class DialogsMixin:
             flags = {key: check.get_active() for key, check in tag_checks.items()}
             info = tag_info.get_text().strip() or None
             try:
-                with db.connect() as conn, conn.transaction():
+                with writes.transaction() as conn:
                     existing = actions.find_tag_by_name(conn, name)
                     if existing is not None:
                         tag_id = int(existing["tag_id"])
@@ -628,7 +628,7 @@ class DialogsMixin:
                 self._error(str(exc))
                 return
             try:
-                with db.connect() as conn, conn.transaction():
+                with writes.transaction() as conn:
                     if mode == 0:
                         actions.add_tag_to_file(conn, file_id, tag_id)
                         text = "已添加文件-标签挂接"

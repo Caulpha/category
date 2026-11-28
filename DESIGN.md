@@ -114,7 +114,7 @@ add_tag_edge / remove_tag_edge
 create_file(path) / rename_file / move_file
 ```
 
-写操作的目标契约是：统一在 `actions`/service 内开事务，GUI 不直接写 SQL。当前仍有少量历史路径直接 `db.connect()` + `conn.transaction()`，正在逐步收敛；新增写路径不应再绕过这一层。
+写操作的目标契约是：统一经 `category_app/writes.py` 的 `writes.transaction()` 打开写事务，GUI 不直接开事务、不直接写 SQL；`actions`/service 提供带连接的业务函数和校验。只读查询可以使用短生命周期的 `db.connect()`。新增写路径不得绕过这一层。
 
 ## 7. 页面与状态（清单）
 
