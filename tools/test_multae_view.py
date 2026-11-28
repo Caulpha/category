@@ -739,6 +739,14 @@ def main() -> int:
                     break
             settings = window._settings_page()
             check(settings is not None, "settings page builds with quick openers")
+            expanders = [
+                child for child in _descendants(settings) if isinstance(child, Gtk.Expander)
+            ]
+            check(len(expanders) >= 7, "settings page has all section expanders")
+            check(
+                all(not expander.get_expanded() for expander in expanders),
+                "settings sections start collapsed",
+            )
             check(
                 getattr(window, "_backup_button", None) is not None
                 and window._backup_button.get_label() == "立即备份…",

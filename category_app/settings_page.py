@@ -379,7 +379,7 @@ class SettingsPageMixin:
             for key in draft.opener_keys():
                 rows = draft.openers_in_group(key)
                 group = Gtk.Expander(label=f"{key}（{len(rows)}）")
-                group.set_expanded(expanded.get(key, True))
+                group.set_expanded(expanded.get(key, False))
                 group.connect(
                     "notify::expanded",
                     lambda ex, _param, k=key: expanded.__setitem__(k, ex.get_expanded()),
@@ -645,7 +645,7 @@ class SettingsPageMixin:
         for index, segment in enumerate(segments):
             title = titles[index] if index < len(titles) else "其他设置"
             expander = Gtk.Expander(label=title)
-            expander.set_expanded(True)
+            expander.set_expanded(False)
             content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             content.set_margin_top(6)
             for widget in segment:
@@ -656,12 +656,12 @@ class SettingsPageMixin:
             expander.set_child(content)
             page.append(expander)
         shortcut_expander = Gtk.Expander(label="快捷键")
-        shortcut_expander.set_expanded(True)
+        shortcut_expander.set_expanded(False)
         shortcut_expander.set_child(shortcut_box)
         page.append(shortcut_expander)
 
         backup_expander = Gtk.Expander(label="本地备份")
-        backup_expander.set_expanded(True)
+        backup_expander.set_expanded(False)
         backup_expander.set_child(self._build_local_backup_settings())
         page.append(backup_expander)
 
