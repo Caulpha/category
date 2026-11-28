@@ -207,38 +207,6 @@ class Window(
     def current_tab(self, value: int) -> None:
         self.workspace.current_tab = value
 
-    @property
-    def rows(self) -> list[Any]:
-        return self.workspace.rows
-
-    @rows.setter
-    def rows(self, value: list[Any]) -> None:
-        self.workspace.rows = value
-
-    @property
-    def current_dir(self) -> Path:
-        return self.workspace.current_dir
-
-    @current_dir.setter
-    def current_dir(self, value: Path) -> None:
-        self.workspace.current_dir = value
-
-    @property
-    def expanded(self) -> set[str]:
-        return self.workspace.expanded
-
-    @expanded.setter
-    def expanded(self, value: set[str]) -> None:
-        self.workspace.expanded = value
-
-    @property
-    def section_open(self) -> dict[str, bool]:
-        return self.workspace.section_open
-
-    @section_open.setter
-    def section_open(self, value: dict[str, bool]) -> None:
-        self.workspace.section_open = value
-
     # -- 应用快捷键 ---------------------------------------------------
     def _shortcut_matches(self, action: str, keyval: int, state: int) -> bool:
         shortcuts = self.config.data.get("shortcuts", {})
@@ -533,7 +501,7 @@ class Window(
         box.set_margin_top(6)
         box.set_margin_bottom(2)
         if key is not None:
-            arrow = Gtk.Button(label="▾" if self.section_open.get(key, True) else "▸")
+            arrow = Gtk.Button(label="▾" if self.workspace.section_open.get(key, True) else "▸")
             arrow.add_css_class("flat")
             arrow.set_can_focus(False)
             arrow.connect("clicked", lambda _b, k=key: self._toggle_section(k))
@@ -561,7 +529,7 @@ class Window(
         self.workspace.rows.append(row)
 
     def _toggle_section(self, key: str) -> None:
-        self.section_open[key] = not self.section_open.get(key, True)
+        self.workspace.section_open[key] = not self.workspace.section_open.get(key, True)
         self._render_tree()
 
     def _on_row_selected(self, _list: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
@@ -1611,7 +1579,7 @@ class App(Gtk.Application):
             }
         assert w.crumb.get_text()
         file_row = next(
-            (r for r in w.rows if getattr(r, "entry", None) and not r.entry["is_dir"]),
+            (r for r in w.workspace.rows if getattr(r, "entry", None) and not r.entry["is_dir"]),
             None,
         )
         if file_row is not None:

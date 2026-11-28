@@ -179,6 +179,6 @@ class DirectoryActionsMixin:
         except Exception as exc:
             self._error(f"配置保存失败：{exc}")
             return
-        self.expanded.discard(str(Path(path).resolve()))
+        self.workspace.expanded.discard(str(Path(path).resolve()))
         self.refresh()
 

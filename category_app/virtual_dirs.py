@@ -57,10 +57,10 @@ class VirtualDirsMixin:
             "tag_count": 0,
         }
         entry["repeat"] = tag_id in ancestors
-        row = self._row(entry, depth, dir_open=path_key in self.expanded)
+        row = self._row(entry, depth, dir_open=path_key in self.workspace.expanded)
         self.list.append(row)
-        self.rows.append(row)
-        if entry["repeat"] or path_key not in self.expanded:
+        self.workspace.rows.append(row)
+        if entry["repeat"] or path_key not in self.workspace.expanded:
             return
         for f in data["files"]:
             fentry = {
@@ -75,7 +75,7 @@ class VirtualDirsMixin:
             }
             frow = self._row(fentry, depth + 1)
             self.list.append(frow)
-            self.rows.append(frow)
+            self.workspace.rows.append(frow)
         for child in data["children"]:
             self._render_virtual(
                 child["tag_id"],
@@ -238,7 +238,7 @@ class VirtualDirsMixin:
             except Exception as exc:
                 status.set_text(f"配置保存失败：{exc}")
                 return
-            self.expanded.add(f"v{tag_id}")
+            self.workspace.expanded.add(f"v{tag_id}")
             win.close()
             self.refresh()
             self._schedule_semantic_refresh()
@@ -392,7 +392,7 @@ class VirtualDirsMixin:
 
     def _highlight_tag(self, tag_id: int) -> None:
         hits = 0
-        for row in self.rows:
+        for row in self.workspace.rows:
             entry = getattr(row, "entry", None)
             if not entry:
                 continue
@@ -405,7 +405,7 @@ class VirtualDirsMixin:
 
     def _highlight_file(self, file_id: int) -> None:
         hits = 0
-        for row in self.rows:
+        for row in self.workspace.rows:
             entry = getattr(row, "entry", None)
             if not entry:
                 continue
@@ -418,7 +418,7 @@ class VirtualDirsMixin:
             self.status.set_text(f"同一文件出现在 {hits} 个虚目录位置")
 
     def _clear_highlights(self) -> None:
-        for row in self.rows:
+        for row in self.workspace.rows:
             row.remove_css_class("kb-tag-hit")
 
     def _unhook_virtual(self, entry: dict[str, Any]) -> None:
@@ -523,7 +523,7 @@ class VirtualDirsMixin:
             self.config.save()
         except Exception as exc:
             self._error(f"配置保存失败：{exc}")
-        self.expanded.discard(f"v{tag_id}")
+        self.workspace.expanded.discard(f"v{tag_id}")
         self.refresh()
 
     def _add_virtual_child(self, root_id: int, parent_id: int) -> None:

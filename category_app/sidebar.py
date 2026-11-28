@@ -85,21 +85,21 @@ class SidebarMixin:
             nxt = child.get_next_sibling()
             self.list.remove(child)
             child = nxt
-        self.rows: list[Gtk.ListBoxRow] = []
+        self.workspace.rows = []
         self._section_row("实目录", 0, "real", self._add_dir, on_new=self._new_managed_dir)
         visible_roots = self._visible_root_paths()
-        if self.section_open["real"]:
+        if self.workspace.section_open["real"]:
             for root in visible_roots:
                 self._render_dir(root, 0)
         vroots = [int(x) for x in self.config.data.get("virtual_roots", [])]
         self._section_row("虚目录", 0, "virtual", self._add_virtual_root)
-        if self.section_open["virtual"]:
+        if self.workspace.section_open["virtual"]:
             for root_id in vroots:
                 self._render_virtual(root_id, 0, f"v{root_id}", root_id, None)
         self._suppress_select = False
         self.crumb.set_text("目录")
-        expanded = len(self.expanded)
-        self.status.set_text(f"{len(visible_roots)} 个根 · 展开 {expanded} 个目录 · {len(self.rows)} 行")
+        expanded = len(self.workspace.expanded)
+        self.status.set_text(f"{len(visible_roots)} 个根 · 展开 {expanded} 个目录 · {len(self.workspace.rows)} 行")
 
     def _render_dir(self, path: Path, depth: int) -> None:
         key = str(path.resolve())
@@ -114,11 +114,11 @@ class SidebarMixin:
                 "tag_count": 0,
             },
             depth,
-            dir_open=key in self.expanded,
+            dir_open=key in self.workspace.expanded,
         )
         self.list.append(row)
-        self.rows.append(row)
-        if key not in self.expanded:
+        self.workspace.rows.append(row)
+        if key not in self.workspace.expanded:
             return
         try:
             with db.connect() as conn:
@@ -131,7 +131,7 @@ class SidebarMixin:
             label.set_margin_start(10 + (depth + 1) * 16)
             note.set_child(label)
             self.list.append(note)
-            self.rows.append(note)
+            self.workspace.rows.append(note)
             return
         entries = sorted(data["entries"], key=lambda e: (not e["is_dir"], e["name"].lower()))
         for entry in entries:
@@ -139,13 +139,13 @@ class SidebarMixin:
                 if entry.get("is_symlink"):
                     row = self._row(entry, depth + 1)
                     self.list.append(row)
-                    self.rows.append(row)
+                    self.workspace.rows.append(row)
                 else:
                     self._render_dir(Path(entry["path"]), depth + 1)
             else:
                 row = self._row(entry, depth + 1)
                 self.list.append(row)
-                self.rows.append(row)
+                self.workspace.rows.append(row)
 
     def _repeat_folder_icon(self) -> Gtk.Widget:
         icon = Gtk.Fixed()
@@ -235,13 +235,13 @@ class SidebarMixin:
                 key = item.get("path_key") if item.get("kind") == "vdir" else str(Path(item["path"]).resolve())
                 if item.get("kind") == "vdir":
                     tag_part = str(key).rsplit("/", 1)[-1].lstrip("v")
-                    for other in list(self.expanded):
+                    for other in list(self.workspace.expanded):
                         if other != key and other.startswith("v") and other.rsplit("/", 1)[-1].lstrip("v") == tag_part:
-                            self.expanded.discard(other)
-                if key in self.expanded:
-                    self.expanded.discard(key)
+                            self.workspace.expanded.discard(other)
+                if key in self.workspace.expanded:
+                    self.workspace.expanded.discard(key)
                 else:
-                    self.expanded.add(key)
+                    self.workspace.expanded.add(key)
                 self._clear_highlights()
                 self.refresh()
                 return

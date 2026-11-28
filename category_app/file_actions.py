@@ -212,8 +212,8 @@ class FileActionsMixin:
         except OSError as exc:
             self._error(f"创建失败：{exc}")
             return
-        self.section_open["real"] = True
-        self.expanded.add(str(target.resolve()))
+        self.workspace.section_open["real"] = True
+        self.workspace.expanded.add(str(target.resolve()))
         self.refresh()
         self.status.set_text(f"已新建目录：{target}")
 
@@ -232,7 +232,7 @@ class FileActionsMixin:
             self.config.save()
         except Exception as exc:
             self._error(f"配置保存失败：{exc}")
-        self.expanded.add(str(path.resolve()))
+        self.workspace.expanded.add(str(path.resolve()))
         self.refresh()
 
     def _do_add_dir(self, raw: str) -> None:

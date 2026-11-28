@@ -1083,7 +1083,7 @@ class SearchPageMixin:
         except Exception as exc:
             self._error(f"配置保存失败：{exc}")
             return
-        self.expanded.add(f"v{tag_id}")
+        self.workspace.expanded.add(f"v{tag_id}")
         self.refresh()
         self._schedule_semantic_refresh()
         self.status.set_text(f"已添加到虚目录列表：{name}")
