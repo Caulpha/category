@@ -134,6 +134,8 @@ Window 的可变界面状态集中在 `category_app/workspace.py` 的 `Workspace
 
 搜索结果的合并与批量条目准备收在 `category_app/search_results.py`：`collect_tag_ids()`、`merge_file_entries()`、`merge_tag_entries()`、`batch_items()` 都是纯函数；`SearchPageMixin` 只负责查询标签名、构建 GTK 行和按钮。
 
+结果条目、关系分组和折叠区的 GTK 构造收在 `category_app/search_result_view.py` 的 `ResultFlow`：它只接收条目、回调、批量状态和展开状态，不查询数据库；`SearchPageMixin` 负责准备数据、批量删除动作和打开实体。
+
 ## 7. 页面与状态（清单）
 
 | 页面 | 状态 |

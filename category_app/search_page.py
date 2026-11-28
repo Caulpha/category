@@ -17,6 +17,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
 from . import actions, db, operations, search_results, search_semantic, semantic, service  # noqa: E402
+from .search_result_view import ResultFlow  # noqa: E402
 from .search_model import BatchSelection, SearchTree, SemanticState  # noqa: E402
 
 
@@ -1345,115 +1346,26 @@ class SearchPageMixin:
             batch_bar.append(self._result_batch_exit)
             target.append(batch_bar)
 
-        def tag_tip(tid: int, name: str) -> str:
-            info = infos.get(int(tid), "")
-            return f"名称：{name}\n备注：{info or '（无备注）'}"
+        flow = ResultFlow(
+            target,
+            tip_for_tag=lambda tid, name: (
+                f"名称：{name}\n备注：{infos.get(int(tid), '') or '（无备注）'}"
+            ),
+            is_batch_mode=lambda: self.result_batch.mode,
+            chip_buttons=self._result_chip_buttons,
+            batch_order=self.result_batch.order,
+            batch_keys=batch_keys,
+            on_toggle_chip=self._toggle_result_chip,
+            on_menu=self._show_result_menu,
+            section_state=getattr(self, "_search_section_state", {}),
+        )
+        tag_tip = flow.tip_for_tag
 
-        def chips(entries: list[tuple], container=None) -> None:
-            container = target if container is None else container
-            if not entries:
-                return
-            flow = Gtk.FlowBox()
-            flow.set_selection_mode(Gtk.SelectionMode.NONE)
-            flow.set_max_children_per_line(8)
-            flow.set_column_spacing(4)
-            flow.set_row_spacing(4)
-            flow.set_margin_start(4)
-            flow.set_margin_end(4)
-            for entry in entries:
-                label, handler = entry[0], entry[1]
-                tip = entry[2] if len(entry) > 2 else None
-                btn = Gtk.Button(label=label)
-                btn.add_css_class("chip")
-                btn.add_css_class("flat")
-                btn.set_halign(Gtk.Align.START)
-                if tip:
-                    btn.set_tooltip_text(tip)
-                btn.connect("clicked", lambda _b, h=handler: h())
-                flow.append(btn)
-            container.append(flow)
-
-        def entity_chips(entries: list[tuple], container=None) -> None:
-            container = target if container is None else container
-            if not entries:
-                return
-            flow = Gtk.FlowBox()
-            flow.set_selection_mode(Gtk.SelectionMode.NONE)
-            flow.set_max_children_per_line(8)
-            flow.set_column_spacing(4)
-            flow.set_row_spacing(4)
-            flow.set_margin_start(4)
-            flow.set_margin_end(4)
-            for entry in entries:
-                name, badges, handler = entry[0], entry[1], entry[2]
-                tip = entry[3] if len(entry) > 3 else None
-                btn = Gtk.Button()
-                btn.add_css_class("chip")
-                btn.add_css_class("flat")
-                btn.set_halign(Gtk.Align.START)
-                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                box.append(Gtk.Label(label=name))
-                for badge in badges:
-                    label = Gtk.Label(label=badge)
-                    label.add_css_class("match-badge")
-                    box.append(label)
-                btn.set_child(box)
-                if tip:
-                    btn.set_tooltip_text(tip)
-                kind = entry[4] if len(entry) > 4 else None
-                entity_id = entry[5] if len(entry) > 5 else None
-
-                def activate(
-                    _b, h=handler, k=kind, i=entity_id, b=btn
-                ):
-                    if (
-                        self.result_batch.mode
-                        and k and i is not None
-                    ):
-                        self._toggle_result_chip(b, str(k), int(i))
-                    else:
-                        h()
-
-                btn.connect("clicked", activate)
-                if kind and entity_id is not None:
-                    key = (str(kind), int(entity_id))
-                    self._result_chip_buttons[key] = btn
-                    if key in batch_keys:
-                        self.result_batch.order.append(key)
-                    right = Gtk.GestureClick()
-                    right.set_button(3)
-                    right.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-                    right.connect(
-                        "pressed",
-                        lambda _g, _n, _x, _y, b=btn, k=kind, i=entity_id, n=name: (
-                            self._show_result_menu(b, k, int(i), n)
-                        ),
-                    )
-                    btn.add_controller(right)
-                flow.append(btn)
-            container.append(flow)
-
-        def section(key: str, title: str, count: int, builder) -> None:
-            expander = Gtk.Expander()
-            label = Gtk.Label(label=title, xalign=0)
-            label.add_css_class("heading")
-            expander.set_label_widget(label)
-            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            builder(body)
-            expander.set_child(body)
-            state = getattr(self, "_search_section_state", {})
-            expander.set_expanded(state.get(key, count > 0))
-            expander.connect(
-                "notify::expanded",
-                lambda e, _p, k=key, st=state: st.__setitem__(k, e.get_expanded()),
-            )
-            target.append(expander)
-
-        section(
+        flow.section(
             "files",
             f"文件（{len(file_entries)}）",
             len(file_entries),
-            lambda body: entity_chips([
+            lambda body: flow.entity_chips([
                 (
                     entry["name"], entry["badges"],
                     lambda fid=int(fid): self._open_file_new_tab(fid), None,
@@ -1462,11 +1374,11 @@ class SearchPageMixin:
                 for fid, entry in file_entries.items()
             ], body),
         )
-        section(
+        flow.section(
             "tags",
             f"标签（{len(tag_entries)}）",
             len(tag_entries),
-            lambda body: entity_chips([
+            lambda body: flow.entity_chips([
                 (
                     entry["name"], entry["badges"],
                     lambda tid=int(tid): self._open_tag_new_tab(tid),
@@ -1496,7 +1408,7 @@ class SearchPageMixin:
             nonempty = [group for group in groups if group[2]]
             if nonempty:
                 for key, label, group in nonempty:
-                    section(
+                    flow.section(
                         f"rel:{key}",
                         f"关系 {label}（{len(group)}）",
                         len(group),
@@ -1507,11 +1419,11 @@ class SearchPageMixin:
             else:
                 section("rel:none", "关系结果（0）", 0, lambda body: None)
         elif related:
-            section(
+            flow.section(
                 "rel:all",
                 f"关系结果（{len(related)}）",
                 len(related),
-                lambda body: chips([
+                lambda body: flow.chips([
                     rel_entry(item) for item in related
                 ], body),
             )
