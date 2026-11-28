@@ -400,11 +400,12 @@ class FileActionsMixin:
         root = self._root_for(new)
         rel = new.relative_to(root)
 
-        def work(conn):
-            actions.rename_file_record(conn, entry["file_id"], new_name)
-            actions.update_file_path(conn, entry["file_id"], root_key=root, rel_path=rel)
-
-        if self._run(work, success=f"已重命名：{new_name}"):
+        if self._run_operation(
+            lambda: operations.move_file(
+                entry["file_id"], new_name=new_name, root_key=root, rel_path=rel
+            ),
+            success=f"已重命名：{new_name}",
+        ):
             if entry.get("from_search") and self._search_tab_current():
                 self._do_search()
 
@@ -437,12 +438,12 @@ class FileActionsMixin:
         root = self._root_for(new)
         rel = new.relative_to(root)
 
-        def work(conn):
-            if name != entry["name"]:
-                actions.rename_file_record(conn, entry["file_id"], name)
-            actions.update_file_path(conn, entry["file_id"], root_key=root, rel_path=rel)
-
-        self._run(work, success=f"已移动：{new}")
+        self._run_operation(
+            lambda: operations.move_file(
+                entry["file_id"], new_name=name, root_key=root, rel_path=rel
+            ),
+            success=f"已移动：{new}",
+        )
         self._schedule_semantic_refresh()
 
     def _add_to_virtual(self, entry: dict[str, Any]) -> None:
@@ -473,10 +474,10 @@ class FileActionsMixin:
             return
         tag_id = int(tag["tag_id"])
 
-        def work(conn):
-            actions.add_tag_to_file(conn, entry["file_id"], tag_id)
-
-        self._run(work, success=f"已添加到虚目录 {text}")
+        self._run_operation(
+            lambda: operations.add_file_tag(entry["file_id"], tag_id),
+            success=f"已添加到虚目录 {text}",
+        )
         self._schedule_semantic_refresh()
 
     def _open_entry_file(self, entry: dict[str, Any]) -> None:

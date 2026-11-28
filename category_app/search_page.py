@@ -17,7 +17,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
-from . import actions, db, operations, semantic, service, writes  # noqa: E402
+from . import actions, db, operations, semantic, service  # noqa: E402
 from .search_model import BatchSelection, SearchTree, SemanticState  # noqa: E402
 
 
@@ -943,8 +943,7 @@ class SearchPageMixin:
             return
         tag_id = int(tag["tag_id"])
         try:
-            with writes.transaction() as conn:
-                actions.add_tag_to_file(conn, file_id, tag_id)
+            operations.add_file_tag(file_id, tag_id)
         except Exception as exc:
             self._error(f"添加失败：{exc}")
             return
@@ -987,8 +986,7 @@ class SearchPageMixin:
             self.status.set_text(f"找不到标签：{tag_name}")
             return
         try:
-            with writes.transaction() as conn:
-                actions.remove_tag_from_file(conn, file_id, int(tag["tag_id"]))
+            operations.remove_file_tag(file_id, int(tag["tag_id"]))
         except Exception as exc:
             self._error(f"移除失败：{exc}")
             return
@@ -1002,8 +1000,7 @@ class SearchPageMixin:
             self.status.set_text(f"已经是虚目录：{name}")
             return
         try:
-            with writes.transaction() as conn:
-                actions.ensure_relation(conn, tag_id)
+            operations.ensure_relation(tag_id)
         except Exception as exc:
             self._error(f"添加失败：{exc}")
             return
@@ -1236,11 +1233,7 @@ class SearchPageMixin:
         tag_ids = [ident for kind, ident in chosen if kind == "tag"]
         if mode == "relations":
             try:
-                with writes.transaction() as conn:
-                    for file_id in file_ids:
-                        actions.clear_file_relations(conn, file_id)
-                    for tag_id in tag_ids:
-                        actions.clear_tag_relations(conn, tag_id)
+                operations.clear_relations(file_ids=file_ids, tag_ids=tag_ids)
             except Exception as exc:
                 self._error(f"批量删除关系失败：{exc}")
                 return

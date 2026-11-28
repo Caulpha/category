@@ -232,3 +232,134 @@ def test_add_virtual_child_creates_tag_and_edge(monkeypatch):
 
     assert operations.add_virtual_child(1, 2, "child") == 4
     assert events == [("tag", "child"), ("root", 1), ("edge", (2, 4, 1))]
+
+
+def test_find_or_create_tag_reuses_existing_without_creating(monkeypatch):
+    recorder = Recorder()
+    monkeypatch.setattr(operations.writes, "transaction", recorder.transaction)
+    monkeypatch.setattr(
+        operations.actions,
+        "find_tag_by_name",
+        lambda _conn, name: {"tag_id": 9, "tag_name": name},
+    )
+    monkeypatch.setattr(
+        operations.actions,
+        "create_tag",
+        lambda *_args, **_kwargs: pytest.fail("must not create an existing tag"),
+    )
+
+    assert operations.find_or_create_tag("  method  ") == 9
+    assert recorder.entered == recorder.exited == 1
+
+
+def test_find_or_create_relation_tag_uses_flags(monkeypatch):
+    recorder = Recorder()
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(operations.writes, "transaction", recorder.transaction)
+    monkeypatch.setattr(operations.actions, "find_tag_by_name", lambda *_args: None)
+
+    def create_relation(conn, name, **kwargs):
+        seen.update({"conn": conn, "name": name, "kwargs": kwargs})
+        return 12
+
+    monkeypatch.setattr(operations.actions, "create_relation_tag", create_relation)
+
+    tag_id = operations.find_or_create_tag(
+        "is-a", transitive=True, reflexive=False, is_symmetric=False, info="note"
+    )
+    assert tag_id == 12
+    assert seen["conn"] is recorder.conn
+    assert seen["kwargs"] == {
+        "transitive": True,
+        "reflexive": False,
+        "is_symmetric": False,
+        "info": "note",
+    }
+
+
+def test_relation_operations_ensure_relation_before_edge(monkeypatch):
+    recorder = Recorder()
+    events: list[tuple[str, tuple[int, ...]]] = []
+    monkeypatch.setattr(operations.writes, "transaction", recorder.transaction)
+    monkeypatch.setattr(
+        operations.actions, "ensure_relation", lambda _conn, rel: events.append(("rel", (rel,)))
+    )
+    monkeypatch.setattr(
+        operations.actions,
+        "add_file_edge",
+        lambda _conn, src, dst, rel: events.append(("file", (src, dst, rel))),
+    )
+    monkeypatch.setattr(
+        operations.actions,
+        "add_tag_edge",
+        lambda _conn, src, dst, rel: events.append(("tag", (src, dst, rel))),
+    )
+
+    operations.add_file_relation(1, 2, 3)
+    operations.add_tag_relation(4, 5, 6)
+    assert events == [("rel", (3,)), ("file", (1, 2, 3)), ("rel", (6,)), ("tag", (4, 5, 6))]
+    assert recorder.entered == recorder.exited == 2
+
+
+def test_clear_relations_deduplicates_targets(monkeypatch):
+    recorder = Recorder()
+    calls: list[tuple[str, int]] = []
+    monkeypatch.setattr(operations.writes, "transaction", recorder.transaction)
+    monkeypatch.setattr(
+        operations.actions, "clear_file_relations", lambda _conn, file_id: calls.append(("file", file_id))
+    )
+    monkeypatch.setattr(
+        operations.actions, "clear_tag_relations", lambda _conn, tag_id: calls.append(("tag", tag_id))
+    )
+
+    operations.clear_relations(file_ids=[1, 1, 2], tag_ids=[3, 3])
+    assert calls == [("file", 1), ("file", 2), ("tag", 3)]
+    assert recorder.entered == recorder.exited == 1
+
+
+def test_move_file_renames_and_relocates_in_one_transaction(monkeypatch):
+    recorder = Recorder()
+    events: list[tuple[str, object]] = []
+    monkeypatch.setattr(operations.writes, "transaction", recorder.transaction)
+    monkeypatch.setattr(
+        operations.actions, "rename_file_record", lambda _conn, fid, name: events.append(("name", (fid, name)))
+    )
+    monkeypatch.setattr(
+        operations.actions,
+        "update_file_path",
+        lambda _conn, fid, **kwargs: events.append(("path", (fid, kwargs))),
+    )
+
+    operations.move_file(7, new_name=" b.md ", root_key="/root", rel_path="sub/b.md")
+    assert events == [
+        ("name", (7, "b.md")),
+        ("path", (7, {"root_key": "/root", "rel_path": "sub/b.md"})),
+    ]
+    assert recorder.entered == recorder.exited == 1
+
+
+def test_relocate_directory_rewrites_only_managed_prefix(monkeypatch):
+    recorder = Recorder()
+    rows = [
+        {"file_id": 1, "rel_path": "old/a.md"},
+        {"file_id": 2, "rel_path": "old/sub/b.md"},
+        {"file_id": 3, "rel_path": "older/c.md"},
+    ]
+    updates: list[tuple[int, str, str]] = []
+    monkeypatch.setattr(operations.writes, "transaction", recorder.transaction)
+    monkeypatch.setattr(operations.db, "rows", lambda *_args, **_kwargs: rows)
+    monkeypatch.setattr(
+        operations.actions,
+        "update_file_path",
+        lambda _conn, fid, *, root_key, rel_path: updates.append((fid, root_key, rel_path)),
+    )
+
+    moved = operations.relocate_directory(
+        old_root="/old-root", old_rel="old", new_root="/new-root", new_rel="new/place"
+    )
+    assert moved == 2
+    assert updates == [
+        (1, "/new-root", "new/place/a.md"),
+        (2, "/new-root", "new/place/sub/b.md"),
+    ]
+    assert recorder.entered == recorder.exited == 1

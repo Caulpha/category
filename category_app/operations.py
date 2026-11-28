@@ -227,3 +227,147 @@ def move_file_tag(
         if move:
             actions.remove_tag_from_file(conn, int(file_id), int(from_tag))
         actions.add_tag_to_file(conn, int(file_id), int(to_tag))
+
+
+def find_or_create_tag(
+    name: str,
+    *,
+    info: str | None = None,
+    transitive: bool = False,
+    reflexive: bool = False,
+    is_symmetric: bool = False,
+) -> int:
+    clean = name.strip()
+    if not clean:
+        raise actions.ActionError("标签名不能为空")
+    with writes.transaction() as conn:
+        existing = actions.find_tag_by_name(conn, clean)
+        if existing is not None:
+            return int(existing["tag_id"])
+        if transitive or reflexive or is_symmetric:
+            return actions.create_relation_tag(
+                conn,
+                clean,
+                transitive=transitive,
+                reflexive=reflexive,
+                is_symmetric=is_symmetric,
+                info=info,
+            )
+        return actions.create_tag(conn, clean, info)
+
+
+def add_file_tag(file_id: int, tag_id: int) -> None:
+    with writes.transaction() as conn:
+        actions.add_tag_to_file(conn, int(file_id), int(tag_id))
+
+
+def remove_file_tag(file_id: int, tag_id: int) -> None:
+    with writes.transaction() as conn:
+        actions.remove_tag_from_file(conn, int(file_id), int(tag_id))
+
+
+def ensure_relation(
+    tag_id: int,
+    *,
+    transitive: bool = False,
+    reflexive: bool = False,
+    is_symmetric: bool = False,
+) -> None:
+    with writes.transaction() as conn:
+        actions.ensure_relation(
+            conn,
+            int(tag_id),
+            transitive=transitive,
+            reflexive=reflexive,
+            is_symmetric=is_symmetric,
+        )
+
+
+def clear_relations(
+    *,
+    file_ids: Iterable[int] = (),
+    tag_ids: Iterable[int] = (),
+) -> None:
+    files = _unique_ids(file_ids)
+    tags = _unique_ids(tag_ids)
+    if not files and not tags:
+        return
+    with writes.transaction() as conn:
+        for file_id in files:
+            actions.clear_file_relations(conn, file_id)
+        for tag_id in tags:
+            actions.clear_tag_relations(conn, tag_id)
+
+
+def add_file_relation(src: int, dst: int, rel: int) -> None:
+    with writes.transaction() as conn:
+        actions.ensure_relation(conn, int(rel))
+        actions.add_file_edge(conn, int(src), int(dst), int(rel))
+
+
+def add_tag_relation(src: int, dst: int, rel: int) -> None:
+    with writes.transaction() as conn:
+        actions.ensure_relation(conn, int(rel))
+        actions.add_tag_edge(conn, int(src), int(dst), int(rel))
+
+
+def rename_file(file_id: int, name: str) -> None:
+    clean = name.strip()
+    if not clean:
+        raise actions.ActionError("文件名不能为空")
+    with writes.transaction() as conn:
+        actions.rename_file_record(conn, int(file_id), clean)
+
+
+def update_tag_info(tag_id: int, info: str | None) -> None:
+    with writes.transaction() as conn:
+        actions.update_tag_info(conn, int(tag_id), info)
+
+
+def move_file(
+    file_id: int,
+    *,
+    new_name: str,
+    root_key: str | Path,
+    rel_path: str | Path,
+) -> None:
+    clean = new_name.strip()
+    if not clean:
+        raise actions.ActionError("文件名不能为空")
+    with writes.transaction() as conn:
+        actions.rename_file_record(conn, int(file_id), clean)
+        actions.update_file_path(conn, int(file_id), root_key=root_key, rel_path=rel_path)
+
+
+def relocate_directory(
+    *,
+    old_root: str | Path,
+    old_rel: str,
+    new_root: str | Path,
+    new_rel: str,
+) -> int:
+    """Rewrite the managed paths under one directory after a filesystem move."""
+    source = str(old_root)
+    target_root = str(new_root)
+    prefix = old_rel.rstrip("/")
+    moved = 0
+    with writes.transaction() as conn:
+        rows = db.rows(
+            conn,
+            "select file_id, rel_path from category.file where root_key = %s",
+            (source,),
+        )
+        for row in rows:
+            rel = str(row["rel_path"])
+            if rel != prefix and not rel.startswith(prefix + "/"):
+                continue
+            suffix = rel[len(prefix):].lstrip("/")
+            new_path = f"{new_rel}/{suffix}" if suffix else new_rel
+            actions.update_file_path(
+                conn,
+                int(row["file_id"]),
+                root_key=target_root,
+                rel_path=new_path,
+            )
+            moved += 1
+    return moved

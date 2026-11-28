@@ -16,7 +16,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk, Pango  # noqa: E402
 
-from . import actions, db, writes, semantic, service  # noqa: E402
+from . import actions, db, operations, semantic, service  # noqa: E402
 
 
 class DialogsMixin:
@@ -426,14 +426,7 @@ class DialogsMixin:
             flags = {key: check.get_active() for key, check in checks.items()}
             info = info_entry.get_text().strip() or None
             try:
-                with writes.transaction() as conn:
-                    existing = actions.find_tag_by_name(conn, name)
-                    if existing is not None:
-                        tag_id = int(existing["tag_id"])
-                    elif any(flags.values()):
-                        tag_id = actions.create_relation_tag(conn, name, **flags, info=info)
-                    else:
-                        tag_id = actions.create_tag(conn, name, info)
+                tag_id = operations.find_or_create_tag(name, info=info, **flags)
             except Exception as exc:
                 self._error(str(exc))
                 return
@@ -491,14 +484,7 @@ class DialogsMixin:
             flags = {key: check.get_active() for key, check in tag_checks.items()}
             info = tag_info.get_text().strip() or None
             try:
-                with writes.transaction() as conn:
-                    existing = actions.find_tag_by_name(conn, name)
-                    if existing is not None:
-                        tag_id = int(existing["tag_id"])
-                    elif any(flags.values()):
-                        tag_id = actions.create_relation_tag(conn, name, **flags, info=info)
-                    else:
-                        tag_id = actions.create_tag(conn, name, info)
+                tag_id = operations.find_or_create_tag(name, info=info, **flags)
             except Exception as exc:
                 self._error(str(exc))
                 return
@@ -628,18 +614,15 @@ class DialogsMixin:
                 self._error(str(exc))
                 return
             try:
-                with writes.transaction() as conn:
-                    if mode == 0:
-                        actions.add_tag_to_file(conn, file_id, tag_id)
-                        text = "已添加文件-标签挂接"
-                    elif mode == 1:
-                        actions.ensure_relation(conn, rel)
-                        actions.add_file_edge(conn, src, dst, rel)
-                        text = "已添加文件-文件关系"
-                    else:
-                        actions.ensure_relation(conn, rel)
-                        actions.add_tag_edge(conn, src, dst, rel)
-                        text = "已添加标签-标签关系"
+                if mode == 0:
+                    operations.add_file_tag(file_id, tag_id)
+                    text = "已添加文件-标签挂接"
+                elif mode == 1:
+                    operations.add_file_relation(src, dst, rel)
+                    text = "已添加文件-文件关系"
+                else:
+                    operations.add_tag_relation(src, dst, rel)
+                    text = "已添加标签-标签关系"
             except actions.ActionError as exc:
                 self._error(str(exc))
                 return

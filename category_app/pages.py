@@ -16,7 +16,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk  # noqa: E402
 
-from . import actions, db, service  # noqa: E402
+from . import actions, db, operations, service  # noqa: E402
 from .page_side import PageSide  # noqa: E402
 
 
@@ -157,10 +157,10 @@ class PagesMixin:
                 self.status.set_text(str(exc))
                 return
 
-            def work(conn):
-                actions.add_tag_to_file(conn, file_id, tag_id)
-
-            if self._run(work, success=f"已添加标签：{tag_name}"):
+            if self._run_operation(
+                lambda: operations.add_file_tag(file_id, tag_id),
+                success=f"已添加标签：{tag_name}",
+            ):
                 self._reload_file_view(file_id)
                 self.status.set_text(f"已添加标签：{tag_name}")
 
@@ -258,10 +258,10 @@ class PagesMixin:
                 self.status.set_text(str(exc))
                 return
 
-            def work(conn):
-                actions.add_tag_to_file(conn, file_id, tag_id)
-
-            if self._run(work, success=f"已添加文件：{file_name}"):
+            if self._run_operation(
+                lambda: operations.add_file_tag(file_id, tag_id),
+                success=f"已添加文件：{file_name}",
+            ):
                 self._reload_tag_view(tag_id)
                 self.status.set_text(f"已添加文件：{file_name}")
 

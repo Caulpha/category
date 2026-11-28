@@ -15,7 +15,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
-from . import actions, db, operations, semantic, service, writes  # noqa: E402
+from . import actions, db, operations, semantic, service  # noqa: E402
 
 
 class VirtualDirsMixin:
@@ -227,8 +227,7 @@ class VirtualDirsMixin:
                 status.set_text("该标签已经是虚根目录")
                 return
             try:
-                with writes.transaction() as conn:
-                    actions.ensure_relation(conn, tag_id)
+                operations.ensure_relation(tag_id)
             except Exception as exc:
                 status.set_text(f"添加失败：{exc}")
                 return
@@ -344,8 +343,8 @@ class VirtualDirsMixin:
         self._confirm(
             "从虚目录移除",
             f"把 {entry['name']} 从当前虚目录移除（文件与标签都保留）。",
-            lambda: self._run(
-                lambda conn: actions.remove_tag_from_file(conn, entry["file_id"], entry["tag_id"]),
+            lambda: self._run_operation(
+                lambda: operations.remove_file_tag(entry["file_id"], entry["tag_id"]),
                 success=f"已从虚目录移除：{entry['name']}",
             ),
         )

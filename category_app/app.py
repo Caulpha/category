@@ -31,7 +31,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib, Gio, Gdk, GObject, Pango  # noqa: E402
 
 from . import config as cfg  # noqa: E402
-from . import actions, db, history, openers, operations, semantic, service, writes  # noqa: E402
+from . import actions, db, history, openers, operations, semantic, service  # noqa: E402
 from .command_palette import CommandPalette  # noqa: E402
 from .commands import Command, CommandRegistry  # noqa: E402
 from .dialogs import DialogsMixin  # noqa: E402
@@ -777,8 +777,7 @@ class Window(
 
         def apply():
             try:
-                with writes.transaction() as conn:
-                    actions.rename_file_record(conn, file_id, name)
+                operations.rename_file(file_id, name)
             except Exception as exc:
                 self._error(f"重命名失败：{exc}")
                 return
@@ -845,8 +844,7 @@ class Window(
     def _submit_tag_info(self, tag_id: int, entry) -> None:
         info = entry.get_text().strip()
         try:
-            with writes.transaction() as conn:
-                actions.update_tag_info(conn, tag_id, info or None)
+            operations.update_tag_info(tag_id, info or None)
         except Exception as exc:
             self._error(f"保存备注失败：{exc}")
             return
@@ -1187,15 +1185,6 @@ class Window(
         self.refresh()
         self._schedule_semantic_refresh()
         return True
-
-    def _run(self, fn, success: str | None = None) -> bool:
-        try:
-            with writes.transaction() as conn:
-                fn(conn)
-        except Exception as exc:
-            self._error(str(exc))
-            return False
-        return self._after_write(success)
 
     def _run_operation(self, operation, success: str | None = None) -> bool:
         """Run an operation that owns its transaction; the UI only shows values."""

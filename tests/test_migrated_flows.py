@@ -23,6 +23,17 @@ OPERATION_ONLY = {
     "virtual_copy_node",
     "virtual_delete",
     "virtual_extract",
+    "create_tag",
+    "create_relation_tag",
+    "add_tag_to_file",
+    "remove_tag_from_file",
+    "ensure_relation",
+    "add_file_edge",
+    "add_tag_edge",
+    "clear_file_relations",
+    "clear_tag_relations",
+    "rename_file_record",
+    "update_tag_info",
 }
 
 
@@ -53,7 +64,29 @@ def test_ui_does_not_call_operation_only_actions() -> None:
     assert not offenders, "use operations.* instead:\n" + "\n".join(offenders)
 
 
-def test_targeted_ui_modules_do_not_open_write_transactions() -> None:
-    for name in ("file_actions.py", "directory_actions.py"):
-        source = (PACKAGE / name).read_text(encoding="utf-8")
-        assert "writes.transaction" not in source, name
+def _write_transaction_calls(path: Path) -> list[int]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    found: list[int] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if (
+            isinstance(func, ast.Attribute)
+            and isinstance(func.value, ast.Name)
+            and func.value.id == "writes"
+            and func.attr == "transaction"
+        ):
+            found.append(node.lineno)
+    return found
+
+
+def test_ui_does_not_open_write_transactions() -> None:
+    allowed = {"operations.py", "writes.py", "migrate.py"}
+    offenders: list[str] = []
+    for path in sorted(PACKAGE.glob("*.py")):
+        if path.name in allowed:
+            continue
+        for lineno in _write_transaction_calls(path):
+            offenders.append(f"{path.relative_to(PACKAGE.parent)}:{lineno}")
+    assert not offenders, "route writes through operations.py:\n" + "\n".join(offenders)

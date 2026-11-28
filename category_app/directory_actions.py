@@ -53,26 +53,15 @@ class DirectoryActionsMixin:
         new_root = self._root_for(new)
         new_rel = new.relative_to(new_root).as_posix()
 
-        def work(conn):
-            rows = db.rows(
-                conn,
-                "select file_id, rel_path from category.file where root_key = %s",
-                (str(old_root),),
-            )
-            for row in rows:
-                rel = row["rel_path"]
-                if rel != old_rel and not rel.startswith(old_rel + "/"):
-                    continue
-                suffix = rel[len(old_rel):].lstrip("/")
-                moved = new_rel + ("/" + suffix if suffix else "")
-                actions.update_file_path(
-                    conn,
-                    int(row["file_id"]),
-                    root_key=new_root,
-                    rel_path=moved,
-                )
-
-        self._run(work, success=f"已移动目录：{new}")
+        self._run_operation(
+            lambda: operations.relocate_directory(
+                old_root=old_root,
+                old_rel=old_rel,
+                new_root=new_root,
+                new_rel=new_rel,
+            ),
+            success=f"已移动目录：{new}",
+        )
         self._schedule_semantic_refresh()
 
     def _rename_dir(self, entry: dict[str, Any]) -> None:
