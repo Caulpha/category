@@ -1083,12 +1083,20 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         if self._view_stack is None:
             return
         if active:
+            # The graph belongs to the outline sidebar, so entering the block
+            # tree must not disable its button.  Clear an active graph first:
+            # when the user leaves the block tree the button is ready to open
+            # the graph again instead of appearing as an already-pressed
+            # toggle.
+            if (
+                self._outline_graph_button is not None
+                and self._outline_graph_button.get_active()
+            ):
+                self._outline_graph_button.set_active(False)
             self._refresh_tree_view()
             self._view_stack.set_visible_child_name("tree")
             if self._outline_button is not None:
                 self._outline_button.set_sensitive(False)
-            if self._outline_graph_button is not None:
-                self._outline_graph_button.set_sensitive(False)
             if self._expand_button is not None:
                 self._expand_button.set_sensitive(False)
         else:

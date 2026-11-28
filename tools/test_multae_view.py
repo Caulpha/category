@@ -797,6 +797,16 @@ def main() -> int:
                     view._source_buffer.get_end_iter(),
                     True,
                 ), "tree undo restores a deleted block")
+            check(view._outline_graph_button.get_sensitive(),
+                  "graph view stays available in tree mode")
+            view._outline_graph_button.set_active(True)
+            check(not view._tree_button.get_active(),
+                  "opening graph view leaves tree mode")
+            check(view._view_stack.get_visible_child_name() == "document",
+                  "opening graph view restores the document view")
+            check(view._outline_panel.graph_mode(),
+                  "opening graph view from tree mode shows the graph")
+            view._outline_graph_button.set_active(False)
             view._tree_button.set_active(False)
             check(view._view_stack.get_visible_child_name() == "document",
                   "leaving tree mode restores the document view")
