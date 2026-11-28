@@ -688,6 +688,14 @@ def main() -> int:
                   "tree view derives blocks from headings")
             check(tree is not None and len(tree._compare_paths) == 1,
                   "tree view starts with one comparison column")
+            if tree is not None:
+                selected = tree.selected_block()
+                card = tree._card_widgets.get(selected.path) if selected else None
+                check(card is not None, "the selected comparison card exists")
+                if selected is not None:
+                    tree._select_card(selected)
+                    check(tree._card_widgets.get(selected.path) is card,
+                          "clicking a comparison card does not reload it")
             check(tree is not None and len(tree._blocks()) >= 4,
                   "tree view derives blocks from headings")
             check(tree is not None

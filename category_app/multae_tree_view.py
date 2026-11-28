@@ -696,6 +696,24 @@ class MultaeTreeView(Gtk.Box):
             self._status(f"已选择块：{block.title}")
         self._render_cards()
 
+    def _select_card(self, block: Block) -> None:
+        """Select a card without rebuilding its rendered WebView.
+
+        Clicking a comparison card only moves the highlight.  Re-rendering the
+        cards here would reload every embedded page and look like a refresh.
+        """
+
+        if self._editing_path is not None:
+            return
+        self._selected_path = block.path
+        self._list.set_current(block)
+        self._title.set_text(
+            f"块 {self._index_of(block) + 1} / {len(self._blocks())}"
+        )
+        self._status(f"已选择块：{block.title}")
+        for path, card in self._card_widgets.items():
+            card.set_current(path == self._selected_path)
+
     def _select_tree(self, block: Block) -> None:
         """Select a block from the tree without touching comparison columns.
 
@@ -961,7 +979,7 @@ class MultaeTreeView(Gtk.Box):
             block,
             current=current,
             render_html=self._render_html,
-            on_select=self._select,
+            on_select=self._select_card,
             on_edit=self._begin_edit if editable else None,
             on_remove=self.remove_compare,
         )
