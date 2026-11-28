@@ -20,7 +20,7 @@ from . import config as cfg, history, semantic  # noqa: E402
 
 class SettingsPageMixin:
     def _settings(self) -> None:
-        for index, tab in enumerate(self.tabs):
+        for index, tab in enumerate(self.workspace.tabs):
             if tab["key"] == "settings":
                 self._switch_tab(index)
                 return
@@ -34,7 +34,7 @@ class SettingsPageMixin:
         GLib.idle_add(lambda: (scroller.get_vadjustment().set_value(0.0), False)[1])
 
     def _reload_settings_tab(self) -> None:
-        for index, tab in enumerate(self.tabs):
+        for index, tab in enumerate(self.workspace.tabs):
             if tab["key"] != "settings":
                 continue
             page = self._settings_page()
@@ -563,7 +563,7 @@ class SettingsPageMixin:
             multae_cfg["recent_highlight_mode"] = (
                 "persistent" if recent_mode.get_selected() == 1 else "timed"
             )
-            for tab in self.tabs:
+            for tab in self.workspace.tabs:
                 view = tab.get("multae")
                 if view is not None:
                     view.apply_recent_settings()
@@ -743,7 +743,7 @@ class SettingsPageMixin:
         self.status.set_text("历史已清空")
 
     def _close_settings_tab(self) -> None:
-        for index, tab in enumerate(self.tabs):
+        for index, tab in enumerate(self.workspace.tabs):
             if tab["key"] == "settings":
                 self._close_tab(index)
                 return

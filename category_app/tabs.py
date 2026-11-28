@@ -127,7 +127,7 @@ class TabsMixin:
         for index, tab in enumerate(self.workspace.tabs):
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
             box.add_css_class("tab-chip")
-            if index == self.current_tab:
+            if index == self.workspace.current_tab:
                 box.add_css_class("tab-chip-active")
             btn = Gtk.Button(label=tab["title"])
             btn.add_css_class("flat")

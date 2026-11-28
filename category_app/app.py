@@ -417,10 +417,10 @@ class Window(
         palette.present()
 
     def _toggle_current_editor(self) -> None:
-        if not self.tabs:
+        tab = self.workspace.current()
+        if tab is None:
             self.status.set_text("当前没有可折叠的编辑页")
             return
-        tab = self.tabs[self.current_tab]
         editor = tab.get("editor")
         if editor is not None:
             editor._toggle_source()
@@ -430,10 +430,10 @@ class Window(
             self.status.set_text("当前标签页没有可折叠的编辑页")
 
     def _save_current(self) -> None:
-        if not self.tabs:
+        tab = self.workspace.current()
+        if tab is None:
             self.status.set_text("当前没有可保存的文档")
             return
-        tab = self.tabs[self.current_tab]
         editor = tab.get("editor")
         if editor is not None:
             editor.save()
@@ -558,7 +558,7 @@ class Window(
             box.append(add)
         row.set_child(box)
         self.list.append(row)
-        self.rows.append(row)
+        self.workspace.rows.append(row)
 
     def _toggle_section(self, key: str) -> None:
         self.section_open[key] = not self.section_open.get(key, True)
@@ -703,7 +703,7 @@ class Window(
 
     def _tabs_referencing(self, kind: str, entity_id: int) -> int:
         count = 0
-        for tab in self.tabs:
+        for tab in self.workspace.tabs:
             if not (0 <= tab["hindex"] < len(tab["history"])):
                 continue
             spec = tab["history"][tab["hindex"]]
@@ -715,7 +715,7 @@ class Window(
         files: dict[int, str] = {}
         tags: dict[int, str] = {}
         with db.connect() as conn:
-            for tab in self.tabs:
+            for tab in self.workspace.tabs:
                 if not (0 <= tab["hindex"] < len(tab["history"])):
                     continue
                 spec = tab["history"][tab["hindex"]]
@@ -735,9 +735,9 @@ class Window(
         self._refresh_tabbar()
 
     def _reload_current(self) -> None:
-        if not (0 <= self.current_tab < len(self.tabs)):
+        tab = self.workspace.current()
+        if tab is None:
             return
-        tab = self.tabs[self.current_tab]
         if not (0 <= tab["hindex"] < len(tab["history"])):
             return
         spec = tab["history"][tab["hindex"]]
@@ -1007,24 +1007,27 @@ class Window(
 
     def _open_editor(self, path: Path | str) -> None:
         target = str(Path(path).expanduser().resolve(strict=False))
-        for index, tab in enumerate(self.tabs):
+        for index, tab in enumerate(self.workspace.tabs):
             if tab.get("editor_path") == target:
                 self._switch_tab(index)
                 return
         from .editor import CarpeEditor
 
         page = CarpeEditor(self, Path(target))
+        before = self.workspace.tab_count()
         self._new_tab(page.tab_title(), f"editor:{target}", page)
-        if not self.tabs:
+        if self.workspace.tab_count() == before:
             return
-        tab = self.tabs[-1]
+        tab = self.workspace.current()
+        if tab is None:
+            return
         tab["editor_path"] = target
         tab["editor"] = page
         page.on_title_changed = lambda title, p=target: self._set_editor_tab_title(p, title)
         self._set_editor_tab_title(target, page.tab_title())
 
     def _set_editor_tab_title(self, path: str, title: str) -> None:
-        for tab in self.tabs:
+        for tab in self.workspace.tabs:
             if tab.get("editor_path") == path:
                 tab["title"] = title
                 self._refresh_tabbar()
@@ -1032,7 +1035,7 @@ class Window(
 
     def _open_multae(self, path: Path | str) -> None:
         target = str(Path(path).expanduser().resolve(strict=False))
-        for index, tab in enumerate(self.tabs):
+        for index, tab in enumerate(self.workspace.tabs):
             if tab.get("multae_path") == target:
                 page = tab.get("multae")
                 if page is not None:
@@ -1049,17 +1052,20 @@ class Window(
         except Exception as exc:
             self._error(f"打开 .multae 失败：{exc}")
             return
+        before = self.workspace.tab_count()
         self._new_tab(page.tab_title(), f"multae:{target}", page)
-        if not self.tabs:
+        if self.workspace.tab_count() == before:
             return
-        tab = self.tabs[-1]
+        tab = self.workspace.current()
+        if tab is None:
+            return
         tab["multae_path"] = target
         tab["multae"] = page
         page.on_title_changed = lambda title, p=target: self._set_multae_tab_title(p, title)
         self._set_multae_tab_title(target, page.tab_title())
 
     def _set_multae_tab_title(self, path: str, title: str) -> None:
-        for tab in self.tabs:
+        for tab in self.workspace.tabs:
             if tab.get("multae_path") == path:
                 tab["title"] = title
                 self._refresh_tabbar()
@@ -1067,28 +1073,28 @@ class Window(
 
     def _request_close_multae(self, path: Path | str) -> None:
         target = str(Path(path).expanduser().resolve(strict=False))
-        for index, tab in enumerate(self.tabs):
+        for index, tab in enumerate(self.workspace.tabs):
             if tab.get("multae_path") == target:
                 self._close_tab(index)
                 return
 
     def _force_close_multae(self, path: Path | str) -> None:
         target = str(Path(path).expanduser().resolve(strict=False))
-        for index, tab in enumerate(self.tabs):
+        for index, tab in enumerate(self.workspace.tabs):
             if tab.get("multae_path") == target:
                 self._close_tab_now(index)
                 return
 
     def _request_close_editor(self, path: Path | str) -> None:
         target = str(Path(path).expanduser().resolve(strict=False))
-        for index, tab in enumerate(self.tabs):
+        for index, tab in enumerate(self.workspace.tabs):
             if tab.get("editor_path") == target:
                 self._close_tab(index)
                 return
 
     def _force_close_editor(self, path: Path | str) -> None:
         target = str(Path(path).expanduser().resolve(strict=False))
-        for index, tab in enumerate(self.tabs):
+        for index, tab in enumerate(self.workspace.tabs):
             if tab.get("editor_path") == target:
                 self._close_tab_now(index)
                 return
@@ -1107,7 +1113,7 @@ class Window(
             self._do_search()
 
     def _show_search_tab(self, page: Gtk.Widget, title: str) -> None:
-        for index, tab in enumerate(self.tabs):
+        for index, tab in enumerate(self.workspace.tabs):
             if tab.get("search"):
                 old = tab["page"]
                 name = self._unique_name()
@@ -1124,22 +1130,25 @@ class Window(
                         "on_refresh": self._refresh_search_tab,
                     }
                 )
-                self.current_tab = index
+                self.workspace.select_tab(index)
                 self.stack.set_visible_child_name(name)
                 self._refresh_tabbar()
                 return
-        before = len(self.tabs)
+        before = self.workspace.tab_count()
         self._new_tab(title, "search", page, on_refresh=self._refresh_search_tab)
-        if len(self.tabs) == before:
+        if self.workspace.tab_count() == before:
             self._replace_current(
                 title, "search", page, side=None, on_refresh=self._refresh_search_tab
             )
-        for tab in self.tabs:
+        for tab in self.workspace.tabs:
             tab["search"] = False
-        self.tabs[self.current_tab]["search"] = True
+        current = self.workspace.current()
+        if current is not None:
+            current["search"] = True
 
     def _search_tab_current(self) -> bool:
-        return 0 <= self.current_tab < len(self.tabs) and bool(self.tabs[self.current_tab].get("search"))
+        tab = self.workspace.current()
+        return bool(tab and tab.get("search"))
 
     def _append_edges(
         self,

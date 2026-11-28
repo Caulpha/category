@@ -424,7 +424,7 @@ class ShellMixin:
             self._refresh_graph()
 
     def _current_graph_spec(self) -> dict[str, object] | None:
-        tab = self.tabs[self.current_tab] if 0 <= self.current_tab < len(self.tabs) else None
+        tab = self.workspace.current()
         if not tab:
             return None
         history = tab.get("history") or []
@@ -450,7 +450,7 @@ class ShellMixin:
     def _refresh_right_detail(self) -> None:
         if not hasattr(self, "right_detail"):
             return
-        tab = self.tabs[self.current_tab] if 0 <= self.current_tab < len(self.tabs) else None
+        tab = self.workspace.current()
         side = tab.get("side") if tab else None
         cached = getattr(self, "_right_side_widget", None)
         if (

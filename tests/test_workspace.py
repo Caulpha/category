@@ -65,3 +65,21 @@ def test_step_history_rejects_out_of_range() -> None:
     assert state.step_history(tab, -1) is None
     state.push_history(tab, {"id": "a"})
     assert state.step_history(tab, 1) is None
+
+
+def test_window_modules_read_tabs_only_through_workspace() -> None:
+    """The tab list must not leak back into the Window mixins."""
+
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "category_app"
+    for name in ("app.py", "tabs.py", "shell.py", "settings_page.py"):
+        tree = ast.parse((root / name).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Attribute):
+                continue
+            if not (isinstance(node.value, ast.Name) and node.value.id == "self"):
+                continue
+            if node.attr in {"tabs", "current_tab"}:
+                raise AssertionError(f"{name}: use self.workspace instead of self.{node.attr}")
