@@ -118,6 +118,8 @@ create_file(path) / rename_file / move_file
 
 Window 的可变界面状态集中在 `category_app/workspace.py` 的 `WorkspaceState`：标签页列表、当前标签页、侧栏行、当前目录、展开目录与分区开合。标签页生命周期仍由 `tabs.py` 管理，但不再直接维护裸列表；新增 mixin 应通过 `self.workspace` 的方法读写标签状态，而不是各自持有副本。
 
+单个 `.multae` 文档的磁盘基线集中在 `category_app/multae_session.py` 的 `MultaeSession`：文件 id、正文格式、已保存正文/媒体签名、已加载 mtime、dirty 与错误文本。`MultaeView` 及其 save/history mixin 必须通过 `mark_saved()` / `refresh_dirty()` 更新它，不得再各自维护 `_saved_text`、`_saved_pool_sig`、`_loaded_mtime_ns` 等副本。
+
 ## 7. 页面与状态（清单）
 
 | 页面 | 状态 |

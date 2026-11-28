@@ -119,7 +119,7 @@ class MultaeSaveMixin:
             self.path,
             pua_body,
             items,
-            text_format=self._body_format or "text/markdown",
+            text_format=self.session.body_format or "text/markdown",
             allow_empty=not pua_body and not items,
         )
 
@@ -144,10 +144,11 @@ class MultaeSaveMixin:
             for file_id in self._referenced_category_ids(canonical)
             if file_id in self._category_pool
         )
-        self._saved_text = canonical
-        self._saved_pool_sig = self._pool_signature(main_only=True)
-        self._loaded_mtime_ns = self._mtime()
-        self.dirty = False
+        self.session.mark_saved(
+            canonical,
+            self._pool_signature(main_only=True),
+            self._mtime(),
+        )
         self._rebuild_pool()
         self._refresh_highlights()
         self._preview_text = canonical

@@ -128,7 +128,7 @@ class MultaeHistoryMixin:
             f"用 {stamp} 的快照替换当前文件？\n\n"
             "恢复前会先为当前磁盘版本再保存一份快照。"
         )
-        if self.dirty:
+        if self.session.dirty:
             message += "\n\n当前有未保存修改，恢复会丢弃它们。"
         self.app._confirm(
             "恢复历史版本",

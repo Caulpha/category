@@ -360,7 +360,7 @@ def main() -> int:
                     if t.get("multae_path") == str(category_ref_file.resolve())
                 )
                 self_multae = self_multae_tab["multae"]
-                check(self_multae._file_id == 101,
+                check(self_multae.session.file_id == 101,
                       "Multae resolves its own file id")
                 check(101 not in self_multae._category_pool,
                       "self reference is not added to the category pool")

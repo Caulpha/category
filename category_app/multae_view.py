@@ -58,6 +58,7 @@ from .multae_media import (
 )  # noqa: E402
 from .multae_proxy import ProxyMixin  # noqa: E402
 from .multae_save import MultaeSaveMixin  # noqa: E402
+from .multae_session import MultaeSession  # noqa: E402
 from .vim import VimEngine  # noqa: E402
 
 _CSS_INSTALLED = False
@@ -196,13 +197,13 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self.app = app
         self.path = Path(path)
         self.on_title_changed = on_title_changed
-        self._file_id: int | None = None
+        file_id: int | None = None
         try:
-            self._file_id = app.file_id_for_path(self.path)
+            file_id = app.file_id_for_path(self.path)
         except Exception:
-            self._file_id = None
+            file_id = None
+        self.session = MultaeSession(file_id=file_id)
         self.reader: multae.MultaeReader | None = None
-        self.dirty = False
         self._pool: dict[int, _PoolItem] = {}
         self._category_pool: dict[int, _CategoryItem] = {}
         self._next_media_id = 1
@@ -218,9 +219,6 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         except OSError:
             self._httpd = None
             self._http_thread = None
-        self._saved_text = ""
-        self._saved_pool_sig: tuple = ()
-        self._body_format = "text/markdown"
         self._loading = False
         self._saving = False
         self._busy = False
@@ -235,8 +233,6 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self._proxy_label: Gtk.Label | None = None
         self._proxy_spinner: Gtk.Spinner | None = None
         self._destroyed = False
-        self._loaded_mtime_ns: int | None = None
-        self._error_text = ""
         self._tmpdir = Path(tempfile.mkdtemp(prefix="category-multae-"))
         self._auto_preview = False
         try:
@@ -774,11 +770,11 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         try:
             reader = multae.MultaeReader(self.path)
         except Exception as exc:
-            self._error_text = str(exc)
+            self.session.set_error(str(exc))
             self._set_status(f"无法读取：{exc}")
             return
         self.reader = reader
-        self._error_text = ""
+        self.session.clear_error()
         try:
             is_v1 = getattr(reader, "version", 0) == multae.VERSION_V1
             text_packets = []
@@ -800,9 +796,9 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
                 parts.append(reader.read_packet(packet.packet_id).decode("utf-8"))
             raw_text = "".join(parts)
             if text_packets:
-                self._body_format = reader.format_of(text_packets[0])
+                self.session.body_format = reader.format_of(text_packets[0])
             else:
-                self._body_format = "text/markdown"
+                self.session.body_format = "text/markdown"
             old_to_item: dict[int, _PoolItem] = {}
             v1_media = tuple(getattr(reader, "_v1_media", ()))
             for packet in media_packets:
@@ -889,10 +885,11 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             self._category_pool = {}
             self._category_refs = ()
             self._sync_category_pool(text)
-            self._saved_text = text
-            self._saved_pool_sig = self._pool_signature(main_only=True)
-            self._loaded_mtime_ns = self._mtime()
-            self.dirty = False
+            self.session.mark_saved(
+                text,
+                self._pool_signature(main_only=True),
+                self._mtime(),
+            )
             self._rebuild_pool()
             self._refresh_highlights()
             self._update_dirty()
@@ -909,7 +906,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
                 f"{len(reader.packets)} 个 packet · {len(pool)} 个媒体{extra}"
             )
         except Exception as exc:
-            self._error_text = str(exc)
+            self.session.set_error(str(exc))
             self._set_status(f"读取文档失败：{exc}")
 
     def _set_outline_visible(self, show: bool) -> None:
@@ -981,7 +978,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             self._loading = False
         if self._format_label is not None:
             self._format_label.set_text(
-                f"{self._body_format} · {_human_size(len(text.encode('utf-8')))}"
+                f"{self.session.body_format} · {_human_size(len(text.encode('utf-8')))}"
             )
         self._refresh_outline_now()
         self._refresh_tree_view()
@@ -1009,18 +1006,18 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
 
     def _reload_if_clean(self) -> bool:
         self._monitor_timer = None
-        if not self.dirty:
+        if not self.session.dirty:
             self.reload_if_changed()
         return False
 
     def reload_if_changed(self, *, force: bool = False) -> bool:
         if self._busy:
             return False
-        if self.dirty:
+        if self.session.dirty:
             self._set_status("有未保存修改，未重新载入")
             return False
         mtime = self._mtime()
-        if not force and mtime is not None and mtime == self._loaded_mtime_ns:
+        if not force and mtime is not None and mtime == self.session.loaded_mtime_ns:
             return False
         self._load_reader()
         return True
@@ -1061,12 +1058,12 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         return result
 
     def _self_category_refs(self, text: str | None = None) -> list[int]:
-        if self._file_id is None:
+        if self.session.file_id is None:
             return []
         return [
             file_id
             for file_id in self._referenced_category_ids(text)
-            if file_id == self._file_id
+            if file_id == self.session.file_id
         ]
 
     def _sync_category_pool(self, text: str | None = None) -> bool:
@@ -1087,7 +1084,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         ids = [
             file_id
             for file_id in self._referenced_category_ids(text)
-            if self._file_id is None or file_id != self._file_id
+            if self.session.file_id is None or file_id != self.session.file_id
         ]
         if tuple(ids) == self._category_refs and all(
             file_id in self._category_pool for file_id in ids
@@ -1098,7 +1095,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             resolver = getattr(self.app, "category_refs_for_text", None)
             if resolver is not None:
                 try:
-                    refs = resolver(text, exclude_file_id=self._file_id)
+                    refs = resolver(text, exclude_file_id=self.session.file_id)
                 except TypeError:
                     refs = resolver(text)
                 except Exception:
@@ -1285,9 +1282,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             self._source_buffer.get_end_iter(),
             True,
         )
-        self.dirty = text != self._saved_text or self._pool_signature(
-            main_only=True
-        ) != self._saved_pool_sig
+        self.session.refresh_dirty(text, self._pool_signature(main_only=True))
         if self._save_button is not None:
             self._save_button.set_sensitive(self.reader is not None)
         if self.on_title_changed is not None:
@@ -1744,7 +1739,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
     def _insert_category_token(self, file_id: int) -> None:
         if self._source_buffer is None or file_id not in self._category_pool:
             return
-        if self._file_id is not None and file_id == self._file_id:
+        if self.session.file_id is not None and file_id == self.session.file_id:
             self._set_status("不能引用当前 .multae 自身")
             return
         item = self._category_pool[file_id]
@@ -2104,7 +2099,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
                 True,
             )
         embeds, options = self._embeds(text)
-        refs = self.app.file_refs_for_text(text, exclude_file_id=self._file_id)
+        refs = self.app.file_refs_for_text(text, exclude_file_id=self.session.file_id)
         return render_document(
             text,
             embeds,
@@ -2119,7 +2114,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
 
     def _render_body_text(self, text: str) -> str:
         embeds, options = self._embeds(text)
-        refs = self.app.file_refs_for_text(text, exclude_file_id=self._file_id)
+        refs = self.app.file_refs_for_text(text, exclude_file_id=self.session.file_id)
         return self._body_cache.render(
             text,
             embeds,
@@ -2440,8 +2435,14 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         if self._status is not None:
             self._status.set_text(text)
 
+    @property
+    def dirty(self) -> bool:
+        """Whether the editor differs from the last committed document."""
+
+        return self.session.dirty
+
     def tab_title(self) -> str:
-        return f"{self.path.name} ●" if self.dirty else self.path.name
+        return f"{self.path.name} ●" if self.session.dirty else self.path.name
 
     def _force_close(self) -> None:
         close = getattr(self.app, "_force_close_multae", None)
