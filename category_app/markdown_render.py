@@ -706,7 +706,7 @@ def render_document(
 :root {{ color-scheme: light; }}
 body {{ margin: 0; padding: 22px 28px; font-family: system-ui, "Noto Sans CJK SC", sans-serif;
         font-size: {preview_px:g}px; line-height: 1.65; color: #1d1d1d; background: #ffffff; }}
-article {{ max-width: 860px; margin: 0 auto; }}
+article {{ max-width: 1200px; margin: 0 auto; }}
 article > * {{ content-visibility: auto; contain-intrinsic-size: auto 140px; }}
 h1, h2, h3, h4 {{ line-height: 1.25; margin: 1.2em 0 0.55em; }}
 h1 {{ font-size: 1.75em; border-bottom: 1px solid #dcdcdc; padding-bottom: .25em; }}

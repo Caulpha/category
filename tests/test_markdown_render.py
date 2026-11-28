@@ -16,3 +16,4 @@ def test_render_document_applies_font_size_and_exposes_live_setter():
     # Untouched callers keep the historical default rendering size.
     default_html = markdown_render.render_document("正文")
     assert "font-size: 15px" in default_html
+    assert "article { max-width: 1200px;" in default_html
