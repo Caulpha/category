@@ -43,6 +43,7 @@ from .page_side import PageSide  # noqa: E402
 from .pages import PagesMixin  # noqa: E402
 from .search_page import SearchPageMixin  # noqa: E402
 from .shell import ShellMixin  # noqa: E402
+from .workspace import WorkspaceState  # noqa: E402
 from .sidebar import SidebarMixin  # noqa: E402
 from .tabs import TabsMixin  # noqa: E402
 from .virtual_dirs import VirtualDirsMixin  # noqa: E402
@@ -119,15 +120,14 @@ class Window(
         self.set_default_size(1040, 700)
         self.config = cfg.Config()
         self.history = history.HistoryStore()
-        self.current_dir = service.MANAGED_ROOT
-        self.expanded: set[str] = {str(service.MANAGED_ROOT.resolve())}
-        self.rows: list[Gtk.ListBoxRow] = []
-        self.tabs: list[dict[str, Any]] = []
-        self.current_tab = -1
+        self.workspace = WorkspaceState(
+            current_dir=service.MANAGED_ROOT,
+            expanded={str(service.MANAGED_ROOT.resolve())},
+            section_open={"real": True, "virtual": True},
+        )
         self._tag_note_editors: list[weakref.ReferenceType[Any]] = []
         self._page_seq = 0
         self._suppress_select = False
-        self.section_open = {"real": True, "virtual": True}
         self._commands = CommandRegistry()
         self._command_palette: CommandPalette | None = None
         self._plugin_manager = PluginManager(self._commands)
@@ -193,6 +193,51 @@ class Window(
         self.add_controller(self._shortcut_controller)
         self.connect("close-request", self._on_close)
         self.refresh()
+
+    # -- workspace state ------------------------------------------------
+    @property
+    def tabs(self) -> list[dict[str, Any]]:
+        return self.workspace.tabs
+
+    @property
+    def current_tab(self) -> int:
+        return self.workspace.current_tab
+
+    @current_tab.setter
+    def current_tab(self, value: int) -> None:
+        self.workspace.current_tab = value
+
+    @property
+    def rows(self) -> list[Any]:
+        return self.workspace.rows
+
+    @rows.setter
+    def rows(self, value: list[Any]) -> None:
+        self.workspace.rows = value
+
+    @property
+    def current_dir(self) -> Path:
+        return self.workspace.current_dir
+
+    @current_dir.setter
+    def current_dir(self, value: Path) -> None:
+        self.workspace.current_dir = value
+
+    @property
+    def expanded(self) -> set[str]:
+        return self.workspace.expanded
+
+    @expanded.setter
+    def expanded(self, value: set[str]) -> None:
+        self.workspace.expanded = value
+
+    @property
+    def section_open(self) -> dict[str, bool]:
+        return self.workspace.section_open
+
+    @section_open.setter
+    def section_open(self, value: dict[str, bool]) -> None:
+        self.workspace.section_open = value
 
     # -- 应用快捷键 ---------------------------------------------------
     def _shortcut_matches(self, action: str, keyval: int, state: int) -> bool:

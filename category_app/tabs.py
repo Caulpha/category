@@ -16,6 +16,7 @@ from gi.repository import Gtk  # noqa: E402
 
 from . import db, service  # noqa: E402
 from .page_side import PageSide  # noqa: E402
+from .workspace import MAX_TABS  # noqa: E402
 
 
 class TabsMixin:
@@ -33,12 +34,12 @@ class TabsMixin:
         on_close: Callable[[], bool] | None = None,
         plugin_page: str | None = None,
     ) -> None:
-        if len(self.tabs) >= 15:
-            self.status.set_text("标签页已达上限（15），请先关闭一个")
+        if not self.workspace.can_open_tab():
+            self.status.set_text(f"标签页已达上限（{MAX_TABS}），请先关闭一个")
             return
         name = self._unique_name()
         self.stack.add_named(page, name)
-        self.tabs.append(
+        self.workspace.add_tab(
             {
                 "title": title,
                 "key": key,
@@ -52,7 +53,6 @@ class TabsMixin:
                 "plugin_page": plugin_page,
             }
         )
-        self.current_tab = len(self.tabs) - 1
         self.stack.set_visible_child_name(name)
         self._refresh_tabbar()
 
@@ -69,7 +69,7 @@ class TabsMixin:
         on_close: Callable[[], bool] | None = None,
         plugin_page: str | None = None,
     ) -> None:
-        if self.current_tab < 0:
+        if self.workspace.current() is None:
             self._new_tab(
                 title,
                 key,
@@ -81,7 +81,9 @@ class TabsMixin:
                 plugin_page=plugin_page,
             )
             return
-        tab = self.tabs[self.current_tab]
+        tab = self.workspace.current()
+        if tab is None:
+            return
         # A tab can be reused for the file/tag metadata page after it held a
         # Carpe or Multae editor.  Drop the old page bookkeeping; otherwise
         # _open_editor()/_open_multae() find this tab by its stale path,
@@ -109,12 +111,11 @@ class TabsMixin:
         if key != "search":
             tab.pop("search", None)
         if record and spec is not None:
-            tab["history"] = tab["history"][: tab["hindex"] + 1] + [spec]
-            tab["hindex"] = len(tab["history"]) - 1
+            self.workspace.push_history(tab, spec)
         self._refresh_tabbar()
 
     def _refresh_tabbar(self) -> None:
-        tab = self.tabs[self.current_tab] if 0 <= self.current_tab < len(self.tabs) else None
+        tab = self.workspace.current()
         self.btn_back.set_sensitive(bool(tab and tab["hindex"] > 0))
         self.btn_forward.set_sensitive(bool(tab and tab["hindex"] + 1 < len(tab["history"])))
         self.btn_refresh.set_sensitive(tab is not None)
@@ -123,7 +124,7 @@ class TabsMixin:
             nxt = child.get_next_sibling()
             self.tabbar.remove(child)
             child = nxt
-        for index, tab in enumerate(self.tabs):
+        for index, tab in enumerate(self.workspace.tabs):
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
             box.add_css_class("tab-chip")
             if index == self.current_tab:
@@ -148,16 +149,17 @@ class TabsMixin:
             self._refresh_graph()
 
     def _switch_tab(self, index: int) -> None:
-        if not (0 <= index < len(self.tabs)):
+        if not self.workspace.select_tab(index):
             return
-        self.current_tab = index
-        self.stack.set_visible_child_name(self.tabs[index]["name"])
+        tab = self.workspace.current()
+        if tab is not None:
+            self.stack.set_visible_child_name(tab["name"])
         self._refresh_tabbar()
 
     def _close_tab(self, index: int) -> None:
-        if not (0 <= index < len(self.tabs)):
+        tab = self.workspace.tab_at(index)
+        if tab is None:
             return
-        tab = self.tabs[index]
         on_close = tab.get("on_close")
         if callable(on_close):
             try:
@@ -184,18 +186,17 @@ class TabsMixin:
         self._close_tab_now(index)
 
     def _close_tab_now(self, index: int) -> None:
-        if not (0 <= index < len(self.tabs)):
+        tab = self.workspace.remove_tab(index)
+        if tab is None:
             return
-        tab = self.tabs.pop(index)
         page = tab["page"]
         if page.get_parent() is self.stack:
             self.stack.remove(page)
-        if not self.tabs:
-            self.current_tab = -1
+        current = self.workspace.current()
+        if current is None:
             self.stack.set_visible_child_name("blank")
         else:
-            self.current_tab = min(index, len(self.tabs) - 1)
-            self.stack.set_visible_child_name(self.tabs[self.current_tab]["name"])
+            self.stack.set_visible_child_name(current["name"])
         self._refresh_tabbar()
 
     # -- 页面 ---------------------------------------------------------
@@ -206,9 +207,10 @@ class TabsMixin:
         """Keep the current detail widget when refreshing the same entity."""
         if not isinstance(side, PageSide) or side.update is None:
             return side
-        if not (0 <= self.current_tab < len(self.tabs)):
+        tab = self.workspace.current()
+        if tab is None:
             return side
-        old = self.tabs[self.current_tab].get("side")
+        old = tab.get("side")
         if (
             isinstance(old, PageSide)
             and old is not side
@@ -271,7 +273,7 @@ class TabsMixin:
     def _navigate_to(self, spec: dict[str, Any], new_tab: bool) -> None:
         title, page, side = self._spec_page(spec)
         key = f"{spec.get('kind')}:{spec.get('id', spec.get('path', ''))}"
-        if new_tab or self.current_tab < 0:
+        if new_tab or self.workspace.current() is None:
             self._new_tab(
                 title, key, page, spec=spec, side=side, on_refresh=self._refresh_spec_tab
             )
@@ -282,9 +284,9 @@ class TabsMixin:
             )
 
     def _refresh_spec_tab(self) -> None:
-        if not (0 <= self.current_tab < len(self.tabs)):
+        tab = self.workspace.current()
+        if tab is None:
             return
-        tab = self.tabs[self.current_tab]
         history = tab.get("history") or []
         index = tab.get("hindex", -1)
         if not (0 <= index < len(history)) or not history[index]:
@@ -305,9 +307,9 @@ class TabsMixin:
         self.status.set_text("已刷新当前标签页")
 
     def _refresh_current_tab(self) -> None:
-        if not (0 <= self.current_tab < len(self.tabs)):
+        tab = self.workspace.current()
+        if tab is None:
             return
-        tab = self.tabs[self.current_tab]
         on_refresh = tab.get("on_refresh")
         if callable(on_refresh):
             try:
@@ -335,14 +337,12 @@ class TabsMixin:
         self.status.set_text("当前标签页没有可刷新的内容")
 
     def _go_history(self, delta: int) -> None:
-        if not (0 <= self.current_tab < len(self.tabs)):
+        tab = self.workspace.current()
+        if tab is None:
             return
-        tab = self.tabs[self.current_tab]
-        index = tab["hindex"] + delta
-        if not (0 <= index < len(tab["history"])):
+        spec = self.workspace.step_history(tab, delta)
+        if spec is None:
             return
-        tab["hindex"] = index
-        spec = tab["history"][index]
         title, page, side = self._spec_page(spec)
         key = f"{spec.get('kind')}:{spec.get('id', spec.get('path', ''))}"
         self._replace_current(
