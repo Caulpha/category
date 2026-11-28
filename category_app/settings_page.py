@@ -17,7 +17,16 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
-from . import backup as backup_mod, config as cfg, history, semantic  # noqa: E402
+from . import (  # noqa: E402
+    backup as backup_mod,
+    config as cfg,
+    db,
+    history,
+    operations,
+    semantic,
+    service,
+)
+from .search_model import SearchTree  # noqa: E402
 
 
 class SettingsPageMixin:
@@ -55,6 +64,7 @@ class SettingsPageMixin:
 
     def _settings_page(self) -> Gtk.Widget:
         draft = copy.deepcopy(self.config)
+        self._settings_draft = draft
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         box.set_margin_top(14); box.set_margin_bottom(14)
         box.set_margin_start(14); box.set_margin_end(14)
@@ -654,6 +664,11 @@ class SettingsPageMixin:
         backup_expander.set_expanded(True)
         backup_expander.set_child(self._build_local_backup_settings())
         page.append(backup_expander)
+
+        danger_expander = Gtk.Expander(label="危险操作")
+        danger_expander.set_expanded(False)
+        danger_expander.set_child(self._build_danger_settings())
+        page.append(danger_expander)
         return page
 
     def _build_local_backup_settings(self) -> Gtk.Widget:
@@ -935,3 +950,233 @@ class SettingsPageMixin:
         insert = ordered.index(target_index) + (1 if after else 0)
         ordered.insert(insert, drag_index)
         return config_obj.reorder_opener_group(key, ordered)
+
+    # -- destructive operations ------------------------------------------------
+    def _build_danger_settings(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        hint = Gtk.Label(
+            label=(
+                "清空当前知识库会删除全部文件记录、标签、关系、历史版本和语义向量，"
+                "并关闭已打开的文件标签页。设置、插件和 file/default 目录本身会保留。"
+            ),
+            xalign=0,
+        )
+        hint.add_css_class("dim-label")
+        hint.set_wrap(True)
+        box.append(hint)
+
+        counts = Gtk.Label(xalign=0)
+        counts.add_css_class("dim-label")
+        box.append(counts)
+        self._clear_counts_label = counts
+        self._refresh_clear_counts()
+
+        button = Gtk.Button(label="清空当前知识库…")
+        button.add_css_class("destructive-action")
+        button.set_halign(Gtk.Align.START)
+        button.connect("clicked", lambda _b: self._confirm_clear_library())
+        box.append(button)
+        self._clear_library_button = button
+
+        status = Gtk.Label(xalign=0)
+        status.add_css_class("dim-label")
+        status.set_wrap(True)
+        status.set_selectable(True)
+        if getattr(self, "_clear_status_text", ""):
+            status.set_text(self._clear_status_text)
+        box.append(status)
+        self._clear_status = status
+        return box
+
+    def _read_library_counts(self) -> dict[str, int] | None:
+        try:
+            with db.connect() as conn:
+                return service.library_counts(conn)
+        except Exception:
+            return None
+
+    def _refresh_clear_counts(self) -> None:
+        counts = self._read_library_counts()
+        label = getattr(self, "_clear_counts_label", None)
+        if label is None:
+            return
+        if counts is None:
+            label.set_text("无法读取当前库数量；清空前仍会先尝试创建安全备份。")
+            return
+        label.set_text(
+            f"当前：文件 {counts['files']} · 标签 {counts['tags']} · 关系 {counts['relations']}"
+        )
+
+    def _confirm_clear_library(self) -> None:
+        if getattr(self, "_clear_running", False):
+            return
+        if getattr(self, "_backup_running", False):
+            self._error("本地备份正在进行，请等它结束后再清空知识库。")
+            return
+        if getattr(self, "semantic_runner", None) is not None:
+            if self.semantic_runner.state.backfill_running:
+                self._error("语义索引正在重建，请等它结束后再清空知识库。")
+                return
+
+        self._refresh_clear_counts()
+        counts = self._read_library_counts()
+        if counts is None:
+            summary = "当前库数量未知。"
+        else:
+            summary = (
+                f"当前库：文件 {counts['files']}，标签 {counts['tags']}，"
+                f"关系 {counts['relations']}。"
+            )
+        phrase = "清空知识库"
+        dialog = Gtk.Window(title="清空当前知识库")
+        dialog.set_transient_for(self)
+        dialog.set_modal(True)
+        dialog.set_destroy_with_parent(True)
+        dialog.set_default_size(520, -1)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(14)
+        box.set_margin_bottom(14)
+        box.set_margin_start(14)
+        box.set_margin_end(14)
+        dialog.set_child(box)
+
+        message = Gtk.Label(
+            label=(
+                f"{summary}\n\n"
+                "这会删除全部文件、标签、关系、历史和语义向量；已打开的文件标签页会关闭，"
+                "未保存的修改会丢失。\n"
+                "清空前会自动把当前库备份到 ~/category-backups；备份失败时不会删除任何内容。\n"
+                "设置、插件和 file/default 目录本身会保留。\n\n"
+                f"请输入「{phrase}」以继续："
+            ),
+            xalign=0,
+        )
+        message.set_wrap(True)
+        box.append(message)
+
+        entry = Gtk.Entry()
+        entry.set_placeholder_text(phrase)
+        entry.set_activates_default(True)
+        box.append(entry)
+
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        actions.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label="取消")
+        confirm = Gtk.Button(label="备份并清空")
+        confirm.add_css_class("destructive-action")
+        confirm.set_sensitive(False)
+        actions.append(cancel)
+        actions.append(confirm)
+        box.append(actions)
+
+        def update_sensitive(*_args) -> None:
+            confirm.set_sensitive(entry.get_text() == phrase)
+
+        def close() -> None:
+            dialog.destroy()
+
+        def submit() -> None:
+            if not confirm.get_sensitive():
+                return
+            dialog.destroy()
+            self._start_clear_library()
+
+        entry.connect("changed", update_sensitive)
+        entry.connect("activate", lambda _e: submit())
+        cancel.connect("clicked", lambda _b: close())
+        confirm.connect("clicked", lambda _b: submit())
+        dialog.present()
+        entry.grab_focus()
+
+    def _start_clear_library(self) -> None:
+        if getattr(self, "_clear_running", False):
+            return
+        self._clear_running = True
+        if getattr(self, "_clear_library_button", None) is not None:
+            self._clear_library_button.set_sensitive(False)
+        message = "正在备份并清空当前知识库…"
+        self._clear_status_text = message
+        if getattr(self, "_clear_status", None) is not None:
+            self._clear_status.set_text(message)
+        self.status.set_text(message)
+        threading.Thread(target=self._run_clear_library, daemon=True).start()
+
+    def _run_clear_library(self) -> None:
+        try:
+            result = operations.clear_library()
+        except operations.ClearLibraryError as exc:
+            GLib.idle_add(self._on_clear_finished, exc.result, str(exc), True)
+        except Exception as exc:
+            GLib.idle_add(self._on_clear_finished, None, str(exc), False)
+        else:
+            GLib.idle_add(self._on_clear_finished, result, "", True)
+
+    def _on_clear_finished(self, result, error: str, database_cleared: bool) -> bool:
+        self._clear_running = False
+        if getattr(self, "_clear_library_button", None) is not None:
+            self._clear_library_button.set_sensitive(True)
+        if result is not None:
+            self._finish_clear_library(result)
+        if error:
+            if result is not None:
+                message = (
+                    f"数据库已清空，但文件清理失败：{error}；"
+                    f"安全备份：{result.safety_backup}"
+                )
+            else:
+                message = f"未清空知识库：{error}"
+            self._clear_status_text = message
+            if getattr(self, "_clear_status", None) is not None:
+                self._clear_status.set_text(message)
+            self.status.set_text(message)
+            self._error(f"清空知识库失败：{error}")
+            if database_cleared and result is None:
+                if getattr(self, "_clear_counts_label", None) is not None:
+                    self._clear_counts_label.set_text("数据库可能已清空；请重启应用后检查。")
+            return False
+        message = f"已清空当前知识库；安全备份：{result.safety_backup}"
+        self._clear_status_text = message
+        if getattr(self, "_clear_status", None) is not None:
+            self._clear_status.set_text(message)
+        self.status.set_text(message)
+        return False
+
+    def _finish_clear_library(self, result: operations.ClearResult) -> None:
+        errors: list[str] = []
+        self.config.data["real_roots"] = []
+        self.config.data["virtual_roots"] = []
+        self.config.data["search_trees"] = []
+        draft = getattr(self, "_settings_draft", None)
+        if draft is not None:
+            draft.data["real_roots"] = []
+            draft.data["virtual_roots"] = []
+            draft.data["search_trees"] = []
+        try:
+            self.config.save()
+        except Exception as exc:
+            errors.append(f"配置写入失败：{exc}")
+        self.search = SearchTree([])
+        self.workspace.current_dir = None
+        while True:
+            index = next(
+                (
+                    i
+                    for i, tab in enumerate(self.workspace.tabs)
+                    if tab["key"] != "settings"
+                ),
+                None,
+            )
+            if index is None:
+                break
+            self._close_tab_now(index)
+        self.refresh()
+        self.semantic_runner.invalidate()
+        self._refresh_clear_counts()
+        message = f"已清空当前知识库；安全备份：{result.safety_backup}"
+        if errors:
+            message += "；" + "；".join(errors)
+        self._clear_status_text = message
+        if getattr(self, "_clear_status", None) is not None:
+            self._clear_status.set_text(message)
+        self.status.set_text(message)

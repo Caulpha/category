@@ -6,10 +6,13 @@ decide the order of writes.  Read-only lookups may still use ``db.connect``.
 
 from __future__ import annotations
 
+import shutil
+import threading
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
-from . import actions, db, multae, service, writes
+from . import actions, backup, db, history, multae, semantic, service, writes
 
 
 def _unique_ids(values: Iterable[int]) -> list[int]:
@@ -371,3 +374,101 @@ def relocate_directory(
             )
             moved += 1
     return moved
+
+
+#: Library tables cleared by ``clear_library``.  ``schema_migrations`` and
+#: configuration data deliberately stay behind.
+_LIBRARY_TABLES = (
+    "category.file",
+    "category.tag",
+    "category.relation",
+    "category.file_tag",
+    "category.file_rel",
+    "category.tag_rel",
+    "category.file_map",
+    "category.tag_map",
+)
+
+_CLEAR_LOCK = threading.Lock()
+
+
+@dataclass(frozen=True)
+class ClearResult:
+    """What a successful ``clear_library`` removed."""
+
+    safety_backup: Path
+    files: int
+    tags: int
+    relations: int
+
+
+class ClearLibraryError(RuntimeError):
+    """The database was cleared, but one of the on-disk roots could not be."""
+
+    def __init__(self, message: str, *, result: ClearResult) -> None:
+        super().__init__(message)
+        self.result = result
+
+
+def _empty_directory(root: Path, *, keep: Iterable[str] = ()) -> None:
+    """Remove every child of *root*, preserving ``keep`` entries."""
+    root.mkdir(parents=True, exist_ok=True)
+    kept = set(keep)
+    for entry in root.iterdir():
+        if entry.name in kept:
+            continue
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+
+
+def clear_library(
+    *,
+    backup_parent: str | Path | None = None,
+    pg_dump_runner: Callable[[str, Path], None] | None = None,
+    managed_root: str | Path | None = None,
+    history_root: str | Path | None = None,
+    vectors_root: str | Path | None = None,
+) -> ClearResult:
+    """Back up, then empty the current library and its derived roots.
+
+    The safety backup is created *before* the transaction.  If it fails, no
+    database row or file is touched.  ``file/default/`` is a reserved managed
+    directory and is preserved so new unfiled files still have a home.
+    """
+    parent = Path(backup_parent).expanduser() if backup_parent else Path.home() / "category-backups"
+    managed = Path(managed_root).expanduser() if managed_root else service.MANAGED_ROOT
+    hist = Path(history_root).expanduser() if history_root else history.history_root()
+    vectors = Path(vectors_root).expanduser() if vectors_root else semantic.vectors_root()
+
+    with _CLEAR_LOCK:
+        snapshot = backup.create_backup(
+            parent,
+            pg_dump_runner=pg_dump_runner,
+            managed_root=managed,
+            history_root=hist,
+            vectors_root=vectors,
+        )
+        with writes.transaction() as conn:
+            counts = service.library_counts(conn)
+            conn.execute(
+                "truncate " + ", ".join(_LIBRARY_TABLES) + " restart identity cascade"
+            )
+
+        result = ClearResult(
+            safety_backup=Path(snapshot.path),
+            files=counts.get("files", 0),
+            tags=counts.get("tags", 0),
+            relations=counts.get("relations", 0),
+        )
+        try:
+            _empty_directory(managed, keep={"default"})
+            _empty_directory(managed / "default")
+            _empty_directory(hist)
+            _empty_directory(vectors)
+        except OSError as exc:
+            raise ClearLibraryError(
+                f"数据库已清空，但清理文件目录失败：{exc}", result=result
+            ) from exc
+        return result

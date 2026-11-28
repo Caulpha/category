@@ -749,6 +749,33 @@ def main() -> int:
                 and window._restore_button.get_label() == "恢复备份…",
                 "settings page exposes restore backup",
             )
+            check(
+                getattr(window, "_clear_library_button", None) is not None
+                and window._clear_library_button.get_label() == "清空当前知识库…",
+                "settings page exposes clear library",
+            )
+            window._confirm_clear_library()
+            time.sleep(0.2)
+            dialogs = [
+                item
+                for item in Gtk.Window.list_toplevels()
+                if isinstance(item, Gtk.Window)
+                and item.get_title() == "清空当前知识库"
+            ]
+            check(bool(dialogs), "clear library asks for typed confirmation")
+            dialog = dialogs[0]
+            entry = next(
+                child for child in _descendants(dialog) if isinstance(child, Gtk.Entry)
+            )
+            confirm = next(
+                child
+                for child in _descendants(dialog)
+                if isinstance(child, Gtk.Button) and child.get_label() == "备份并清空"
+            )
+            check(not confirm.get_sensitive(), "clear confirmation starts disabled")
+            entry.set_text("清空知识库")
+            check(confirm.get_sensitive(), "clear confirmation accepts the phrase")
+            dialog.destroy()
 
             from category_app.editor import CarpeEditor
             sample_carpe = root / "carpe.md"

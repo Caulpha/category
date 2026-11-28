@@ -784,3 +784,20 @@ def rename_impact(conn: psycopg.Connection[Any], kind: str, entity_id: int) -> d
         "tag_rel_rel": count("select count(*) from category.tag_rel where rel = %s"),
         "file_rel_rel": count("select count(*) from category.file_rel where rel = %s"),
     }
+
+
+def library_counts(conn: psycopg.Connection[Any]) -> dict[str, int]:
+    """Return the size of the current library for destructive-operation hints."""
+    files = int(db.scalar(conn, "select count(*) from category.file") or 0)
+    tags = int(db.scalar(conn, "select count(*) from category.tag") or 0)
+    relations = int(
+        db.scalar(
+            conn,
+            """
+            select (select count(*) from category.file_rel)
+                 + (select count(*) from category.tag_rel)
+            """,
+        )
+        or 0
+    )
+    return {"files": files, "tags": tags, "relations": relations}
