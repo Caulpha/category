@@ -46,6 +46,7 @@ from .markdown_render import (  # noqa: E402
 from .multae_history import MultaeHistoryMixin  # noqa: E402
 from .multae_outline import Outline, OutlineNode, insertion_for, parse_outline, replace_heading_title
 from .multae_outline_panel import OutlinePanel
+from .multae_tree_view import MultaeTreeView
 from .multae_media import (
     _HTTP_CHUNK,
     _CategoryItem,
@@ -77,6 +78,18 @@ _CSS = """
 .multae-outline-toggle { min-width: 18px; min-height: 18px; padding: 0; font-size: 0.85em; }
 .multae-outline-empty { padding: 8px; }
 .multae-outline-status { padding: 2px 8px 6px 8px; }
+.multae-tree { background: alpha(@theme_bg_color, 0.2); }
+.multae-tree-list { padding: 2px 2px 8px 2px; }
+.multae-tree-row { min-height: 24px; }
+.multae-tree-title { padding: 1px 5px; min-height: 24px; font-size: 0.92em; }
+.multae-tree-toggle { min-width: 20px; min-height: 20px; padding: 0; font-size: 0.85em; }
+.multae-tree-root { font-weight: 700; padding: 2px 6px; }
+.multae-tree-current { background-color: alpha(#3584e4, 0.22); border-radius: 5px; }
+.multae-tree-card { border: 1px solid alpha(currentColor, 0.16); border-radius: 8px; padding: 8px; background: alpha(@theme_bg_color, 0.55); }
+.multae-tree-card-current { border-color: #3584e4; }
+.multae-tree-card-title { font-weight: 700; }
+.multae-tree-card-path, .multae-tree-depth { opacity: 0.65; font-size: 0.82em; }
+.multae-tree-empty { padding: 24px; opacity: 0.65; }
 .multae-pool { border-top: 1px solid alpha(currentColor, 0.14); padding: 6px 8px; }
 .multae-pool-toggle { padding: 2px 6px; border-radius: 6px; }
 .multae-pool-toggle:checked { background-image: none; background-color: alpha(currentColor, 0.08); }
@@ -247,6 +260,9 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self._preview_panel: Gtk.Widget | None = None
         self._expand_button: Gtk.Button | None = None
         self._outline_button: Gtk.ToggleButton | None = None
+        self._tree_button: Gtk.ToggleButton | None = None
+        self._tree_view: MultaeTreeView | None = None
+        self._view_stack: Gtk.Stack | None = None
         self._editor_expanded = False
         self._split_position = 380
         self._outline_panel: OutlinePanel | None = None
@@ -338,6 +354,13 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             "toggled", lambda button: self._set_outline_visible(button.get_active())
         )
         bar.append(self._outline_button)
+        self._tree_button = Gtk.ToggleButton(label="Tree")
+        self._tree_button.add_css_class("flat")
+        self._tree_button.set_tooltip_text("按标题块并排浏览（只读）")
+        self._tree_button.connect(
+            "toggled", lambda button: self._set_tree_mode(button.get_active())
+        )
+        bar.append(self._tree_button)
         self._auto_check = Gtk.CheckButton(label="自动预览")
         self._auto_check.set_active(self._auto_preview)
         self._auto_check.set_tooltip_text(
@@ -403,7 +426,18 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         workspace.set_resize_start_child(False)
         workspace.set_shrink_start_child(False)
         self._workspace_paned = workspace
-        self._content.append(workspace)
+        self._view_stack = Gtk.Stack()
+        self._view_stack.set_vexpand(True)
+        self._view_stack.set_hexpand(True)
+        self._view_stack.add_named(workspace, "document")
+        self._tree_view = MultaeTreeView(
+            render_html=self._render_block_html,
+            root_title=self.path.name or "文档",
+            status=self._set_status,
+            on_apply=self._apply_tree_text,
+        )
+        self._view_stack.add_named(self._tree_view, "tree")
+        self._content.append(self._view_stack)
         self._content.append(self._build_pool_panel())
         self._vim_status = Gtk.Label(label="-- NORMAL --", xalign=0)
         self._vim_status.add_css_class("multae-vim-status")
@@ -884,6 +918,55 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         if workspace is not None:
             workspace.set_position(210 if show else 0)
 
+    def _render_block_html(self, text: str) -> str:
+        if not text.strip():
+            text = "*（空块）*"
+        return self._render_text(text)
+
+    def _refresh_tree_view(self) -> None:
+        if self._tree_view is None or self._source_buffer is None:
+            return
+        text = self._source_buffer.get_text(
+            self._source_buffer.get_start_iter(),
+            self._source_buffer.get_end_iter(),
+            True,
+        )
+        self._tree_view.set_text(text)
+
+    def _apply_tree_text(self, text: str) -> None:
+        if self._source_buffer is None:
+            return
+        current = self._source_buffer.get_text(
+            self._source_buffer.get_start_iter(),
+            self._source_buffer.get_end_iter(),
+            True,
+        )
+        if current == text:
+            return
+        buffer = self._source_buffer
+        buffer.begin_user_action()
+        buffer.delete(buffer.get_start_iter(), buffer.get_end_iter())
+        buffer.insert(buffer.get_start_iter(), text)
+        buffer.end_user_action()
+        self._set_status("块修改已应用到正文；按保存写入文件")
+
+    def _set_tree_mode(self, active: bool) -> None:
+        if self._view_stack is None:
+            return
+        if active:
+            self._refresh_tree_view()
+            self._view_stack.set_visible_child_name("tree")
+            if self._outline_button is not None:
+                self._outline_button.set_sensitive(False)
+            if self._expand_button is not None:
+                self._expand_button.set_sensitive(False)
+        else:
+            self._view_stack.set_visible_child_name("document")
+            if self._outline_button is not None:
+                self._outline_button.set_sensitive(True)
+            if self._expand_button is not None:
+                self._expand_button.set_sensitive(True)
+
     def _set_body_text(self, text: str) -> None:
         if self._source_buffer is None:
             return
@@ -899,6 +982,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
                 f"{self._body_format} · {_human_size(len(text.encode('utf-8')))}"
             )
         self._refresh_outline_now()
+        self._refresh_tree_view()
 
     def _mtime(self) -> int | None:
         try:
@@ -2137,6 +2221,8 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             font_size = self.app.config.font_size
         px = preview_font_px(font_size)
         script = f"window.__categorySetFontSize && window.__categorySetFontSize({px:g});"
+        if self._tree_view is not None:
+            self._tree_view.set_font_size(font_size)
         for webview in (self._preview, getattr(self, "_preview_pending", None)):
             if webview is None:
                 continue

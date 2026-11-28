@@ -1,0 +1,277 @@
+"""Block model for the built-in Multae ``tree`` mode.
+
+Headings in the body remain the single source of truth.  This module derives a
+tree of blocks without adding anything to the ``.multae`` container:
+
+* every non-empty ATX heading starts a block;
+* a block body runs to the next heading at *any* level;
+* text before the first heading is kept as a document preamble;
+* an untouched document serializes back to the exact original bytes.
+
+The runtime tree uses Python objects with parent/children links.  A compact
+left-child/right-sibling encoding can be added later at a persistence boundary
+if it is ever actually needed; it is not a good editing model.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from .multae_outline import (
+    MAX_LEVEL,
+    MAX_NODES,
+    OutlineNode,
+    _FENCE_RE,
+    _HEADING_RE,
+    _clean_title,
+    _sanitize_title,
+    parse_outline,
+)
+
+MAX_BLOCKS = MAX_NODES
+
+
+@dataclass(eq=False)
+class Block:
+    """One Markdown heading and the text directly below it."""
+
+    title: str
+    body: str
+    level: int
+    parent: "Block | None" = field(default=None, repr=False)
+    children: list["Block"] = field(default_factory=list)
+    line: int = 0
+    path: tuple[int, ...] = ()
+
+    @property
+    def has_children(self) -> bool:
+        return bool(self.children)
+
+    def walk(self):
+        for child in self.children:
+            yield child
+            yield from child.walk()
+
+
+@dataclass
+class BlockTree:
+    source: str
+    preamble: str
+    top: list[Block]
+    blocks: list[Block]
+    dirty: bool = False
+
+    def walk(self):
+        for block in self.top:
+            yield block
+            yield from block.walk()
+
+    def find_by_path(self, path: tuple[int, ...]) -> Block | None:
+        current: Block | None = None
+        children = self.top
+        for index in path:
+            if index < 0 or index >= len(children):
+                return None
+            current = children[index]
+            children = current.children
+        return current
+
+    def render(self) -> str:
+        """Serialize this tree.
+
+        An untouched tree returns the original source verbatim.  Edited trees
+        are rebuilt from the in-memory blocks; only the edited heading/body is
+        normalized.
+        """
+
+        if not self.dirty:
+            return self.source
+        parts = [self.preamble]
+        if parts[0] and not parts[0].endswith("\n") and self.top:
+            parts.append("\n")
+        for block in self.top:
+            _render_block(block, parts)
+        return "".join(parts)
+
+    def mark_dirty(self) -> None:
+        self.dirty = True
+
+    def set_body(self, block: Block, body: str) -> None:
+        block.body = body
+        self.dirty = True
+
+    def set_title(self, block: Block, title: str) -> None:
+        clean = _sanitize_title(title)
+        if clean is not None:
+            clean = _clean_title(clean)
+        if not clean:
+            raise ValueError("块标题不能为空")
+        block.title = clean
+        self.dirty = True
+
+    def validate(self) -> list[str]:
+        errors: list[str] = []
+        if len(self.blocks) > MAX_BLOCKS:
+            errors.append(f"块数量超过上限（{MAX_BLOCKS}）")
+        for block in self.blocks:
+            label = block.title or "（未命名）"
+            if not block.title:
+                errors.append(f"第 {block.line + 1} 行的块标题为空")
+            if block.level < 1 or block.level > MAX_LEVEL:
+                errors.append(f"块「{label}」的层级超出 1–{MAX_LEVEL}")
+            for line_no, text in heading_conflicts(block.body):
+                errors.append(
+                    f"块「{label}」正文第 {line_no} 行会被解析为标题：{text.strip()}"
+                )
+        return errors
+
+
+def _line_start(text: str, offset: int) -> int:
+    return text.rfind("\n", 0, offset) + 1
+
+
+def _line_end(text: str, offset: int) -> int:
+    end = text.find("\n", offset)
+    return len(text) if end < 0 else end
+
+
+def _build_block(
+    node: OutlineNode,
+    text: str,
+    body_starts: dict[int, int],
+    body_ends: dict[int, int],
+    parent: Block | None,
+    path: tuple[int, ...],
+) -> Block:
+    block = Block(
+        title=node.title,
+        body=text[body_starts[id(node)] : body_ends[id(node)]],
+        level=node.level,
+        parent=parent,
+        line=node.line,
+        path=path,
+    )
+    for index, child_node in enumerate(node.children):
+        block.children.append(
+            _build_block(
+                child_node,
+                text,
+                body_starts,
+                body_ends,
+                block,
+                path + (index,),
+            )
+        )
+    return block
+
+
+def parse_blocks(text: str) -> BlockTree:
+    """Parse *text* into a block tree without changing the source."""
+
+    outline = parse_outline(text)
+    nodes = outline.nodes
+    if not nodes:
+        return BlockTree(source=text, preamble=text, top=[], blocks=[])
+
+    starts: list[int] = []
+    body_starts: dict[int, int] = {}
+    body_ends: dict[int, int] = {}
+    for node in nodes:
+        start = _line_start(text, node.offset)
+        starts.append(start)
+        line_end = _line_end(text, node.offset)
+        body_starts[id(node)] = line_end + 1 if line_end < len(text) else len(text)
+    for index, node in enumerate(nodes):
+        end = starts[index + 1] if index + 1 < len(starts) else len(text)
+        body_ends[id(node)] = max(body_starts[id(node)], end)
+
+    preamble = text[: starts[0]] if starts else text
+    top: list[Block] = []
+    blocks: list[Block] = []
+    for index, node in enumerate(outline.root.children):
+        block = _build_block(node, text, body_starts, body_ends, None, (index,))
+        top.append(block)
+        blocks.append(block)
+        blocks.extend(block.walk())
+    return BlockTree(source=text, preamble=preamble, top=top, blocks=blocks)
+
+
+def _render_block(block: Block, parts: list[str]) -> None:
+    level = max(1, min(MAX_LEVEL, int(block.level)))
+    parts.append("#" * level + " " + block.title + "\n")
+    parts.append(block.body)
+    if block.children and block.body and not block.body.endswith("\n"):
+        parts.append("\n")
+    for child in block.children:
+        _render_block(child, parts)
+
+
+def heading_conflicts(body: str) -> list[tuple[int, str]]:
+    """Return lines in *body* that would parse as a heading.
+
+    Fenced code blocks and HTML comments are ignored, matching the outline
+    parser.  Line numbers are one-based within *body*.
+    """
+
+    conflicts: list[tuple[int, str]] = []
+    fence: tuple[str, int] | None = None
+    in_comment = False
+    for line_no, raw_line in enumerate(body.splitlines(), start=1):
+        line = raw_line.rstrip("\r")
+        fence_match = _FENCE_RE.match(line)
+        if fence is not None:
+            if (
+                fence_match is not None
+                and fence_match.group(2)[0] == fence[0]
+                and len(fence_match.group(2)) >= fence[1]
+            ):
+                fence = None
+            continue
+        if fence_match is not None:
+            marker = fence_match.group(2)
+            fence = (marker[0], len(marker))
+            continue
+        if in_comment:
+            if "-->" in line:
+                in_comment = False
+            continue
+        comment_at = line.find("<!--")
+        if comment_at >= 0:
+            if "-->" not in line[comment_at + 4 :]:
+                in_comment = True
+            continue
+        if _HEADING_RE.match(line) is not None:
+            conflicts.append((line_no, raw_line))
+    return conflicts
+
+
+def escape_heading_lines(body: str) -> tuple[str, int]:
+    """Escape heading-looking lines in *body* with a standard backslash.
+
+    Returns ``(new_body, escaped_count)``.  This is an explicit user action;
+    normal validation never rewrites a block on its own.
+    """
+
+    lines = body.splitlines(keepends=True)
+    conflicts = {line_no for line_no, _ in heading_conflicts(body)}
+    if not conflicts:
+        return body, 0
+    output: list[str] = []
+    escaped = 0
+    for index, raw_line in enumerate(lines, start=1):
+        if index not in conflicts:
+            output.append(raw_line)
+            continue
+        newline = ""
+        line = raw_line
+        if line.endswith("\r\n"):
+            line, newline = line[:-2], "\r\n"
+        elif line.endswith("\n"):
+            line, newline = line[:-1], "\n"
+        match = _HEADING_RE.match(line)
+        if match is None:
+            output.append(raw_line)
+            continue
+        output.append(line[: match.start(2)] + "\\" + line[match.start(2) :] + newline)
+        escaped += 1
+    return "".join(output), escaped

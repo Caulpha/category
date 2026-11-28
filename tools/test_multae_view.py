@@ -33,6 +33,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from category_app.app import App  # noqa: E402
+from category_app.multae_tree_view import _BlockEditor  # noqa: E402
 from category_app.multae import (  # noqa: E402
     MediaItem,
     MultaeReader,
@@ -558,6 +559,51 @@ def main() -> int:
                   "outline create is a no-op while the editor is collapsed")
             check(not view._editor_expanded,
                   "outline create does not expand the hidden editor")
+
+            view._tree_button.set_active(True)
+            check(view._view_stack.get_visible_child_name() == "tree",
+                  "tree mode switches the view stack")
+            tree = view._tree_view
+            check(tree is not None, "tree view exists")
+            check(tree is not None and len(tree._blocks()) >= 4,
+                  "tree view derives blocks from headings")
+            check(tree is not None and 1 <= len(tree._window()) <= 3,
+                  "tree view shows at most three blocks")
+            if tree is not None and len(tree._blocks()) >= 2:
+                tree._select(tree._blocks()[1])
+                check(tree.selected_block() is tree._blocks()[1],
+                      "tree view selects a block")
+                check(len(tree._window()) >= 2,
+                      "tree cards include neighbours")
+                check(tree._cards.get_first_child() is not None,
+                      "tree cards are rendered")
+                first = tree._blocks()[0]
+                tree._begin_edit(first)
+                editor_card = tree._cards.get_first_child()
+                check(isinstance(editor_card, _BlockEditor),
+                      "tree edit opens a block editor")
+                errors = tree._apply_block(first, "Tree edit", "tree body\n")
+                check(errors == [], "tree block edit validates")
+                edited = view._source_buffer.get_text(
+                    view._source_buffer.get_start_iter(),
+                    view._source_buffer.get_end_iter(),
+                    True,
+                )
+                check("# Tree edit" in edited and "tree body" in edited,
+                      "tree block edit applies to the document")
+                check(tree._undo_button.get_visible(),
+                      "tree undo is available after applying")
+                tree.undo()
+                restored = view._source_buffer.get_text(
+                    view._source_buffer.get_start_iter(),
+                    view._source_buffer.get_end_iter(),
+                    True,
+                )
+                check("# Tree edit" not in restored,
+                      "tree undo restores the previous document")
+            view._tree_button.set_active(False)
+            check(view._view_stack.get_visible_child_name() == "document",
+                  "leaving tree mode restores the document view")
             window._close_tab_now(window.tabs.index(tab))
             check(not window.tabs, "tab closed")
 
