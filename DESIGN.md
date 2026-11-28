@@ -130,6 +130,8 @@ Window 的可变界面状态集中在 `category_app/workspace.py` 的 `Workspace
 
 语义搜索的 generation、pending、backoff 与 backfill 运行标记集中在 `SemanticState`：`next_generation()` / `is_current()` 防止过期结果覆盖，`begin_refresh()` / `begin_backfill()` 管理去重和 300 秒退避。`SearchPageMixin` 仍负责线程、GLib idle 和星标/Spinner，但不再直接维护 `_semantic_seq`、`_sem_pending`、`_semantic_backoff_until`、`_semantic_last_error`、`_backfill_running`。
 
+语义搜索的后台边界收在 `category_app/search_semantic.py`：`SemanticRunner.start_search()` / `start_backfill()` 负责线程和回调投递，`backfill_index()` 负责读标签/文件并更新向量。`SearchPageMixin` 只负责 Spinner、状态文字和结果渲染，测试可注入同步 runner，不启动真实线程。
+
 ## 7. 页面与状态（清单）
 
 | 页面 | 状态 |

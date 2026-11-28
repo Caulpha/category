@@ -7,7 +7,6 @@ force the window module to import semantic-search machinery.
 
 from __future__ import annotations
 
-import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -17,7 +16,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
-from . import actions, db, operations, semantic, service  # noqa: E402
+from . import actions, db, operations, search_semantic, semantic, service  # noqa: E402
 from .search_model import BatchSelection, SearchTree, SemanticState  # noqa: E402
 
 
@@ -47,6 +46,12 @@ class SearchPageMixin:
         self.search_gear.connect("toggled", lambda b: self.search_config.set_reveal_child(b.get_active()))
         row.append(self.search_gear)
         self.semantic_state = SemanticState()
+        self.semantic_runner = search_semantic.SemanticRunner(
+            self.semantic_state,
+            search=lambda query: semantic.search(self.config, query, self.config.top_k),
+            backfill=lambda: search_semantic.backfill_index(self.config),
+            dispatch=GLib.idle_add,
+        )
         self.semantic_star = self._semantic_star_toggle()
         self.semantic_star.connect("toggled", self._on_semantic_toggled)
         row.append(self.semantic_star)
@@ -728,24 +733,22 @@ class SearchPageMixin:
             self._render_search_results(basic, related, positions, [])
 
     def _start_semantic_search(self, query: str) -> None:
-        seq = self.semantic_state.next_generation()
         self.semantic_spinner.set_visible(True)
         self.semantic_spinner.start()
         self.status.set_text(f"「{query}」：语义搜索中…（首次加载模型可能较慢，界面仍可操作）")
-        config = self.config
 
-        def work() -> None:
-            hits: list[dict[str, Any]] = []
-            error: str | None = None
-            try:
-                hits = semantic.search(config, query, config.top_k)
-            except semantic.SemanticUnavailable as exc:
-                error = f"语义搜索不可用：{exc}"
-            except Exception as exc:
-                error = f"语义搜索失败：{exc}"
-            GLib.idle_add(self._semantic_search_done, seq, query, hits, error)
+        def done(seq: int, hits: list[dict[str, Any]], error: Exception | None) -> None:
+            self._semantic_search_done(seq, query, hits, self._semantic_search_error(error))
 
-        threading.Thread(target=work, daemon=True).start()
+        self.semantic_runner.start_search(query, done)
+
+    @staticmethod
+    def _semantic_search_error(error: Exception | None) -> str | None:
+        if error is None:
+            return None
+        if isinstance(error, semantic.SemanticUnavailable):
+            return f"语义搜索不可用：{error}"
+        return f"语义搜索失败：{error}"
 
     def _semantic_search_done(
         self,
@@ -796,7 +799,7 @@ class SearchPageMixin:
             else:
                 self.status.set_text("输入内容后开始搜索（已开启语义搜索）")
             return
-        self.semantic_state.invalidate()
+        self.semantic_runner.invalidate()
         self.semantic_spinner.stop()
         self.semantic_spinner.set_visible(False)
         last = getattr(self, "_last_search", None)
@@ -1642,32 +1645,22 @@ class SearchPageMixin:
             self.status.set_text(f"语义搜索不可用：{st['reason']}")
             return
         now = time.monotonic()
-        if not self.semantic_state.begin_backfill(now, force=force):
+        if not self.semantic_runner.start_backfill(self._semantic_backfill_done, force=force):
             if now < self.semantic_state.backoff_until and not self.semantic_state.last_error:
                 self.status.set_text("语义索引上次失败，稍后再试")
             return
         self.status.set_text("正在回填语义索引…")
-        threading.Thread(target=self._semantic_backfill_worker, daemon=True).start()
 
-    def _semantic_backfill_worker(self) -> None:
-        try:
-            with db.connect() as conn:
-                tags = service.list_tags(conn)
-                files = service.list_files(conn)
-            semantic.upsert_tags(self.config, tags)
-            semantic.upsert_files(self.config, files)
-            semantic.prune(self.config, tags, files)
-        except semantic.SemanticUnavailable as exc:
-            GLib.idle_add(self._semantic_backfill_done, 0, 0, f"语义搜索不可用：{exc}")
-        except Exception as exc:
-            GLib.idle_add(self._semantic_backfill_done, 0, 0, f"语义索引回填失败：{exc}")
-        else:
-            GLib.idle_add(self._semantic_backfill_done, len(tags), len(files), None)
-
-    def _semantic_backfill_done(self, tag_count: int, file_count: int, error: str | None) -> bool:
-        self.semantic_state.finish_backfill(error, time.monotonic())
-        if error:
-            self.status.set_text(f"{error}（5 分钟内不再自动重试）")
+    def _semantic_backfill_done(self, tag_count: int, file_count: int, error: Exception | None) -> bool:
+        message = None
+        if error is not None:
+            if isinstance(error, semantic.SemanticUnavailable):
+                message = f"语义搜索不可用：{error}"
+            else:
+                message = f"语义索引回填失败：{error}"
+        self.semantic_state.finish_backfill(message, time.monotonic())
+        if message:
+            self.status.set_text(f"{message}（5 分钟内不再自动重试）")
             self._refresh_semantic_state()
             return False
         self.config.data.setdefault("semantic", {})["indexed"] = True
