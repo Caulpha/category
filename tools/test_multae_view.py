@@ -800,13 +800,17 @@ def main() -> int:
             check(view._outline_graph_button.get_sensitive(),
                   "graph view stays available in tree mode")
             view._outline_graph_button.set_active(True)
-            check(not view._tree_button.get_active(),
-                  "opening graph view leaves tree mode")
-            check(view._view_stack.get_visible_child_name() == "document",
-                  "opening graph view restores the document view")
+            check(view._tree_button.get_active(),
+                  "graph view and tree mode can be active together")
+            check(view._view_stack.get_visible_child_name() == "tree",
+                  "showing the outline graph keeps the tree view")
             check(view._outline_panel.graph_mode(),
-                  "opening graph view from tree mode shows the graph")
+                  "opening graph view while in tree mode shows the graph")
+            check(view._outline_panel.get_visible(),
+                  "the outline sidebar stays visible beside tree mode")
             view._outline_graph_button.set_active(False)
+            check(view._tree_button.get_active(),
+                  "closing graph view leaves tree mode active")
             view._tree_button.set_active(False)
             check(view._view_stack.get_visible_child_name() == "document",
                   "leaving tree mode restores the document view")

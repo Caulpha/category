@@ -412,26 +412,29 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         )
         self._outline_panel.set_vexpand(True)
         self._outline_panel.set_size_request(210, -1)
-        workspace = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        workspace.set_wide_handle(True)
-        workspace.set_vexpand(True)
-        workspace.set_start_child(self._outline_panel)
-        workspace.set_end_child(paned)
-        workspace.set_position(210)
-        workspace.set_resize_start_child(False)
-        workspace.set_shrink_start_child(False)
-        self._workspace_paned = workspace
         self._view_stack = Gtk.Stack()
         self._view_stack.set_vexpand(True)
         self._view_stack.set_hexpand(True)
-        self._view_stack.add_named(workspace, "document")
+        self._view_stack.add_named(paned, "document")
         self._tree_view = MultaeTreeView(
             render_html=self._render_block_html,
             status=self._set_status,
             on_apply=self._apply_tree_text,
         )
         self._view_stack.add_named(self._tree_view, "tree")
-        self._content.append(self._view_stack)
+        # Keep the outline sidebar outside the document/tree stack.  Tree mode
+        # therefore shows the block browser and the outline (or its graph) at
+        # the same time instead of replacing the sidebar.
+        workspace = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        workspace.set_wide_handle(True)
+        workspace.set_vexpand(True)
+        workspace.set_start_child(self._outline_panel)
+        workspace.set_end_child(self._view_stack)
+        workspace.set_position(210)
+        workspace.set_resize_start_child(False)
+        workspace.set_shrink_start_child(False)
+        self._workspace_paned = workspace
+        self._content.append(workspace)
         self._content.append(self._build_pool_panel())
         self._vim_status = Gtk.Label(label="-- NORMAL --", xalign=0)
         self._vim_status.add_css_class("multae-vim-status")
@@ -1022,8 +1025,6 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         if self._outline_panel is None:
             return
         if active:
-            if self._tree_button is not None and self._tree_button.get_active():
-                self._tree_button.set_active(False)
             if (
                 self._outline_button is not None
                 and not self._outline_button.get_active()
@@ -1083,20 +1084,12 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         if self._view_stack is None:
             return
         if active:
-            # The graph belongs to the outline sidebar, so entering the block
-            # tree must not disable its button.  Clear an active graph first:
-            # when the user leaves the block tree the button is ready to open
-            # the graph again instead of appearing as an already-pressed
-            # toggle.
-            if (
-                self._outline_graph_button is not None
-                and self._outline_graph_button.get_active()
-            ):
-                self._outline_graph_button.set_active(False)
             self._refresh_tree_view()
             self._view_stack.set_visible_child_name("tree")
             if self._outline_button is not None:
-                self._outline_button.set_sensitive(False)
+                self._outline_button.set_sensitive(True)
+            if self._outline_graph_button is not None:
+                self._outline_graph_button.set_sensitive(True)
             if self._expand_button is not None:
                 self._expand_button.set_sensitive(False)
         else:
