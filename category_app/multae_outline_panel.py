@@ -13,7 +13,6 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, Pango  # noqa: E402
 
 from .multae_outline import MAX_LEVEL, Outline, OutlineNode  # noqa: E402
-from .multae_outline_graph import OutlineGraph  # noqa: E402
 
 
 class OutlinePanel(Gtk.Box):
@@ -24,13 +23,11 @@ class OutlinePanel(Gtk.Box):
         *,
         on_jump,
         on_create,
-        on_graph_action=None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.add_css_class("multae-outline")
         self._on_jump = on_jump
         self._on_create = on_create
-        self._on_graph_action = on_graph_action
         self._outline: Outline | None = None
         self._current_path: tuple[int, ...] = ()
         self._collapsed: set[tuple[int, ...]] = set()
@@ -56,22 +53,13 @@ class OutlinePanel(Gtk.Box):
         head.append(self._create_top_button)
         self.append(head)
 
-        self._body = Gtk.Stack()
-        self._body.set_vexpand(True)
-        self._body.set_hexpand(True)
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroller.set_vexpand(True)
         self._list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
         self._list.add_css_class("multae-outline-list")
         scroller.set_child(self._list)
-        self._body.add_named(scroller, "tree")
-        self._graph = OutlineGraph(
-            on_jump=self._graph_jump,
-            on_action=self._graph_action,
-        )
-        self._body.add_named(self._graph, "graph")
-        self.append(self._body)
+        self.append(scroller)
 
         self._status = Gtk.Label(xalign=0)
         self._status.add_css_class("multae-sub")
@@ -87,12 +75,10 @@ class OutlinePanel(Gtk.Box):
         }
         if outline.find_by_path(self._current_path) is None:
             self._current_path = ()
-        self._graph.set_outline(outline)
         self._render()
 
     def set_current(self, node: OutlineNode | None) -> None:
         path = node.path if node is not None else ()
-        self._graph.set_current(node)
         if self._current_path == path:
             return
         if self._outline is not None:
@@ -105,13 +91,6 @@ class OutlinePanel(Gtk.Box):
         if self._outline is None:
             return None
         return self._outline.find_by_path(self._current_path)
-
-    def set_graph_mode(self, active: bool) -> None:
-        self._body.set_visible_child_name("graph" if active else "tree")
-        self._graph.set_active(active)
-
-    def graph_mode(self) -> bool:
-        return self._body.get_visible_child_name() == "graph"
 
     def set_status(self, text: str) -> None:
         self._status.set_text(text)
@@ -212,16 +191,6 @@ class OutlinePanel(Gtk.Box):
     def _jump(self, node: OutlineNode) -> None:
         self.set_current(node)
         self._on_jump(node)
-
-    def _graph_jump(self, node: OutlineNode) -> None:
-        self._jump(node)
-
-    def set_graph_context_enabled(self, enabled: bool) -> None:
-        self._graph.set_context_enabled(enabled)
-
-    def _graph_action(self, node, action: str) -> None:
-        if self._on_graph_action is not None:
-            self._on_graph_action(node, action)
 
     def _create_child(self, node: OutlineNode) -> None:
         self._on_create("child", node)

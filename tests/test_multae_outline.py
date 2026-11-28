@@ -1,5 +1,3 @@
-from dataclasses import fields
-
 from category_app.multae_outline import (
     MAX_LEVEL,
     OutlineNode,
@@ -7,7 +5,6 @@ from category_app.multae_outline import (
     parse_outline,
     replace_heading_title,
 )
-from category_app.multae_outline_graph import OutlineEdge, build_outline_layout
 
 
 def test_parse_nested_headings() -> None:
@@ -127,30 +124,3 @@ def test_replace_heading_title_checks_offset() -> None:
         assert "失效" in str(exc)
     else:
         raise AssertionError("expected stale offset error")
-
-
-def test_outline_graph_layout_has_parent_child_edges_only() -> None:
-    outline = parse_outline("# A\nalpha\n## B\nbeta\n### C\ngamma\n## D\ndelta\n# E\nepsilon\n")
-    layout = build_outline_layout(outline)
-
-    assert len(layout.nodes) == len(outline.nodes)
-    assert len(layout.edges) == sum(
-        len(node.children) for node in outline.nodes
-    )
-    assert not any(item.node.synthetic for item in layout.nodes)
-    assert [item.label for item in layout.nodes] == ["A", "E", "B", "D", "C"]
-    assert {field.name for field in fields(OutlineEdge)} == {"source", "target"}
-    assert all(edge.source.level < edge.target.level for edge in layout.edges)
-    positions = {(item.node.title, item.depth) for item in layout.nodes}
-    assert ("C", 2) in positions
-    assert ("B", 1) in positions
-
-
-def test_outline_graph_layout_is_capped_and_keeps_edges_inside() -> None:
-    outline = parse_outline("\n".join(f"# H{index}" for index in range(10)) + "\n")
-    layout = build_outline_layout(outline, max_nodes=4)
-    assert len(layout.nodes) == 4
-    assert layout.truncated
-    allowed = {id(item.node) for item in layout.nodes}
-    assert all(id(edge.source) in allowed and id(edge.target) in allowed
-               for edge in layout.edges)
