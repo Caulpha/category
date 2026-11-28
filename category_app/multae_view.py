@@ -75,7 +75,6 @@ _CSS = """
 .multae-outline-list { padding: 2px 4px 8px 4px; }
 .multae-outline-row { min-height: 22px; }
 .multae-outline-title { padding: 1px 5px; min-height: 22px; font-size: 0.92em; }
-.multae-outline-root { font-weight: 700; }
 .multae-outline-current { background-color: alpha(#3584e4, 0.22); border-radius: 5px; }
 .multae-outline-toggle { min-width: 18px; min-height: 18px; padding: 0; font-size: 0.85em; }
 .multae-outline-add { min-width: 22px; min-height: 22px; padding: 0; }
@@ -89,7 +88,6 @@ _CSS = """
 .multae-tree-row { min-height: 24px; }
 .multae-tree-title { padding: 1px 5px; min-height: 24px; font-size: 0.92em; }
 .multae-tree-toggle { min-width: 20px; min-height: 20px; padding: 0; font-size: 0.85em; }
-.multae-tree-root { font-weight: 700; padding: 2px 6px; }
 .multae-tree-current { background-color: alpha(#3584e4, 0.22); border-radius: 5px; }
 .multae-tree-card { border: 1px solid alpha(currentColor, 0.16); border-radius: 8px; padding: 8px; background: alpha(@theme_bg_color, 0.55); }
 .multae-tree-card-current { border-color: #3584e4; }
@@ -411,7 +409,6 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self._outline_panel = OutlinePanel(
             on_jump=self._jump_to_outline_node,
             on_create=self._create_outline_node,
-            root_title=self.path.name or "文档",
         )
         self._outline_panel.set_vexpand(True)
         self._outline_panel.set_size_request(210, -1)
@@ -430,7 +427,6 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self._view_stack.add_named(workspace, "document")
         self._tree_view = MultaeTreeView(
             render_html=self._render_block_html,
-            root_title=self.path.name or "文档",
             status=self._set_status,
             on_apply=self._apply_tree_text,
         )
@@ -1332,9 +1328,9 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         if self._source_buffer is None:
             return
         if not self._editor_expanded:
-            if mode == "child":
-                # A per-node + means "create here"; expand the editor so the
-                # new title can be typed immediately instead of only warning.
+            if mode in {"child", "top"}:
+                # A + means "create here"; expand the editor so the new title
+                # can be typed immediately instead of only warning.
                 self._toggle_editor_expanded()
             else:
                 self._set_status("编辑页已收起，展开后才能新建标题")

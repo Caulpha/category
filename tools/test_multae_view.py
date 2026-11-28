@@ -529,22 +529,33 @@ def main() -> int:
             check(view._outline.nodes[1].level == 2, "outline level from hashes")
             panel = view._outline_panel
             check(panel is not None, "outline panel exists")
-            check(len(panel._create_buttons) == len(view._outline.nodes) + 1,
+            check(set(panel._rows) == {node.path for node in view._outline.nodes},
+                  "the outline tree omits the implicit document root")
+            check(len(panel._create_buttons) == len(view._outline.nodes),
                   "every outline node has a create button")
-            check(panel._create_buttons[()].get_sensitive(),
-                  "the synthetic root can create a top-level heading")
+            check(panel._create_top_button.get_sensitive(),
+                  "the header can create a top-level heading")
             check(view._outline_graph_button is not None
                   and not view._outline_graph_button.get_active(),
                   "outline graph view starts off")
             view._outline_graph_button.set_active(True)
             check(panel.graph_mode(), "graph view switches the outline body")
-            check(panel._graph.layout is not None
-                  and len(panel._graph.layout.edges) == len(view._outline.nodes),
+            layout = panel._graph.layout
+            check(layout is not None
+                  and len(layout.edges) == sum(
+                      len(node.children) for node in view._outline.nodes
+                  ),
                   "graph view renders the same parent/child edges")
-            check(panel._graph.activate_node(1), "a graph node is clickable")
+            check(layout is not None
+                  and {item.node.path for item in layout.nodes} ==
+                  {node.path for node in view._outline.nodes},
+                  "graph view uses the same nodes as the tree, without a file root")
+            check(panel._graph.activate_node(0), "a graph node is clickable")
             check(view._outline_pending_jump is not None
                   and view._outline_pending_jump[1] == "第一章",
                   "clicking a graph node jumps to its heading")
+            check(panel._current_path == view._outline.nodes[0].path,
+                  "clicking a graph node syncs the tree selection")
             labels = [
                 widget.get_label()
                 for widget in _descendants(view)
@@ -636,6 +647,8 @@ def main() -> int:
                   "tree mode switches the view stack")
             tree = view._tree_view
             check(tree is not None, "tree view exists")
+            check(tree is not None and not hasattr(tree._list, "_root_label"),
+                  "block tree does not render a file root")
             check(tree is not None and len(tree._blocks()) >= 4,
                   "tree view derives blocks from headings")
             check(tree is not None and len(tree._compare_paths) == 1,

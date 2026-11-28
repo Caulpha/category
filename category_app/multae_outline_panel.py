@@ -24,13 +24,11 @@ class OutlinePanel(Gtk.Box):
         *,
         on_jump,
         on_create,
-        root_title: str = "文档",
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.add_css_class("multae-outline")
         self._on_jump = on_jump
         self._on_create = on_create
-        self._root_title = root_title
         self._outline: Outline | None = None
         self._current_path: tuple[int, ...] = ()
         self._collapsed: set[tuple[int, ...]] = set()
@@ -46,6 +44,14 @@ class OutlinePanel(Gtk.Box):
         self._count.add_css_class("multae-sub")
         self._count.set_hexpand(True)
         head.append(self._count)
+        self._create_top_button = Gtk.Button(icon_name="list-add-symbolic")
+        self._create_top_button.add_css_class("flat")
+        self._create_top_button.add_css_class("multae-outline-add")
+        self._create_top_button.set_tooltip_text("新建一级节点")
+        self._create_top_button.connect(
+            "clicked", lambda _button: self._create_top()
+        )
+        head.append(self._create_top_button)
         self.append(head)
 
         self._body = Gtk.Stack()
@@ -58,7 +64,7 @@ class OutlinePanel(Gtk.Box):
         self._list.add_css_class("multae-outline-list")
         scroller.set_child(self._list)
         self._body.add_named(scroller, "tree")
-        self._graph = OutlineGraph(root_title=root_title, on_jump=self._graph_jump)
+        self._graph = OutlineGraph(on_jump=self._graph_jump)
         self._body.add_named(self._graph, "graph")
         self.append(self._body)
 
@@ -69,12 +75,6 @@ class OutlinePanel(Gtk.Box):
         self.append(self._status)
 
     # -- public API ----------------------------------------------------
-    def set_root_title(self, title: str) -> None:
-        self._root_title = title or "文档"
-        self._graph.set_root_title(self._root_title)
-        if self._outline is not None:
-            self._render()
-
     def set_outline(self, outline: Outline) -> None:
         self._outline = outline
         self._collapsed = {
@@ -126,9 +126,10 @@ class OutlinePanel(Gtk.Box):
             return
 
         self._count.set_text(f"{len(self._outline.nodes)} 个标题")
-        self._add_row(self._outline.root, 0)
+        for node in self._outline.root.children:
+            self._add_row(node, 0)
         if not self._outline.nodes:
-            empty = Gtk.Label(label="还没有标题；点击右侧 + 新建标题", xalign=0)
+            empty = Gtk.Label(label="还没有标题；点击上方 + 新建标题", xalign=0)
             empty.add_css_class("multae-hint")
             empty.add_css_class("multae-outline-empty")
             empty.set_wrap(True)
@@ -164,38 +165,24 @@ class OutlinePanel(Gtk.Box):
             spacer.set_size_request(18, -1)
             row.append(spacer)
 
-        label = Gtk.Label(
-            label=self._root_title if node.synthetic else node.title,
-            xalign=0,
-        )
+        label = Gtk.Label(label=node.title or "未命名标题", xalign=0)
         label.set_ellipsize(Pango.EllipsizeMode.END)
         label.set_hexpand(True)
         button = Gtk.Button()
         button.set_child(label)
         button.add_css_class("flat")
         button.add_css_class("multae-outline-title")
-        if node.synthetic:
-            button.add_css_class("multae-outline-root")
         button.set_hexpand(True)
         button.set_halign(Gtk.Align.FILL)
-        button.set_tooltip_text(
-            self._root_title if node.synthetic else (node.title or "未命名标题")
-        )
-        if node.synthetic:
-            button.connect("clicked", lambda _button: self._select_root())
-        else:
-            button.connect(
-                "clicked", lambda _button, item=node: self._jump(item)
-            )
+        button.set_tooltip_text(node.title or "未命名标题")
+        button.connect("clicked", lambda _button, item=node: self._jump(item))
         row.append(button)
         self._rows[node.path] = button
 
         add = Gtk.Button(icon_name="list-add-symbolic")
         add.add_css_class("flat")
         add.add_css_class("multae-outline-add")
-        if node.synthetic:
-            add.set_tooltip_text("新建一级节点")
-        elif node.level >= MAX_LEVEL:
+        if node.level >= MAX_LEVEL:
             add.set_tooltip_text("目录层级已达上限")
             add.set_sensitive(False)
         else:
@@ -217,23 +204,18 @@ class OutlinePanel(Gtk.Box):
             self._collapsed.add(path)
         self._render()
 
-    def _select_root(self) -> None:
-        self.set_current(None)
-        # A synthetic root is a useful target for the create buttons, but it
-        # has no text offset to scroll to.
-
     def _jump(self, node: OutlineNode) -> None:
         self.set_current(node)
         self._on_jump(node)
 
     def _graph_jump(self, node: OutlineNode) -> None:
-        if node.synthetic:
-            self._select_root()
-        else:
-            self._jump(node)
+        self._jump(node)
 
     def _create_child(self, node: OutlineNode) -> None:
         self._on_create("child", node)
+
+    def _create_top(self) -> None:
+        self._on_create("top", None)
 
     def _update_current_styles(self) -> None:
         for path, button in self._rows.items():

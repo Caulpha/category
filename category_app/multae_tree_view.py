@@ -39,7 +39,6 @@ class _BlockList(Gtk.Box):
         self,
         *,
         on_select: Callable[[Block], None],
-        root_title: str = "文档",
         on_add_compare: Callable[[Block], None] | None = None,
         on_remove_compare: Callable[[Block], None] | None = None,
         on_delete: Callable[[Block], None] | None = None,
@@ -83,14 +82,6 @@ class _BlockList(Gtk.Box):
         head.append(self._create_top_button)
         self.append(head)
 
-        self._root_label = Gtk.Label(label=root_title, xalign=0)
-        self._root_label.add_css_class("multae-tree-root")
-        self._root_label.set_margin_start(8)
-        self._root_label.set_margin_top(2)
-        self._root_label.set_margin_bottom(2)
-        self._root_label.set_ellipsize(Pango.EllipsizeMode.END)
-        self.append(self._root_label)
-
         self._list = Gtk.ListBox()
         self._list.set_selection_mode(Gtk.SelectionMode.NONE)
         self._list.add_css_class("multae-tree-list")
@@ -101,11 +92,9 @@ class _BlockList(Gtk.Box):
         scroller.set_child(self._list)
         self.append(scroller)
 
-    def set_document(self, document: BlockTree, root_title: str = "") -> None:
+    def set_document(self, document: BlockTree) -> None:
         self._blocks = document.blocks
         self._create_buttons.clear()
-        if root_title:
-            self._root_label.set_text(root_title)
         self._count.set_text(f"{len(self._blocks)} 个块")
         self._render()
 
@@ -582,14 +571,12 @@ class MultaeTreeView(Gtk.Box):
         self,
         *,
         render_html: Callable[[str], str],
-        root_title: str = "文档",
         status: Callable[[str], None] | None = None,
         on_apply: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.add_css_class("multae-tree")
         self._render_html = render_html
-        self._root_title = root_title
         self._status_callback = status
         self._on_apply = on_apply
         self._document: BlockTree | None = None
@@ -603,7 +590,6 @@ class MultaeTreeView(Gtk.Box):
 
         self._list = _BlockList(
             on_select=self._select_tree,
-            root_title=root_title,
             on_add_compare=self.add_compare,
             on_remove_compare=self.remove_compare,
             on_delete=self._delete_block,
@@ -671,7 +657,7 @@ class MultaeTreeView(Gtk.Box):
         old_selected = self._selected_path
         old_paths = list(self._compare_paths)
         self._document = document
-        self._list.set_document(document, self._root_title)
+        self._list.set_document(document)
 
         self._compare_paths = [
             path for path in old_paths if document.find_by_path(path) is not None
@@ -688,11 +674,6 @@ class MultaeTreeView(Gtk.Box):
         if selected is None and document.blocks:
             selected = document.blocks[0]
         self._select(selected)
-
-    def set_root_title(self, title: str) -> None:
-        self._root_title = title
-        if self._document is not None:
-            self._list.set_document(self._document, title)
 
     def set_font_size(self, _font_size: int | None = None) -> None:
         # Cards use the same rendered page as the normal preview; the page's

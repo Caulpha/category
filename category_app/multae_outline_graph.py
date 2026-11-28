@@ -62,14 +62,14 @@ class OutlineLayout:
 def build_outline_layout(
     outline: Outline,
     *,
-    root_title: str = "文档",
     max_nodes: int = MAX_GRAPH_NODES,
 ) -> OutlineLayout:
     """Lay out the heading tree top-down, one row per depth.
 
-    Children are ordered left-to-right; a parent sits above the centre of its
-    children.  Layout is deterministic and does not depend on GTK state, which
-    makes it cheap to test and keeps the drawing callback simple.
+    The document itself is an implicit root and is never drawn; top-level
+    headings are the graph's top row.  Children are ordered left-to-right; a
+    parent sits above the centre of its children.  Layout is deterministic and
+    does not depend on GTK state, which makes it cheap to test.
     """
 
     if max_nodes < 1:
@@ -79,7 +79,7 @@ def build_outline_layout(
     edges: list[OutlineEdge] = []
     cursor = _MARGIN
     slots = 0
-    max_depth = 0
+    max_depth = -1
     truncated = False
 
     def visit(node: OutlineNode, depth: int) -> GraphNode | None:
@@ -99,10 +99,9 @@ def build_outline_layout(
         else:
             x = cursor
             cursor += _NODE_WIDTH + _H_GAP
-        label = root_title if node.synthetic else (node.title or "未命名标题")
         item = GraphNode(
             node=node,
-            label=label or "文档",
+            label=node.title or "未命名标题",
             x=x,
             y=_MARGIN + depth * (_NODE_HEIGHT + _V_GAP),
             width=_NODE_WIDTH,
@@ -114,9 +113,8 @@ def build_outline_layout(
         max_depth = max(max_depth, depth)
         return item
 
-    root = visit(outline.root, 0)
-    if root is None:  # pragma: no cover - max_nodes >= 1 guarantees a root
-        placed = []
+    for top in outline.root.children:
+        visit(top, 0)
     placed.sort(key=lambda item: (item.y, item.x))
     width = int(max(240.0, cursor - _H_GAP + _MARGIN))
     height = int(
@@ -140,16 +138,15 @@ class OutlineGraph(Gtk.Box):
     def __init__(
         self,
         *,
-        root_title: str = "文档",
         on_jump: Callable[[OutlineNode], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.add_css_class("multae-outline-graph")
-        self._root_title = root_title or "文档"
         self._on_jump = on_jump
         self._outline: Outline | None = None
         self._layout: OutlineLayout | None = None
         self._active = False
+        self._current_path: tuple[int, ...] = ()
 
         self._webview = WebKit.WebView()
         self._webview.set_hexpand(True)
@@ -194,13 +191,10 @@ class OutlineGraph(Gtk.Box):
         self.activate_node(index)
 
     # -- public API ----------------------------------------------------
-    def set_root_title(self, title: str) -> None:
-        self._root_title = title or "文档"
-        if self._active:
-            self._render()
-
     def set_outline(self, outline: Outline | None) -> None:
         self._outline = outline
+        if outline is None or outline.find_by_path(self._current_path) is None:
+            self._current_path = ()
         if self._active:
             self._render()
 
@@ -210,9 +204,12 @@ class OutlineGraph(Gtk.Box):
             self._render()
 
     def set_current(self, node: OutlineNode | None) -> None:
-        # The graph is a structural overview, not a second selection surface.
-        # Keep the API for the panel, but do not reload the page on cursor moves.
-        del node
+        path = node.path if node is not None else ()
+        if path == self._current_path:
+            return
+        self._current_path = path
+        if self._active:
+            self._render()
 
     def activate_node(self, index: int) -> bool:
         """Invoke the graph's jump callback for the node at *index*."""
@@ -239,11 +236,11 @@ class OutlineGraph(Gtk.Box):
             )
             self._hint.set_text("标题层级图；点击节点定位；连线只表示父子关系")
             return
-        layout = build_outline_layout(self._outline, root_title=self._root_title)
+        layout = build_outline_layout(self._outline)
         self._layout = layout
         if layout.truncated:
             self._hint.set_text(
-                f"标题层级图；仅显示前 {MAX_GRAPH_NODES} 个节点（含文档根）。"
+                f"标题层级图；仅显示前 {MAX_GRAPH_NODES} 个节点。"
                 "点击节点定位；连线只表示父子关系"
             )
         else:
@@ -278,7 +275,7 @@ class OutlineGraph(Gtk.Box):
                 f'{x1:.1f},{mid:.1f} {x2:.1f},{mid:.1f} {x2:.1f},{y2:.1f}"/>'
             )
         for index, item in enumerate(layout.nodes):
-            cls = "node root" if item.node.synthetic else "node"
+            cls = "node current" if item.node.path == self._current_path else "node"
             label = _truncate(item.label)
             full = escape(item.label, quote=True)
             parts.append(
@@ -305,18 +302,16 @@ class OutlineGraph(Gtk.Box):
             ".node{cursor:pointer;}"
             ".node:hover .box{fill:#eef5fc;stroke:#3584e4;}"
             ".box{fill:#f5f5f5;stroke:#8d8d8d;stroke-width:1;}"
-            ".node.root .box{fill:#e6f0fb;stroke:#2170c9;stroke-width:1.6;}"
+            ".node.current .box{fill:#e6f0fb;stroke:#2170c9;stroke-width:1.6;}"
             ".label{font-size:11px;fill:#333;text-anchor:middle;pointer-events:none;}"
-            ".node.root .label{font-weight:600;fill:#1b1b1b;}"
             ".empty{padding:12px;color:#666;font-size:12px;}"
             "@media (prefers-color-scheme: dark){"
             "html,body{color:#ddd;}"
             ".edge{stroke:#aaa;}"
             ".node:hover .box{fill:#2b4661;stroke:#6aa9e6;}"
             ".box{fill:#333;stroke:#aaa;}"
-            ".node.root .box{fill:#21384e;stroke:#6aa9e6;}"
+            ".node.current .box{fill:#21384e;stroke:#6aa9e6;}"
             ".label{fill:#ddd;}"
-            ".node.root .label{fill:#fff;}"
             ".empty{color:#aaa;}"
             "}"
             "</style></head><body>" + body + "</body></html>"
