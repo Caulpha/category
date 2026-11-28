@@ -260,9 +260,13 @@ class PagesMixin:
         tag_confirm.set_valign(Gtk.Align.START)
         tag_confirm.set_tooltip_text("添加")
         tag_confirm.add_css_class("suggested-action")
+        tag_create = Gtk.Button(label="创建")
+        tag_create.set_valign(Gtk.Align.START)
+        tag_create.set_tooltip_text("按输入内容新建标签并添加")
         tag_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         tag_row.append(tag_field)
         tag_row.append(tag_confirm)
+        tag_row.append(tag_create)
         add_tag_area.append(tag_row)
         box.append(add_tag_area)
 
@@ -290,8 +294,31 @@ class PagesMixin:
             ):
                 self._refresh_right_detail()
 
+        def create_tag(*_args):
+            name = tag_field._entry.get_text().strip()
+            if not name:
+                self.status.set_text("请输入要创建的标签名")
+                return
+            if any(
+                str(tag["tag_name"]).casefold() == name.casefold()
+                for tag in tags
+            ):
+                self.status.set_text("该标签已经在文件中")
+                return
+            created = False
+
+            def operation() -> None:
+                nonlocal created
+                _, created = operations.add_file_tag_named(file_id, name)
+
+            if self._run_operation(operation, success=f"已添加标签：{name}"):
+                if created:
+                    self.status.set_text(f"已新建并添加标签：{name}")
+                self._refresh_right_detail()
+
         add_tag_btn.connect("clicked", toggle_tag_add)
         tag_confirm.connect("clicked", add_tag)
+        tag_create.connect("clicked", create_tag)
         tag_field._entry.connect("activate", add_tag)
 
     def _file_side(self, data: dict[str, Any]) -> Gtk.Widget:

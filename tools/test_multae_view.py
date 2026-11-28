@@ -155,6 +155,11 @@ def main() -> int:
                 and widget.get_icon_name() == "list-add-symbolic"
                 for widget in _descendants(detail_probe)
             ), "the detail pane can add a tag")
+            check(any(
+                isinstance(widget, Gtk.Button)
+                and widget.get_label() == "创建"
+                for widget in _descendants(detail_probe)
+            ), "the detail pane can create a tag from the input")
 
             window._open_multae(empty)
             tab = next(t for t in window.tabs if t.get("multae_path") == str(empty.resolve()))

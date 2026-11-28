@@ -252,6 +252,52 @@ def test_find_or_create_tag_reuses_existing_without_creating(monkeypatch):
     assert recorder.entered == recorder.exited == 1
 
 
+def test_add_file_tag_named_creates_and_links_in_one_transaction(monkeypatch):
+    recorder = Recorder()
+    calls: list[tuple[str, object]] = []
+    monkeypatch.setattr(operations.writes, "transaction", recorder.transaction)
+    monkeypatch.setattr(operations.actions, "find_tag_by_name", lambda *_args: None)
+    monkeypatch.setattr(
+        operations.actions,
+        "create_tag",
+        lambda _conn, name: calls.append(("tag", name)) or 11,
+    )
+    monkeypatch.setattr(
+        operations.actions,
+        "add_tag_to_file",
+        lambda _conn, file_id, tag_id: calls.append(("link", (file_id, tag_id))),
+    )
+
+    assert operations.add_file_tag_named(3, "  new tag  ") == (11, True)
+    assert calls == [("tag", "new tag"), ("link", (3, 11))]
+    assert recorder.entered == recorder.exited == 1
+
+
+def test_add_file_tag_named_reuses_an_existing_tag(monkeypatch):
+    recorder = Recorder()
+    linked: list[tuple[int, int]] = []
+    monkeypatch.setattr(operations.writes, "transaction", recorder.transaction)
+    monkeypatch.setattr(
+        operations.actions,
+        "find_tag_by_name",
+        lambda _conn, name: {"tag_id": 9, "tag_name": name},
+    )
+    monkeypatch.setattr(
+        operations.actions,
+        "create_tag",
+        lambda *_args, **_kwargs: pytest.fail("must not create an existing tag"),
+    )
+    monkeypatch.setattr(
+        operations.actions,
+        "add_tag_to_file",
+        lambda _conn, file_id, tag_id: linked.append((file_id, tag_id)),
+    )
+
+    assert operations.add_file_tag_named(3, "method") == (9, False)
+    assert linked == [(3, 9)]
+    assert recorder.entered == recorder.exited == 1
+
+
 def test_find_or_create_relation_tag_uses_flags(monkeypatch):
     recorder = Recorder()
     seen: dict[str, object] = {}

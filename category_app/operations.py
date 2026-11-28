@@ -264,6 +264,24 @@ def add_file_tag(file_id: int, tag_id: int) -> None:
         actions.add_tag_to_file(conn, int(file_id), int(tag_id))
 
 
+def add_file_tag_named(file_id: int, name: str) -> tuple[int, bool]:
+    """Attach a tag by name, creating it in the same transaction if needed."""
+
+    clean = name.strip()
+    if not clean:
+        raise actions.ActionError("标签名不能为空")
+    with writes.transaction() as conn:
+        existing = actions.find_tag_by_name(conn, clean)
+        created = existing is None
+        tag_id = (
+            int(existing["tag_id"])
+            if existing is not None
+            else actions.create_tag(conn, clean)
+        )
+        actions.add_tag_to_file(conn, int(file_id), tag_id)
+        return tag_id, created
+
+
 def remove_file_tag(file_id: int, tag_id: int) -> None:
     with writes.transaction() as conn:
         actions.remove_tag_from_file(conn, int(file_id), int(tag_id))
