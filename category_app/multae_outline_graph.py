@@ -22,16 +22,18 @@ from gi.repository import Gdk, Gtk, WebKit  # noqa: E402
 from .multae_outline import Outline, OutlineNode  # noqa: E402
 
 MAX_GRAPH_NODES = 240
-_NODE_WIDTH = 158.0
-_NODE_HEIGHT = 34.0
-_H_GAP = 18.0
-_V_GAP = 52.0
-_MARGIN = 12.0
+_NODE_WIDTH = 104.0
+_NODE_HEIGHT = 22.0
+_NODE_RADIUS = 6.5
+_LABEL_GAP = 6.0
+_H_GAP = 14.0
+_V_GAP = 40.0
+_MARGIN = 10.0
 
 
 @dataclass(frozen=True)
 class GraphNode:
-    """One heading placed in the graph."""
+    """One heading placed in the graph: a small ball plus a title label."""
 
     node: OutlineNode
     label: str
@@ -160,7 +162,7 @@ class OutlineGraph(Gtk.Box):
         self._hint.add_css_class("multae-sub")
         self._hint.add_css_class("multae-outline-graph-hint")
         self._hint.set_wrap(True)
-        self._hint.set_text("标题层级图；点击节点定位；连线只表示父子关系")
+        self._hint.set_text("标题层级图；小球节点，点击定位；连线只表示父子关系")
         self.append(self._hint)
 
     def _install_node_bridge(self) -> None:
@@ -234,17 +236,17 @@ class OutlineGraph(Gtk.Box):
                 self._page('<div class="empty">还没有标题</div>'),
                 "about:blank",
             )
-            self._hint.set_text("标题层级图；点击节点定位；连线只表示父子关系")
+            self._hint.set_text("标题层级图；小球节点，点击定位；连线只表示父子关系")
             return
         layout = build_outline_layout(self._outline)
         self._layout = layout
         if layout.truncated:
             self._hint.set_text(
                 f"标题层级图；仅显示前 {MAX_GRAPH_NODES} 个节点。"
-                "点击节点定位；连线只表示父子关系"
+                "小球节点，点击定位；连线只表示父子关系"
             )
         else:
-            self._hint.set_text("标题层级图；点击节点定位；连线只表示父子关系")
+            self._hint.set_text("标题层级图；小球节点，点击定位；连线只表示父子关系")
         self._webview.load_html(
             self._page(self._svg(layout)),
             "about:blank",
@@ -263,10 +265,10 @@ class OutlineGraph(Gtk.Box):
             target = by_node.get(id(edge.target))
             if source is None or target is None:
                 continue
-            x1 = source.x + source.width / 2.0
-            y1 = source.y + source.height
-            x2 = target.x + target.width / 2.0
-            y2 = target.y
+            x1 = source.x + _NODE_RADIUS
+            y1 = source.y + source.height / 2.0 + _NODE_RADIUS
+            x2 = target.x + _NODE_RADIUS
+            y2 = target.y + target.height / 2.0 - _NODE_RADIUS
             mid = (y1 + y2) / 2.0
             # No <title>, data-* or pointer events on these lines: they are
             # merely heading parentage, not tag relations.
@@ -276,15 +278,16 @@ class OutlineGraph(Gtk.Box):
             )
         for index, item in enumerate(layout.nodes):
             cls = "node current" if item.node.path == self._current_path else "node"
-            label = _truncate(item.label)
+            label = _truncate(item.label, 12)
             full = escape(item.label, quote=True)
+            cy = item.y + item.height / 2.0
             parts.append(
                 f'<g class="{cls}" data-index="{index}"><title>{full}</title>'
-                f'<rect class="box" x="{item.x:.1f}" y="{item.y:.1f}" '
-                f'width="{item.width:.1f}" height="{item.height:.1f}" rx="7"/>'
-                f'<text class="label" x="{item.x + item.width / 2:.1f}" '
-                f'y="{item.y + item.height / 2:.1f}" '
-                f'dominant-baseline="middle">{escape(label)}</text></g>'
+                f'<circle class="dot" cx="{item.x + _NODE_RADIUS:.1f}" '
+                f'cy="{cy:.1f}" r="{_NODE_RADIUS:.1f}"/>'
+                f'<text class="label" x="{item.x + _NODE_RADIUS * 2 + _LABEL_GAP:.1f}" '
+                f'y="{cy:.1f}" dominant-baseline="middle">'
+                f'{escape(label)}</text></g>'
             )
         parts.append("</svg>")
         return "".join(parts)
@@ -300,18 +303,20 @@ class OutlineGraph(Gtk.Box):
             "svg.outline-graph{display:block;width:100% !important;height:auto !important;max-width:100%;overflow:visible;}"
             ".edge{fill:none;stroke:#8d8d8d;stroke-width:1.3;pointer-events:none;}"
             ".node{cursor:pointer;}"
-            ".node:hover .box{fill:#eef5fc;stroke:#3584e4;}"
-            ".box{fill:#f5f5f5;stroke:#8d8d8d;stroke-width:1;}"
-            ".node.current .box{fill:#e6f0fb;stroke:#2170c9;stroke-width:1.6;}"
-            ".label{font-size:11px;fill:#333;text-anchor:middle;pointer-events:none;}"
+            ".dot{fill:#f5f5f5;stroke:#8d8d8d;stroke-width:1;}"
+            ".node:hover .dot{fill:#eef5fc;stroke:#3584e4;}"
+            ".node.current .dot{fill:#2170c9;stroke:#14528f;stroke-width:1.4;}"
+            ".label{font-size:13px;fill:#333;text-anchor:start;pointer-events:none;}"
+            ".node.current .label{fill:#1b1b1b;font-weight:600;}"
             ".empty{padding:12px;color:#666;font-size:12px;}"
             "@media (prefers-color-scheme: dark){"
             "html,body{color:#ddd;}"
             ".edge{stroke:#aaa;}"
-            ".node:hover .box{fill:#2b4661;stroke:#6aa9e6;}"
-            ".box{fill:#333;stroke:#aaa;}"
-            ".node.current .box{fill:#21384e;stroke:#6aa9e6;}"
+            ".dot{fill:#333;stroke:#aaa;}"
+            ".node:hover .dot{fill:#2b4661;stroke:#6aa9e6;}"
+            ".node.current .dot{fill:#6aa9e6;stroke:#cfe6ff;}"
             ".label{fill:#ddd;}"
+            ".node.current .label{fill:#fff;}"
             ".empty{color:#aaa;}"
             "}"
             "</style></head><body>" + body + "</body></html>"

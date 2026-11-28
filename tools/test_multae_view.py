@@ -550,6 +550,9 @@ def main() -> int:
                   and {item.node.path for item in layout.nodes} ==
                   {node.path for node in view._outline.nodes},
                   "graph view uses the same nodes as the tree, without a file root")
+            svg = panel._graph._svg(layout) if layout is not None else ""
+            check('<circle class="dot"' in svg and '<rect class="box"' not in svg,
+                  "graph nodes are small balls, not boxes")
             check(panel._graph.activate_node(0), "a graph node is clickable")
             check(view._outline_pending_jump is not None
                   and view._outline_pending_jump[1] == "第一章",
