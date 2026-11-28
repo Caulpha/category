@@ -51,7 +51,7 @@ from category_app.multae import (  # noqa: E402
 )
 
 _ARXIV_RE = re.compile(r"^\s*arXiv:\s*\d{4}\.\d{4,5}v\d+\b.*$", re.IGNORECASE)
-_PAGE_NUMBER_RE = re.compile(r"^\s*\d{1,4}\s*$")
+_PAGE_NUMBER_RE = re.compile(r"^\s*\d{1,3}\s*$")
 _NUMBERED_HEADING_RE = re.compile(
     r"^(?P<num>\d+(?:\.\d+)*)\.?\s+(?P<title>[A-Z][^.!?]{1,78})$"
 )
@@ -237,21 +237,31 @@ def _heading(line: str) -> tuple[int, str] | None:
     return None
 
 
-def _clean_page(
+_FRONT_MATTER_RE = re.compile(
+    r"boston university|university|departments? of|"
+    r"electrical\s*&\s*computer engineering|correspondence to|@|"
+    r"proceedings of|pmlr|copyright|by the author\(s\)|"
+    r"code for reproducing|github\.com|arxiv:|\[cs\.|"
+    r"international conference on machine learning",
+    re.IGNORECASE,
+)
+
+
+def _page_lines(
     raw: str,
     page: int,
     title: str,
     *,
     author: str = "",
     repeated: frozenset[str] = frozenset(),
+    keep_arxiv: bool = False,
 ) -> list[str]:
-    """Clean one page and return Markdown lines (already paragraph-reflowed)."""
     lines = []
     for source_line in raw.replace("\r\n", "\n").replace("\r", "\n").splitlines():
         line = _normalize_text(source_line)
         if not line:
             continue
-        if _ARXIV_RE.match(line):
+        if not keep_arxiv and _ARXIV_RE.match(line):
             continue
         if _PAGE_NUMBER_RE.fullmatch(line):
             continue
@@ -262,8 +272,52 @@ def _clean_page(
         if _is_author_line(line, author):
             continue
         lines.append(line)
-    lines = _strip_title_lines(lines, title)
+    return _strip_title_lines(lines, title)
 
+
+def _is_front_start(line: str) -> bool:
+    return bool(_FRONT_MATTER_RE.search(line))
+
+
+def _looks_front_continuation(previous: str, line: str) -> bool:
+    if not line or len(line) > 160:
+        return False
+    if _is_front_start(line):
+        return True
+    if line[0].islower():
+        return False
+    if _heading(line) is not None:
+        return False
+    if re.match(r"^(Figure|Table|Theorem|Lemma|Proof|Algorithm|Definition)\b", line):
+        return False
+    # Once a front-matter sentence ends, a new capitalized line is body prose.
+    if previous.endswith((".", "?", "!", ":")):
+        return False
+    return bool(re.match(r"^[A-Z0-9(\[]", line)) and len(line.split()) <= 16
+
+
+def _extract_front_matter(lines: list[str]) -> tuple[list[str], list[str]]:
+    """Pull affiliations, footnotes, and publisher metadata out of page 1."""
+    blocks: list[str] = []
+    marked: set[int] = set()
+    index = 0
+    while index < len(lines):
+        if not _is_front_start(lines[index]):
+            index += 1
+            continue
+        end = index
+        while end + 1 < len(lines) and _looks_front_continuation(
+            lines[end], lines[end + 1]
+        ):
+            end += 1
+        blocks.append(" ".join(lines[index : end + 1]))
+        marked.update(range(index, end + 1))
+        index = end + 1
+    body = [line for position, line in enumerate(lines) if position not in marked]
+    return blocks, body
+
+
+def _reflow(lines: list[str]) -> list[str]:
     # PDF converters often end a line with a hyphen split inside a word.
     merged: list[str] = []
     for line in lines:
@@ -310,6 +364,20 @@ def _clean_page(
     while output and output[-1] == "":
         output.pop()
     return output
+
+
+def _clean_page(
+    raw: str,
+    page: int,
+    title: str,
+    *,
+    author: str = "",
+    repeated: frozenset[str] = frozenset(),
+) -> list[str]:
+    """Clean one page and return Markdown lines (already paragraph-reflowed)."""
+    return _reflow(
+        _page_lines(raw, page, title, author=author, repeated=repeated)
+    )
 
 
 def _extract_text(pdf: Path, pdftotext: str) -> list[str]:
@@ -462,19 +530,28 @@ def build_document(
     lines.extend([f"*来源：{pdf.name}*", ""])
 
     repeated = frozenset(_repeated_lines(pages))
+    front_matter: list[str] = []
     media: list[MediaItem] = []
     for page_number, raw in enumerate(pages, start=1):
-        body = _clean_page(
-            raw, page_number, title_text, author=author, repeated=repeated
+        page_lines = _page_lines(
+            raw,
+            page_number,
+            title_text,
+            author=author,
+            repeated=repeated,
+            keep_arxiv=page_number == 1,
         )
-        lines.extend([f"<!-- page {page_number} -->", ""])
+        if page_number == 1:
+            page_front, page_lines = _extract_front_matter(page_lines)
+            front_matter.extend(page_front)
+        body = _reflow(page_lines)
         lines.extend(body)
         page_images = images_by_page.get(page_number, [])
         if page_images:
             lines.append("")
-            for position, image in enumerate(page_images, start=1):
+            for image in page_images:
                 token = token_for_index(len(media))
-                label = f"第 {page_number} 页图 {position}"
+                label = f"图 {len(media) + 1}"
                 lines.extend([f"**{label}**", "", token, ""])
                 media.append(
                     MediaItem(
@@ -486,6 +563,21 @@ def build_document(
                     )
                 )
         lines.append("")
+
+    if front_matter:
+        front_lines = ["*出版与脚注信息：*", ""]
+        for block in front_matter:
+            front_lines.extend([f"- {block}", ""])
+        # The title/author/source block stays first, but all PDF furniture goes
+        # before the body instead of being stranded in the middle of a column.
+        insert_at = 0
+        for position, line in enumerate(lines):
+            if line.startswith("*来源："):
+                insert_at = position + 1
+                break
+        while insert_at < len(lines) and lines[insert_at] == "":
+            insert_at += 1
+        lines[insert_at:insert_at] = front_lines
 
     # Collapse excessive blank lines while preserving paragraph breaks.
     text = re.sub(r"\n{4,}", "\n\n\n", "\n".join(lines)).strip() + "\n"

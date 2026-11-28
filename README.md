@@ -81,7 +81,7 @@ python3 -m category_app.app --multae book.multae
 
 ## PDF 导入
 
-`tools/pdf_to_multae.py` 把 PDF 转成 category 的 `.multae`：文字用 `pdftotext -raw` 提取并整理成 Markdown，内嵌图片用 `pdfimages` 提取、按 SHA256 去重后作为 MEDIA packet 插入正文对应页末尾。
+`tools/pdf_to_multae.py` 把 PDF 转成 category 的 `.multae`：文字用 `pdftotext -raw` 提取并整理成 Markdown；内嵌图片用 `pdfimages` 提取、按 SHA256 去重后作为 MEDIA packet 按阅读顺序插入正文，标签使用全局「图 N」，不写页码标记。第一页的 affiliation、correspondence、proceedings/copyright、代码链接和 arXiv 元数据会汇总到开头的「出版与脚注信息」段，不再散落在正文中间。
 
 ```bash
 # 输出到 PDF 同目录

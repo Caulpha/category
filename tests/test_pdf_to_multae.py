@@ -61,7 +61,7 @@ def test_repeated_header_and_author_lines_are_removed() -> None:
     assert "second page body" in joined_two
 
 
-def test_build_document_places_media_token_on_its_page(tmp_path: Path) -> None:
+def test_build_document_places_media_token_in_reading_order(tmp_path: Path) -> None:
     image = pdf.ConvertedImage(
         page=2,
         number=1,
@@ -78,8 +78,37 @@ def test_build_document_places_media_token_on_its_page(tmp_path: Path) -> None:
         images=[image],
     )
     assert text.startswith("# A Paper\n")
-    assert "<!-- page 2 -->" in text
+    assert "<!-- page" not in text
+    assert "第 2 页图" not in text
+    assert "**图 1**" in text
     assert pdf.token_for_index(0) in text
     assert len(media) == 1
     assert media[0].role == "diagram"
     assert "w=640" in media[0].meta
+
+
+def test_front_matter_is_moved_before_the_abstract() -> None:
+    page = "\n".join(
+        [
+            "Abstract",
+            "Transformers can perform in-context classification.",
+            "Boston University, Departments of Computer Science and",
+            "Electrical & Computer Engineering. Correspondence to: Ada",
+            "<ada@example.edu>.",
+            "Proceedings of the 43rd International Conference.",
+            "Body after the footnote block.",
+        ]
+    )
+    text, _ = pdf.build_document(
+        Path("paper.pdf"),
+        title="A Paper",
+        author="Ada Lovelace",
+        pages=[page],
+        images=[],
+    )
+    assert "出版与脚注信息" in text
+    assert text.index("Boston University") < text.index("## Abstract")
+    body = text.split("## Abstract", 1)[1]
+    assert "Body after the footnote block." in body
+    assert "Boston University" not in body
+    assert "Proceedings of the 43rd" not in body
