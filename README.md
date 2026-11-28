@@ -79,6 +79,20 @@ python3 -m category_app.app --multae book.multae
 文件页对 `.multae` 显示「打开 .multae」，打开内置查看/编辑标签页：整个文档是一段正文，可见的 `{{multae:N}}` token 标记媒体位置；工具栏「目录」按钮可显示或隐藏正文左侧的目录树；目录由 Markdown ATX 标题（`#` 数量为层级）实时派生，不写入文件，点击节点可同时定位编辑器和预览，目录标题栏的「+」可插入子/同级/一级标题。编辑器下方资源池和备用资源池管理本次会话的媒体；点击资源池、工具栏按钮、拖拽或 Ctrl+V 都能把媒体放进资源池并在光标处插入 token。添加视频、音频或大文件时标签页显示加载提示并暂时锁定；保存大宗正文/媒体时也只在当前标签页显示遮罩，后台写盘，其他标签页不受影响；删除正文引用后媒体仍留在资源池；卡片上的「备用」可手动移入备用资源池，两池共用会话编号；保存只写引用媒体，保存后主池中未引用的媒体被移除，备用池不落盘、退出即清空；正文中的 `{{category:<file_id>}}` 文件引用也进入资源池/备用池，但保存只保留 token 文本、不复制文件，Carpe 预览里点击该卡片会在新标签页打开对应文件；文件不能引用自身，保存会拒绝，内容页和文件右键菜单的「复制 ID」可取得这个数字。每次保存前会以硬链接保留上一版 `.multae`（默认 3 版/7 天），工具栏「历史」可查看并恢复。Markdown 有 KaTeX/代码预览，默认先看预览，工具栏「展开编辑」显示正文分栏；预览默认手动刷新；非法 token 以红色波浪线提示，保存时按 token 出现顺序重编号。视频/音频/大附件通过本机 HTTP 端点流式读取，不整体读入内存，播放与进度拖动不会因文件体积而膨胀。
  超过 64MB 的视频首次打开会在后台生成 720p30 流畅预览代理（NVDEC/NVENC，失败回退软件编码）；生成完成前视频位置显示占位，不播放原始 8K 流，完成后自动切换并缓存到 `~/.cache/category/multae-proxies/`（按源路径、packet 长度/CRC 命名，保存后不会重复生成）。原视频不修改，保存和外部打开仍用原文件。
 
+## PDF 导入
+
+`tools/pdf_to_multae.py` 把 PDF 转成 category 的 `.multae`：文字用 `pdftotext -raw` 提取并整理成 Markdown，内嵌图片用 `pdfimages` 提取、按 SHA256 去重后作为 MEDIA packet 插入正文对应页末尾。
+
+```bash
+# 输出到 PDF 同目录
+.venv/bin/python tools/pdf_to_multae.py paper.pdf
+
+# 写入 category 受管 file/ 并登记到数据库，之后在文件页打开
+.venv/bin/python tools/pdf_to_multae.py paper.pdf --register
+```
+
+需要 `poppler-utils`（`pdftotext` / `pdfimages`）和 Pillow。`--register` 只接受受管根内的输出；`--no-images` 只提取文字，`--force` 覆盖已有输出，`--min-pixels`/`--min-area`/`--max-image-size`/`--max-images` 控制图片过滤。扫描版 PDF 没有文字层，需要先 OCR；脚本会明确报错而不是生成空文档。
+
 ## 验收
 
 ```bash
@@ -89,6 +103,7 @@ python3 tools/test_history.py                                        # 快照/�
 python3 tools/test_multae.py                                         # .multae 容器读写/损坏检测/CLI 断言
 xvfb-run -a .venv/bin/python tools/test_multae_view.py               # .multae 标签页冒烟测试
 python3 tools/test_plugins.py                                        # 插件 API/命令命名空间/失败隔离
+.venv/bin/python tools/pdf_to_multae.py paper.pdf                    # PDF → .multae（需 poppler）
 .venv/bin/python -m pytest -q                                       # 纯逻辑单测（无需 GTK/数据库）
 ```
 
