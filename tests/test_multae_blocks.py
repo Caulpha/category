@@ -124,3 +124,40 @@ def test_blank_title_is_rejected() -> None:
         pass
     else:
         raise AssertionError("blank title should be rejected")
+
+
+def test_move_sibling_reindexes_paths_and_renders() -> None:
+    document = parse_blocks("# A\n\n## B\n\n## C\n\n# D\n")
+    c = document.blocks[2]
+    assert document.move(c, -1)
+    assert [block.title for block in document.blocks] == ["A", "C", "B", "D"]
+    assert c.path == (0, 0)
+    assert document.blocks[2].path == (0, 1)
+    rendered = document.render()
+    assert rendered.index("## C") < rendered.index("## B")
+    assert parse_blocks(rendered).render() == rendered
+
+
+def test_move_at_edge_is_rejected() -> None:
+    document = parse_blocks("# A\n\n## B\n")
+    alpha, beta = document.blocks
+    assert not document.move(alpha, -1)
+    assert not document.move(beta, 1)
+    assert document.render() == "# A\n\n## B\n"
+
+
+def test_remove_block_drops_subtree_and_reindexes() -> None:
+    document = parse_blocks("# A\n\n## B\n\nbody\n\n# C\n")
+    beta = document.blocks[1]
+    assert document.remove(beta)
+    assert [block.title for block in document.blocks] == ["A", "C"]
+    assert document.render() == "# A\n\n# C\n"
+
+
+def test_remove_top_block_keeps_preamble() -> None:
+    document = parse_blocks("intro\n\n# A\n\n## B\n\n# C\n")
+    alpha = document.blocks[0]
+    assert document.remove(alpha)
+    assert [block.title for block in document.blocks] == ["C"]
+    assert document.render().startswith("intro\n\n")
+    assert "# C" in document.render()

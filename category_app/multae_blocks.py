@@ -96,6 +96,57 @@ class BlockTree:
     def mark_dirty(self) -> None:
         self.dirty = True
 
+    def reindex(self) -> None:
+        """Refresh paths and the flat preorder list after a tree mutation."""
+
+        blocks: list[Block] = []
+
+        def visit(items: list[Block], parent: Block | None, prefix: tuple[int, ...]) -> None:
+            for index, block in enumerate(items):
+                block.parent = parent
+                block.path = prefix + (index,)
+                blocks.append(block)
+                visit(block.children, block, block.path)
+
+        visit(self.top, None, ())
+        self.blocks = blocks
+
+    def siblings(self, block: Block) -> list[Block]:
+        return block.parent.children if block.parent is not None else self.top
+
+    def can_move(self, block: Block, delta: int) -> bool:
+        siblings = self.siblings(block)
+        try:
+            index = siblings.index(block)
+        except ValueError:
+            return False
+        target = index + delta
+        return 0 <= target < len(siblings)
+
+    def move(self, block: Block, delta: int) -> bool:
+        siblings = self.siblings(block)
+        try:
+            index = siblings.index(block)
+        except ValueError:
+            return False
+        target = index + delta
+        if target < 0 or target >= len(siblings):
+            return False
+        siblings[index], siblings[target] = siblings[target], siblings[index]
+        self.reindex()
+        self.dirty = True
+        return True
+
+    def remove(self, block: Block) -> bool:
+        siblings = self.siblings(block)
+        try:
+            siblings.remove(block)
+        except ValueError:
+            return False
+        self.reindex()
+        self.dirty = True
+        return True
+
     def set_body(self, block: Block, body: str) -> None:
         block.body = body
         self.dirty = True

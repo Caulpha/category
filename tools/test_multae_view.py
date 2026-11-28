@@ -578,6 +578,25 @@ def main() -> int:
                 check(tree._cards.get_first_child() is not None,
                       "tree cards are rendered")
                 first = tree._blocks()[0]
+                before_move = view._source_buffer.get_text(
+                    view._source_buffer.get_start_iter(),
+                    view._source_buffer.get_end_iter(),
+                    True,
+                )
+                tree._move_block(first, 1)
+                moved = view._source_buffer.get_text(
+                    view._source_buffer.get_start_iter(),
+                    view._source_buffer.get_end_iter(),
+                    True,
+                )
+                check(moved != before_move, "tree block move changes the document")
+                tree.undo()
+                check(view._source_buffer.get_text(
+                    view._source_buffer.get_start_iter(),
+                    view._source_buffer.get_end_iter(),
+                    True,
+                ) == before_move, "tree undo restores a block move")
+                first = tree._blocks()[0]
                 tree._begin_edit(first)
                 editor_card = tree._cards.get_first_child()
                 check(isinstance(editor_card, _BlockEditor),
@@ -601,6 +620,37 @@ def main() -> int:
                 )
                 check("# Tree edit" not in restored,
                       "tree undo restores the previous document")
+                leaf = tree._blocks()[-1]
+                leaf_title = leaf.title
+                tree._delete_block(leaf)
+                check(leaf_title in view._source_buffer.get_text(
+                    view._source_buffer.get_start_iter(),
+                    view._source_buffer.get_end_iter(),
+                    True,
+                ), "tree delete needs a second click")
+                tree._delete_block(leaf)
+                after_delete = view._source_buffer.get_text(
+                    view._source_buffer.get_start_iter(),
+                    view._source_buffer.get_end_iter(),
+                    True,
+                )
+                check(leaf_title not in after_delete,
+                      "tree delete removes the selected block")
+                tree.undo()
+                check(leaf_title in view._source_buffer.get_text(
+                    view._source_buffer.get_start_iter(),
+                    view._source_buffer.get_end_iter(),
+                    True,
+                ), "tree undo restores a deleted block")
+                tree.open_compare_window()
+                check(tree._compare_window is not None,
+                      "tree opens a read-only compare window")
+                check(tree._compare_view is not None
+                      and tree._compare_view._on_apply is None,
+                      "tree compare window is read-only")
+                tree._compare_window.close()
+                check(tree._compare_window is None,
+                      "tree compare window closes")
             view._tree_button.set_active(False)
             check(view._view_stack.get_visible_child_name() == "document",
                   "leaving tree mode restores the document view")

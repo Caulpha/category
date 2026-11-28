@@ -280,6 +280,9 @@ class _BlockCard(Gtk.Box):
         current: bool,
         render_html: Callable[[str], str],
         on_edit: Callable[[Block], None] | None = None,
+        on_move: Callable[[Block, int], None] | None = None,
+        on_delete: Callable[[Block], None] | None = None,
+        delete_armed: bool = False,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.add_css_class("multae-tree-card")
@@ -293,6 +296,28 @@ class _BlockCard(Gtk.Box):
         self._depth = Gtk.Label(label=f"#{block.level}", xalign=0)
         self._depth.add_css_class("multae-tree-depth")
         head.append(self._depth)
+        if current and on_move is not None:
+            for label, delta, tip in (
+                ("↑", -1, "上移块"),
+                ("↓", 1, "下移块"),
+            ):
+                move = Gtk.Button(label=label)
+                move.add_css_class("flat")
+                move.add_css_class("multae-tree-edit")
+                move.set_tooltip_text(tip)
+                move.connect(
+                    "clicked", lambda _button, d=delta: on_move(block, d)
+                )
+                head.append(move)
+        if current and on_delete is not None:
+            remove = Gtk.Button(label="确认删除" if delete_armed else "删")
+            remove.add_css_class("flat")
+            remove.add_css_class("multae-tree-edit")
+            remove.set_tooltip_text(
+                "再点一次确认删除当前块及其子块" if not delete_armed else "确认删除"
+            )
+            remove.connect("clicked", lambda _button: on_delete(block))
+            head.append(remove)
         if current and on_edit is not None:
             edit = Gtk.Button(label="✎")
             edit.add_css_class("flat")
@@ -358,8 +383,11 @@ class MultaeTreeView(Gtk.Box):
         self._status_callback = status
         self._on_apply = on_apply
         self._document: BlockTree | None = None
+        self._compare_window: Gtk.Window | None = None
+        self._compare_view: "MultaeTreeView | None" = None
         self._selected_path: tuple[int, ...] | None = None
         self._editing_path: tuple[int, ...] | None = None
+        self._delete_armed_path: tuple[int, ...] | None = None
         self._undo_stack: list[str] = []
 
         self._list = _BlockList(on_select=self._select, root_title=root_title)
@@ -380,6 +408,11 @@ class MultaeTreeView(Gtk.Box):
         self._undo_button.set_visible(False)
         self._undo_button.connect("clicked", lambda _button: self.undo())
         title_row.append(self._undo_button)
+        compare = Gtk.Button(label="新窗口")
+        compare.add_css_class("flat")
+        compare.set_tooltip_text("在同一文档的独立只读窗口中打开块视图，便于并排对照")
+        compare.connect("clicked", lambda _button: self.open_compare_window())
+        title_row.append(compare)
         title_row.set_margin_end(10)
         title_row.set_margin_top(8)
         right.append(title_row)
@@ -416,6 +449,33 @@ class MultaeTreeView(Gtk.Box):
         split.set_shrink_start_child(False)
         self.append(split)
 
+    def open_compare_window(self) -> None:
+        """Open a second read-only tree window for side-by-side inspection."""
+
+        if self._compare_window is not None:
+            self._compare_window.present()
+            return
+        window = Gtk.Window()
+        window.set_title(f"{self._root_title} · 块对比")
+        window.set_default_size(1000, 700)
+        view = MultaeTreeView(
+            render_html=self._render_html,
+            root_title=self._root_title,
+            on_apply=None,
+        )
+        if self._document is not None:
+            view.set_text(self._document.render())
+        window.set_child(view)
+        window.connect("close-request", self._on_compare_closed)
+        self._compare_window = window
+        self._compare_view = view
+        window.present()
+
+    def _on_compare_closed(self, _window) -> bool:
+        self._compare_window = None
+        self._compare_view = None
+        return False
+
     def set_text(self, text: str) -> None:
         document = parse_blocks(text)
         old_path = self._selected_path
@@ -446,6 +506,8 @@ class MultaeTreeView(Gtk.Box):
 
     def _select(self, block: Block | None) -> None:
         new_path = block.path if block is not None else None
+        if self._delete_armed_path is not None and self._delete_armed_path != new_path:
+            self._delete_armed_path = None
         if self._editing_path is not None and self._editing_path != new_path:
             self._editing_path = None
         self._selected_path = new_path
@@ -493,14 +555,74 @@ class MultaeTreeView(Gtk.Box):
                 self._on_apply(rendered)
             except Exception as exc:
                 return [f"应用失败：{exc}"]
-        self._undo_stack.append(before)
-        self._undo_stack = self._undo_stack[-20:]
-        self._undo_button.set_visible(True)
+        self._remember_undo(before)
         self._editing_path = None
         self.set_text(rendered)
         if self._status_callback is not None:
             self._status_callback("块已应用到正文，保存后写入文件")
         return []
+
+    def _remember_undo(self, before: str) -> None:
+        self._undo_stack.append(before)
+        self._undo_stack = self._undo_stack[-20:]
+        self._undo_button.set_visible(True)
+
+    def _move_block(self, block: Block, delta: int) -> None:
+        document = self._document
+        if document is None or self._on_apply is None:
+            return
+        if not document.can_move(block, delta):
+            return
+        before = document.render()
+        if not document.move(block, delta):
+            return
+        rendered = document.render()
+        try:
+            self._on_apply(rendered)
+        except Exception as exc:
+            if self._status_callback is not None:
+                self._status_callback(f"移动失败：{exc}")
+            self.set_text(before)
+            return
+        self._remember_undo(before)
+        self._selected_path = block.path
+        self._editing_path = None
+        self.set_text(rendered)
+        if self._status_callback is not None:
+            self._status_callback("块已移动；保存后写入文件")
+
+    def _delete_block(self, block: Block) -> None:
+        document = self._document
+        if document is None or self._on_apply is None:
+            return
+        if self._delete_armed_path != block.path:
+            self._delete_armed_path = block.path
+            self._render_cards()
+            if self._status_callback is not None:
+                self._status_callback("再点一次确认删除当前块及其子块")
+            return
+        before = document.render()
+        index = self._index_of(block)
+        if not document.remove(block):
+            return
+        rendered = document.render()
+        try:
+            self._on_apply(rendered)
+        except Exception as exc:
+            if self._status_callback is not None:
+                self._status_callback(f"删除失败：{exc}")
+            self.set_text(before)
+            return
+        self._remember_undo(before)
+        self._delete_armed_path = None
+        self._selected_path = None
+        remaining = document.blocks
+        selected = remaining[min(index, len(remaining) - 1)] if remaining else None
+        if selected is not None:
+            self._selected_path = selected.path
+        self.set_text(rendered)
+        if self._status_callback is not None:
+            self._status_callback("块已删除；保存后写入文件")
 
     def undo(self) -> None:
         if not self._undo_stack or self._on_apply is None:
@@ -558,11 +680,17 @@ class MultaeTreeView(Gtk.Box):
                     on_cancel=self._cancel_edit,
                 )
             else:
+                editable = self._on_apply is not None
                 card = _BlockCard(
                     block,
                     current=current,
                     render_html=self._render_html,
-                    on_edit=self._begin_edit if current else None,
+                    on_edit=self._begin_edit if current and editable else None,
+                    on_move=self._move_block if current and editable else None,
+                    on_delete=self._delete_block if current and editable else None,
+                    delete_armed=(
+                        current and self._delete_armed_path == block.path
+                    ),
                 )
             self._cards.append(card)
         if not blocks:
