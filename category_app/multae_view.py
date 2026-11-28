@@ -36,7 +36,13 @@ gi.require_version("WebKit", "6.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource, Pango, WebKit  # noqa: E402
 
 from . import multae  # noqa: E402
-from .markdown_render import BodyCache, has_math, render_body, render_document  # noqa: E402
+from .markdown_render import (  # noqa: E402
+    BodyCache,
+    has_math,
+    preview_font_px,
+    render_body,
+    render_document,
+)
 from .multae_history import MultaeHistoryMixin  # noqa: E402
 from .multae_outline import Outline, OutlineNode, insertion_for, parse_outline, replace_heading_title
 from .multae_outline_panel import OutlinePanel
@@ -2019,6 +2025,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             body_cache=self._body_cache,
             cache_context=self._pool_signature(),
             pending_media=self._pending_proxy_ids(),
+            font_size=self.app.config.font_size,
         )
 
     def _render_body_text(self, text: str) -> str:
@@ -2120,6 +2127,22 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             self._preview_timer = None
         self._preview_stale = False
         self._flush_preview()
+
+    def apply_preview_font_size(self, font_size: int | None = None) -> None:
+        """Update the rendered Markdown without reloading the whole document."""
+        if font_size is None:
+            font_size = self.app.config.font_size
+        px = preview_font_px(font_size)
+        script = f"window.__categorySetFontSize && window.__categorySetFontSize({px:g});"
+        for webview in (self._preview, getattr(self, "_preview_pending", None)):
+            if webview is None:
+                continue
+            try:
+                webview.evaluate_javascript(
+                    script, -1, None, None, None, None, None
+                )
+            except Exception:
+                pass
 
     def _on_auto_preview_toggled(self, button) -> None:
         self._auto_preview = bool(button.get_active())

@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import weakref
 from pathlib import Path
 from typing import Any, Callable
 
@@ -123,6 +124,7 @@ class Window(
         self.rows: list[Gtk.ListBoxRow] = []
         self.tabs: list[dict[str, Any]] = []
         self.current_tab = -1
+        self._tag_note_editors: list[weakref.ReferenceType[Any]] = []
         self._page_seq = 0
         self._suppress_select = False
         self.section_open = {"real": True, "virtual": True}
@@ -409,6 +411,33 @@ class Window(
         if provider is None:
             return
         provider.load_from_string(f"* {{ font-size: {self.config.font_size}pt; }}")
+        self._sync_preview_font_size()
+
+    def _sync_preview_font_size(self) -> None:
+        """Keep rendered Markdown previews in step with the UI setting."""
+        size = self.config.font_size
+        for tab in getattr(self, "tabs", ()):
+            for key in ("multae", "editor"):
+                view = tab.get(key)
+                apply_size = getattr(view, "apply_preview_font_size", None)
+                if callable(apply_size):
+                    try:
+                        apply_size(size)
+                    except Exception:
+                        pass
+        alive: list[weakref.ReferenceType[Any]] = []
+        for ref in getattr(self, "_tag_note_editors", ()):
+            widget = ref()
+            if widget is None:
+                continue
+            alive.append(ref)
+            apply_size = getattr(widget, "apply_preview_font_size", None)
+            if callable(apply_size):
+                try:
+                    apply_size(size)
+                except Exception:
+                    pass
+        self._tag_note_editors = alive
 
     def _adjust_font_size(self, delta: int) -> None:
         current = self.config.font_size
@@ -617,9 +646,15 @@ class Window(
         # single-line entry.  The widget also renders a preview below it.
         from .tag_note import TagNoteEditor
 
-        return TagNoteEditor(
-            text, submit, self.file_refs_for_text, lambda file_id: self._open_file(file_id)
+        widget = TagNoteEditor(
+            text,
+            submit,
+            self.file_refs_for_text,
+            lambda file_id: self._open_file(file_id),
+            font_size=self.config.font_size,
         )
+        self._tag_note_editors.append(weakref.ref(widget))
+        return widget
 
     def _tabs_referencing(self, kind: str, entity_id: int) -> int:
         count = 0

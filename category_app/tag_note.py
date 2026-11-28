@@ -43,11 +43,13 @@ class TagNoteEditor(Gtk.Box):
         submit: Callable[[], None],
         file_refs: Callable[[str], dict[int, tuple[str, str, int]]] | None = None,
         open_file: Callable[[int], None] | None = None,
+        font_size: int | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.submit = submit
         self.file_refs = file_refs
         self.open_file = open_file
+        self._font_size = font_size
         self._timer: int | None = None
         self._height_timer: int | None = None
         self._loading = True
@@ -194,7 +196,9 @@ class TagNoteEditor(Gtk.Box):
         self._timer = None
         text = self.get_text()
         refs = self.file_refs(text) if self.file_refs is not None else None
-        html = markdown_render.render_document(text, file_refs=refs)
+        html = markdown_render.render_document(
+            text, file_refs=refs, font_size=self._font_size
+        )
         # `content-visibility: auto` keeps large documents cheap, but makes
         # scrollHeight unreliable while off-screen blocks are skipped.  The
         # note preview is sized from its content, so render every block.
@@ -206,6 +210,18 @@ class TagNoteEditor(Gtk.Box):
         )
         self.preview.load_html(html, None)
         return False
+
+    def apply_preview_font_size(self, font_size: int | None = None) -> None:
+        if font_size is not None:
+            self._font_size = int(font_size)
+        px = markdown_render.preview_font_px(self._font_size)
+        script = f"window.__categorySetFontSize && window.__categorySetFontSize({px:g});"
+        try:
+            self.preview.evaluate_javascript(
+                script, -1, None, None, None, None, None
+            )
+        except Exception:
+            pass
 
     def _on_preview_loaded(self, _view, event) -> None:
         if event == WebKit.LoadEvent.FINISHED:

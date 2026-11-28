@@ -127,10 +127,10 @@ class SettingsPageMixin:
         box.append(format_row)
 
         font_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        font_row.append(Gtk.Label(label="界面字体大小", xalign=0))
+        font_row.append(Gtk.Label(label="界面与预览字体大小", xalign=0))
         font_spin = Gtk.SpinButton.new_with_range(cfg.FONT_SIZE_MIN, cfg.FONT_SIZE_MAX, 1)
         font_spin.set_value(draft.font_size)
-        font_spin.set_tooltip_text("Ctrl++ / Ctrl+- 可随时调整")
+        font_spin.set_tooltip_text("同时作用于界面和 Markdown 渲染预览；Ctrl++ / Ctrl+- 可随时调整")
         font_row.append(font_spin)
         font_row.append(Gtk.Label(label="pt", xalign=0))
         box.append(font_row)

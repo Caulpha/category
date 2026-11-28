@@ -378,13 +378,28 @@ class CarpeEditor(Gtk.Box):
             refs = self.app.file_refs_for_text(
                 text, exclude_file_id=self._file_id
             )
-            html = markdown_render.render_document(text, file_refs=refs)
+            html = markdown_render.render_document(
+                text, file_refs=refs, font_size=self.app.config.font_size
+            )
         except Exception as exc:
             self.preview.load_html(f"<pre>预览失败：{exc}</pre>", None)
             return False
         base = None
         self.preview.load_html(html, base)
         return False
+
+    def apply_preview_font_size(self, font_size: int | None = None) -> None:
+        """Apply the configured size to an already-loaded Markdown preview."""
+        if font_size is None:
+            font_size = self.app.config.font_size
+        px = markdown_render.preview_font_px(font_size)
+        script = f"window.__categorySetFontSize && window.__categorySetFontSize({px:g});"
+        try:
+            self.preview.evaluate_javascript(
+                script, -1, None, None, None, None, None
+            )
+        except Exception:
+            pass
 
     def _on_open_file(self, _manager, value) -> None:
         try:

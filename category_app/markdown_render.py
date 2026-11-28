@@ -654,6 +654,27 @@ window.__multaeInitEmbeds = function () {
 };
 """
 
+PREVIEW_FONT_BASE_PX = 15.0
+PREVIEW_FONT_SETTING_DEFAULT = 13
+
+
+def preview_font_px(font_size: int | None = None) -> float:
+    """Map the UI point size to the preview's CSS pixel size.
+
+    The old preview was fixed at 15px while the default UI setting is 13pt;
+    keeping that ratio preserves the default look and makes the setting scale
+    proportionally.  Callers that do not pass a size keep the legacy 15px.
+    """
+    if font_size is None:
+        return PREVIEW_FONT_BASE_PX
+    try:
+        size = int(font_size)
+    except (TypeError, ValueError):
+        size = PREVIEW_FONT_SETTING_DEFAULT
+    size = max(8, min(24, size))
+    return round(PREVIEW_FONT_BASE_PX * size / PREVIEW_FONT_SETTING_DEFAULT, 2)
+
+
 def render_document(
     text: str,
     embeds: Mapping[int, Embed] | None = None,
@@ -663,6 +684,7 @@ def render_document(
     body_cache: BodyCache | None = None,
     cache_context: object = None,
     pending_media: set[int] | None = None,
+    font_size: int | None = None,
 ) -> str:
     if body_cache is not None:
         body = body_cache.render(
@@ -676,13 +698,14 @@ def render_document(
     math = has_math(text)
     math_css = _inline_katex_css() if math else ""
     math_js = _inline_katex_js() if math else ""
+    preview_px = preview_font_px(font_size)
     return f"""<!doctype html>
 <html><head><meta charset="utf-8">
 <style>{math_css}</style>
 <style>
 :root {{ color-scheme: light; }}
 body {{ margin: 0; padding: 22px 28px; font-family: system-ui, "Noto Sans CJK SC", sans-serif;
-        font-size: 15px; line-height: 1.65; color: #1d1d1d; background: #ffffff; }}
+        font-size: {preview_px:g}px; line-height: 1.65; color: #1d1d1d; background: #ffffff; }}
 article {{ max-width: 860px; margin: 0 auto; }}
 article > * {{ content-visibility: auto; contain-intrinsic-size: auto 140px; }}
 h1, h2, h3, h4 {{ line-height: 1.25; margin: 1.2em 0 0.55em; }}
@@ -771,6 +794,11 @@ a {{ color: #2767b1; }}
 <body><article>{body}</article>
 <script>{math_js}</script>
 <script>
+window.__categorySetFontSize = function (px) {{
+  if (typeof px === 'number' && isFinite(px) && px > 0) {{
+    document.body.style.fontSize = px + 'px';
+  }}
+}};
 window.__multaeInitPreview = function () {{
   document.querySelectorAll('[data-tex]').forEach(function (el) {{
     var display = el.classList.contains('math-display');
