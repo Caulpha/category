@@ -764,30 +764,47 @@ def main() -> int:
                     view._source_buffer.get_end_iter(),
                     True,
                 ) == before_child, "tree add top undo restores the document")
-            if tree is not None and len(tree._blocks()) >= 2:
-                tree._select(tree._blocks()[1])
-                check(tree.selected_block() is tree._blocks()[1],
+            if tree is not None and len(tree._blocks()) >= 4:
+                blocks = list(tree._blocks())
+                first, second, third, fourth = blocks[:4]
+                tree._select_tree(second)
+                check(tree.selected_block() is second,
                       "tree view selects a block")
-                before_card = tree._cards.get_first_child()
-                before_paths = tuple(tree._compare_paths)
-                tree._select_tree(tree._blocks()[0])
-                check(tree._cards.get_first_child() is before_card,
-                      "tree click does not rebuild comparison columns")
-                check(tuple(tree._compare_paths) == before_paths,
-                      "tree click does not replace comparison columns")
-                check(tree.selected_block() is tree._blocks()[0],
-                      "tree click selects the row without switching columns")
-                tree.add_compare(tree._blocks()[2])
-                check(len(tree._compare_paths) == 2,
+                check(tuple(tree._compare_paths) == (second.path,),
+                      "tree click replaces the current comparison column")
+                tree.add_compare(third)
+                check(tuple(tree._compare_paths) == (second.path, third.path),
                       "tree right-click add creates a second comparison column")
                 check(isinstance(tree._cards.get_first_child(), Gtk.Paned),
                       "multiple comparison columns use resizable panes")
+                tree._select_card(second)
+                check(tree._browse_index == 0,
+                      "clicking a card makes its column current")
+                check(tree._title.get_text() == "2 个对比栏 · 当前 #1",
+                      "the comparison header names the current column")
+                tree._select_tree(fourth)
+                check(tuple(tree._compare_paths) == (fourth.path, third.path),
+                      "tree click replaces only the current comparison column")
+                check(tree.selected_block() is fourth,
+                      "the replaced block becomes the current browse block")
+                check(tree._title.get_text() == "2 个对比栏 · 当前 #1",
+                      "replacing a column keeps it current")
+                before_existing = tree._card_widgets[third.path]
+                tree._select_tree(third)
+                check(tree._browse_index == 1,
+                      "clicking a displayed block makes its column current")
+                check(tree._title.get_text() == "2 个对比栏 · 当前 #2",
+                      "clicking a displayed block moves the current marker")
+                check(tuple(tree._compare_paths) == (fourth.path, third.path),
+                      "clicking a displayed block does not duplicate a column")
+                check(tree._card_widgets[third.path] is before_existing,
+                      "clicking a displayed block does not reload its card")
                 before_remove = view._source_buffer.get_text(
                     view._source_buffer.get_start_iter(),
                     view._source_buffer.get_end_iter(),
                     True,
                 )
-                tree.remove_compare(tree._blocks()[2])
+                tree.remove_compare(third)
                 check(len(tree._compare_paths) == 1,
                       "tree close button removes a comparison column")
                 check(view._source_buffer.get_text(

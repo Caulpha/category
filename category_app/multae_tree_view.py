@@ -583,6 +583,7 @@ class MultaeTreeView(Gtk.Box):
         self._selected_path: tuple[int, ...] | None = None
         self._editing_path: tuple[int, ...] | None = None
         self._compare_paths: list[tuple[int, ...]] = []
+        self._browse_index = 0
         self._compare_initialized = False
         self._split_positions: list[int] = []
         self._card_widgets: dict[tuple[int, ...], _BlockCard] = {}
@@ -662,9 +663,10 @@ class MultaeTreeView(Gtk.Box):
         selected = None
         if old_selected is not None:
             selected = document.find_by_path(old_selected)
-        if selected is None and self._compare_paths:
-            selected = document.find_by_path(self._compare_paths[0])
-        if selected is None and document.blocks:
+        if self._compare_paths:
+            if selected is None or selected.path not in self._compare_paths:
+                selected = document.find_by_path(self._compare_paths[0])
+        elif selected is None and document.blocks:
             selected = document.blocks[0]
         self._select(selected)
 
@@ -688,6 +690,8 @@ class MultaeTreeView(Gtk.Box):
         if self._editing_path is not None and self._editing_path != new_path:
             self._editing_path = None
         self._selected_path = new_path
+        if new_path is not None and new_path in self._compare_paths:
+            self._browse_index = self._compare_paths.index(new_path)
         self._list.set_current(block)
         if block is not None:
             self._title.set_text(
@@ -706,31 +710,53 @@ class MultaeTreeView(Gtk.Box):
         if self._editing_path is not None:
             return
         self._selected_path = block.path
+        self._browse_index = self._compare_paths.index(block.path)
         self._list.set_current(block)
-        self._title.set_text(
-            f"块 {self._index_of(block) + 1} / {len(self._blocks())}"
-        )
+        self._update_compare_title()
         self._status(f"已选择块：{block.title}")
         for path, card in self._card_widgets.items():
             card.set_current(path == self._selected_path)
 
     def _select_tree(self, block: Block) -> None:
-        """Select a block from the tree without touching comparison columns.
+        """Browse *block* in the current comparison column.
 
-        The columns are a user-managed set: browsing the tree must not replace
-        a column or reload its WebView.  Only the current-card highlight moves,
-        and only when the block is already displayed.
+        The comparison set always has one current column.  Selecting a block
+        already on display makes its column current; selecting any other block
+        replaces the current column's content.  Other columns stay untouched.
         """
 
         self._list.set_current(block)
         self._status(f"已选择块：{block.title}")
         if self._editing_path is not None:
-            # Leave the editor and its card structure untouched while editing;
-            # selecting another tree row only moves the tree highlight.
+            # Do not discard an in-progress card edit.
+            self._list.set_current(self.selected_block())
             return
         self._selected_path = block.path
+        if not self._compare_paths:
+            self._compare_paths = [block.path]
+            self._compare_initialized = True
+            self._browse_index = 0
+            self._render_cards()
+            return
+        try:
+            self._browse_index = self._compare_paths.index(block.path)
+        except ValueError:
+            self._browse_index = max(0, min(self._browse_index, len(self._compare_paths) - 1))
+            self._compare_paths[self._browse_index] = block.path
+            self._render_cards()
+            return
+        self._update_compare_title()
         for path, card in self._card_widgets.items():
             card.set_current(path == self._selected_path)
+
+    def _update_compare_title(self) -> None:
+        if not self._compare_paths:
+            self._title.set_text("块视图")
+            return
+        index = min(max(self._browse_index, 0), len(self._compare_paths) - 1)
+        self._title.set_text(
+            f"{len(self._compare_paths)} 个对比栏 · 当前 #{index + 1}"
+        )
 
     def _begin_edit(self, block: Block) -> None:
         if self._on_apply is None:
@@ -799,10 +825,14 @@ class MultaeTreeView(Gtk.Box):
         if block.path not in self._compare_paths:
             return
         self._compare_paths = [p for p in self._compare_paths if p != block.path]
-        if self._selected_path == block.path:
+        if self._selected_path == block.path or self._selected_path not in self._compare_paths:
             self._selected_path = (
                 self._compare_paths[0] if self._compare_paths else None
             )
+        if self._selected_path in self._compare_paths:
+            self._browse_index = self._compare_paths.index(self._selected_path)
+        else:
+            self._browse_index = 0
         self._editing_path = None
         selected = self.selected_block()
         self._list.set_current(selected)
@@ -1003,7 +1033,7 @@ class MultaeTreeView(Gtk.Box):
         if not blocks:
             self._title.set_text("块视图")
             return
-        self._title.set_text(f"{len(blocks)} 个对比栏")
+        self._update_compare_title()
 
         def build(index: int) -> Gtk.Widget:
             card = self._build_card(blocks[index])
