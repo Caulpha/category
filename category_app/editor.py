@@ -56,6 +56,7 @@ class CarpeEditor(Gtk.Box):
         self.dirty = False
         self._draft_timer: int | None = None
         self._preview_timer: int | None = None
+        self._split_position = 420
         self._saved_text = ""
         self._read_file()
         self._build()
@@ -157,6 +158,7 @@ class CarpeEditor(Gtk.Box):
         preview_scroller.set_hexpand(True)
         preview_scroller.set_vexpand(True)
         preview_scroller.set_min_content_width(280)
+        self.preview_scroller = preview_scroller
 
         self.split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         self.split.set_wide_handle(False)
@@ -186,6 +188,10 @@ class CarpeEditor(Gtk.Box):
         self.expand_button.set_tooltip_text("显示 Markdown 原文")
         self.expand_button.connect("clicked", lambda _b: self._toggle_source())
         toolbar.append(self.expand_button)
+        self.preview_button = Gtk.Button(label="收起预览")
+        self.preview_button.set_tooltip_text("隐藏 Markdown 预览")
+        self.preview_button.connect("clicked", lambda _b: self._toggle_preview())
+        toolbar.append(self.preview_button)
         save_btn = Gtk.Button(label="保存")
         save_btn.set_tooltip_text("保存（Ctrl+S）")
         save_btn.connect("clicked", lambda _b: self.save())
@@ -346,13 +352,45 @@ class CarpeEditor(Gtk.Box):
 
     def _toggle_source(self) -> None:
         visible = not self.source_scroller.get_visible()
+        if not visible:
+            self._remember_split()
+        if not visible and not self.preview_scroller.get_visible():
+            self.preview_scroller.set_visible(True)
         self.source_scroller.set_visible(visible)
-        self.expand_button.set_label("收起编辑" if visible else "展开编辑")
+        self._apply_pane_state(focus_source=visible)
+
+    def _toggle_preview(self) -> None:
+        visible = not self.preview_scroller.get_visible()
+        if not visible:
+            self._remember_split()
+        focus_source = False
+        if not visible and not self.source_scroller.get_visible():
+            self.source_scroller.set_visible(True)
+            focus_source = True
+        self.preview_scroller.set_visible(visible)
+        self._apply_pane_state(focus_source=focus_source)
+
+    def _remember_split(self) -> None:
+        if not self.source_scroller.get_visible() or not self.preview_scroller.get_visible():
+            return
+        position = self.split.get_position()
+        if position > 0:
+            self._split_position = position
+
+    def _apply_pane_state(self, *, focus_source: bool = False) -> None:
+        source = self.source_scroller.get_visible()
+        preview = self.preview_scroller.get_visible()
+        if source and preview:
+            self.split.set_position(self._split_position)
+        self.expand_button.set_label("收起编辑" if source else "展开编辑")
         self.expand_button.set_tooltip_text(
-            "隐藏 Markdown 原文" if visible else "显示 Markdown 原文"
+            "隐藏 Markdown 原文" if source else "显示 Markdown 原文"
         )
-        if visible:
-            self.split.set_position(420)
+        self.preview_button.set_label("收起预览" if preview else "展开预览")
+        self.preview_button.set_tooltip_text(
+            "隐藏 Markdown 预览" if preview else "显示 Markdown 预览"
+        )
+        if focus_source:
             self.view.grab_focus()
 
     def _on_preview_map(self, _view) -> None:

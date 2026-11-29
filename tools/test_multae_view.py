@@ -461,6 +461,9 @@ def main() -> int:
             check(view._expand_button is not None
                   and view._expand_button.get_label() == "展开编辑",
                   "editor expand button starts collapsed")
+            check(view._preview_button is not None
+                  and view._preview_button.get_label() == "收起预览",
+                  "preview collapse button starts visible")
             check(view._save_button is not None and view._save_button.get_visible(),
                   "save button stays in toolbar")
             check(view._outline_button is not None
@@ -488,6 +491,8 @@ def main() -> int:
                   "Tree shows the block list")
             check(not view._expand_button.get_sensitive(),
                   "Tree disables the editor expand button")
+            check(not view._preview_button.get_sensitive(),
+                  "Tree disables the preview collapse button")
             view._outline_button.set_active(True)
             check(view._view_stack.get_visible_child_name() == "document",
                   "outline mode restores the document view")
@@ -500,6 +505,8 @@ def main() -> int:
                   "outline mode keeps the block list available")
             check(view._expand_button.get_sensitive(),
                   "outline mode enables the editor expand button")
+            check(view._preview_button.get_sensitive(),
+                  "outline mode enables the preview collapse button")
             view._expand_button.emit("clicked")
             check(view._editor_panel.get_visible(),
                   "editor expands beside preview")
@@ -508,6 +515,20 @@ def main() -> int:
                   "preview remains visible while editing")
             check(view._expand_button.get_label() == "收起编辑",
                   "expand button switches label")
+            view._preview_button.emit("clicked")
+            check(not view._preview_panel.get_visible(),
+                  "preview folds away")
+            check(view._editor_panel.get_visible(),
+                  "editor remains after collapsing preview")
+            check(view._preview_button.get_label() == "展开预览",
+                  "preview button switches label")
+            view._preview_button.emit("clicked")
+            check(view._preview_panel.get_visible(),
+                  "preview expands again")
+            check(view._editor_panel.get_visible(),
+                  "editor remains beside restored preview")
+            check(view._preview_button.get_label() == "收起预览",
+                  "preview button restores label")
             view._expand_button.emit("clicked")
             check(not view._editor_panel.get_visible(),
                   "editor folds away")
@@ -1040,8 +1061,24 @@ def main() -> int:
             carpe = carpe_tab["editor"]
             check(isinstance(carpe, CarpeEditor), "carpe editor class")
             check(not carpe.source_scroller.get_visible(), "carpe source starts collapsed")
+            check(carpe.preview_scroller.get_visible(), "carpe preview starts visible")
+            check(carpe.preview_button.get_label() == "收起预览",
+                  "carpe preview collapse button starts visible")
+            carpe._toggle_preview()
+            check(not carpe.preview_scroller.get_visible(), "carpe preview collapses")
+            check(carpe.source_scroller.get_visible(),
+                  "carpe source appears when preview is collapsed")
+            check(carpe.preview_button.get_label() == "展开预览",
+                  "carpe preview button switches label")
+            carpe._toggle_source()
+            check(not carpe.source_scroller.get_visible(),
+                  "carpe source collapses back to reading")
+            check(carpe.preview_scroller.get_visible(),
+                  "carpe preview returns when source is collapsed")
             carpe._toggle_source()
             check(carpe.source_scroller.get_visible(), "carpe source expands")
+            check(carpe.preview_scroller.get_visible(),
+                  "carpe preview remains beside expanded source")
             for index, tab in list(enumerate(window.tabs)):
                 if tab.get("editor_path") == str(sample_carpe.resolve()):
                     window._close_tab_now(index)

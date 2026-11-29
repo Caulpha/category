@@ -255,6 +255,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self._editor_panel: Gtk.Widget | None = None
         self._preview_panel: Gtk.Widget | None = None
         self._expand_button: Gtk.Button | None = None
+        self._preview_button: Gtk.Button | None = None
         self._outline_button: Gtk.ToggleButton | None = None
         self._tree_button: Gtk.ToggleButton | None = None
         self._view_mode = "outline"
@@ -262,6 +263,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self._tree_view: MultaeTreeView | None = None
         self._view_stack: Gtk.Stack | None = None
         self._editor_expanded = False
+        self._preview_expanded = True
         self._split_position = 380
         self._outline_panel: OutlinePanel | None = None
         self._outline: Outline | None = None
@@ -326,12 +328,13 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
 
     # -- construction -------------------------------------------------
     def _build_toolbar(self) -> None:
+        toolbar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        toolbar.add_css_class("multae-toolbar")
+        toolbar.set_margin_start(8)
+        toolbar.set_margin_end(8)
+        toolbar.set_margin_top(6)
+        toolbar.set_margin_bottom(6)
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        bar.add_css_class("multae-toolbar")
-        bar.set_margin_start(8)
-        bar.set_margin_end(8)
-        bar.set_margin_top(6)
-        bar.set_margin_bottom(6)
         self._outline_button = Gtk.ToggleButton(label="目录")
         self._outline_button.add_css_class("flat")
         self._outline_button.set_active(True)
@@ -354,7 +357,9 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         )
         self._auto_check.connect("toggled", self._on_auto_preview_toggled)
         bar.append(self._auto_check)
-        self._refresh_button = Gtk.Button(label="刷新预览")
+        self._refresh_button = Gtk.Button()
+        self._refresh_button.set_icon_name("view-refresh-symbolic")
+        self._refresh_button.set_tooltip_text("刷新预览")
         self._refresh_button.connect("clicked", lambda _b: self._refresh_all_previews())
         bar.append(self._refresh_button)
         self._proxy_spinner = Gtk.Spinner()
@@ -369,17 +374,28 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self._status.set_hexpand(True)
         self._status.set_ellipsize(Pango.EllipsizeMode.END)
         bar.append(self._status)
+
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        actions.set_halign(Gtk.Align.END)
         self._expand_button = Gtk.Button(label="展开编辑")
         self._expand_button.set_tooltip_text("显示正文编辑区")
         self._expand_button.connect(
             "clicked", lambda _b: self._toggle_editor_expanded()
         )
-        bar.append(self._expand_button)
+        actions.append(self._expand_button)
+        self._preview_button = Gtk.Button(label="收起预览")
+        self._preview_button.set_tooltip_text("隐藏预览区")
+        self._preview_button.connect(
+            "clicked", lambda _b: self._toggle_preview_expanded()
+        )
+        actions.append(self._preview_button)
         self._save_button = Gtk.Button(label="保存")
         self._save_button.add_css_class("suggested-action")
         self._save_button.connect("clicked", lambda _b: self._save_text())
-        bar.append(self._save_button)
-        self._content.append(bar)
+        actions.append(self._save_button)
+        toolbar.append(bar)
+        toolbar.append(actions)
+        self._content.append(toolbar)
 
     def _build_body(self) -> None:
         paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
@@ -615,25 +631,63 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         if self._paned is None or self._editor_panel is None:
             return
         expanded = not self._editor_expanded
-        if expanded:
-            self._editor_panel.set_visible(True)
+        if not expanded:
+            self._remember_split()
+        if not expanded and not self._preview_expanded:
+            self._preview_expanded = True
+        self._editor_expanded = expanded
+        self._apply_pane_state(focus_editor=expanded)
+
+    def _toggle_preview_expanded(self) -> None:
+        """Show the preview beside the editor, or fold it away."""
+        if self._paned is None or self._preview_panel is None:
+            return
+        expanded = not self._preview_expanded
+        if not expanded:
+            self._remember_split()
+        focus_editor = False
+        if not expanded and not self._editor_expanded:
+            self._editor_expanded = True
+            focus_editor = True
+        self._preview_expanded = expanded
+        self._apply_pane_state(focus_editor=focus_editor)
+
+    def _remember_split(self) -> None:
+        if self._paned is None or not self._editor_expanded or not self._preview_expanded:
+            return
+        position = self._paned.get_position()
+        if position > 0:
+            self._split_position = position
+
+    def _apply_pane_state(self, *, focus_editor: bool = False) -> None:
+        if (
+            self._paned is None
+            or self._editor_panel is None
+            or self._preview_panel is None
+        ):
+            return
+        if self._editor_expanded and self._preview_expanded:
             if self._split_position > 0:
                 self._paned.set_position(self._split_position)
-            if self._expand_button is not None:
-                self._expand_button.set_label("收起编辑")
-                self._expand_button.set_tooltip_text("隐藏正文编辑区")
-        else:
-            position = self._paned.get_position()
-            if position > 0:
-                self._split_position = position
-            self._editor_panel.set_visible(False)
-            if self._expand_button is not None:
-                self._expand_button.set_label("展开编辑")
-                self._expand_button.set_tooltip_text("显示正文编辑区")
-        self._editor_expanded = expanded
+        self._editor_panel.set_visible(self._editor_expanded)
+        self._preview_panel.set_visible(self._preview_expanded)
+        if self._expand_button is not None:
+            self._expand_button.set_label(
+                "收起编辑" if self._editor_expanded else "展开编辑"
+            )
+            self._expand_button.set_tooltip_text(
+                "隐藏正文编辑区" if self._editor_expanded else "显示正文编辑区"
+            )
+        if self._preview_button is not None:
+            self._preview_button.set_label(
+                "收起预览" if self._preview_expanded else "展开预览"
+            )
+            self._preview_button.set_tooltip_text(
+                "隐藏预览区" if self._preview_expanded else "显示预览区"
+            )
         if getattr(self.app.config, "vim_mode", False):
-            self._vim_status.set_visible(expanded)
-        if expanded and self._text_view is not None:
+            self._vim_status.set_visible(self._editor_expanded)
+        if focus_editor and self._text_view is not None:
             self._text_view.grab_focus()
 
     def _build_preview_panel(self) -> Gtk.Widget:
@@ -1035,11 +1089,15 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             self._outline_panel.set_visible(False)
             if self._expand_button is not None:
                 self._expand_button.set_sensitive(False)
+            if self._preview_button is not None:
+                self._preview_button.set_sensitive(False)
             return
         self._view_stack.set_visible_child_name("document")
         self._outline_panel.set_visible(True)
         if self._expand_button is not None:
             self._expand_button.set_sensitive(True)
+        if self._preview_button is not None:
+            self._preview_button.set_sensitive(True)
 
     def _render_block_html(self, text: str) -> str:
         if not text.strip():
