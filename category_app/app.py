@@ -307,6 +307,7 @@ class Window(
             self.status.set_text(f"插件加载失败（{len(failures)}）：{detail}")
         elif loaded:
             self.status.set_text(f"已加载 {len(loaded)} 个插件")
+        self.refresh_plugin_pages()
 
     def _build_plugin_page(
         self, page_id: str

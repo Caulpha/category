@@ -57,7 +57,9 @@ From the Category checkout:
 .venv/bin/pip install -e plugins/simple_todo
 ```
 
-Restart Category. `Ctrl+K` →「打开插件页面：Simple Todo」opens the page.
+Restart Category. Open the plugin page from the left sidebar's plugin icon
+(the puzzle-piece button), or use `Ctrl+K` →「打开插件页面：Simple Todo」. The
+left plugin page lists every installed plugin page with an「打开」button.
 
 To remove it:
 

@@ -51,7 +51,7 @@ class ShellMixin:
         self.tb_left.append(self.btn_search)
         self.btn_plugin = Gtk.ToggleButton(icon_name="application-x-addon-symbolic")
         self.btn_plugin.add_css_class("flat")
-        self.btn_plugin.set_tooltip_text("插件市场")
+        self.btn_plugin.set_tooltip_text("插件")
         self.btn_plugin.set_can_focus(False)
         self.btn_plugin.connect("toggled", lambda b: b.get_active() and self._switch_left("plugin"))
         self.tb_left.append(self.btn_plugin)
@@ -195,14 +195,22 @@ class ShellMixin:
         self.left_stack.add_named(dir_page, "dir")
         self.left_stack.add_named(self._build_search_page(), "search")
         plugin = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        plugin.set_valign(Gtk.Align.CENTER)
-        plugin.set_halign(Gtk.Align.CENTER)
-        ptitle = Gtk.Label(label="插件市场")
-        ptitle.add_css_class("title-3")
-        phint = Gtk.Label(label="暂空")
-        phint.add_css_class("dim-label")
-        plugin.append(ptitle)
-        plugin.append(phint)
+        plugin.set_margin_top(10)
+        plugin.set_margin_bottom(10)
+        plugin.set_margin_start(10)
+        plugin.set_margin_end(10)
+        self.plugin_page_status = Gtk.Label(xalign=0)
+        self.plugin_page_status.add_css_class("dim-label")
+        self.plugin_page_status.set_wrap(True)
+        plugin.append(self.plugin_page_status)
+        plugin_scroll = Gtk.ScrolledWindow()
+        plugin_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        plugin_scroll.set_vexpand(True)
+        self.plugin_page_list = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL, spacing=4
+        )
+        plugin_scroll.set_child(self.plugin_page_list)
+        plugin.append(plugin_scroll)
         self.left_stack.add_named(plugin, "plugin")
         left.append(self.left_stack)
         self.status = Gtk.Label(xalign=0)
@@ -492,13 +500,82 @@ class ShellMixin:
         except Exception as exc:
             self.status.set_text(f"更新右栏详情失败：{exc}")
 
+    def refresh_plugin_pages(self) -> None:
+        """Rebuild the installed-plugin page list from the plugin manager."""
+        if not hasattr(self, "plugin_page_list"):
+            return
+        child = self.plugin_page_list.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.plugin_page_list.remove(child)
+            child = nxt
+
+        manager = getattr(self, "_plugin_manager", None)
+        pages = manager.pages.all() if manager is not None else []
+        failures = manager.failures if manager is not None else []
+        if pages:
+            text = f"已安装 {len(pages)} 个插件页面"
+            if failures:
+                text += f"；{len(failures)} 个插件加载失败"
+            self.plugin_page_status.set_text(text)
+        elif failures:
+            self.plugin_page_status.set_text(
+                f"没有可用的插件页面；{len(failures)} 个插件加载失败"
+            )
+        else:
+            self.plugin_page_status.set_text("没有可用的插件页面")
+
+        if not pages:
+            empty = Gtk.Label(
+                label="把插件安装到当前虚拟环境后，重启 Category 即可在这里打开。",
+                xalign=0,
+            )
+            empty.add_css_class("dim-label")
+            empty.set_wrap(True)
+            empty.set_margin_top(6)
+            self.plugin_page_list.append(empty)
+
+        for spec in pages:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            row.add_css_class("card")
+            row.set_margin_top(2)
+            row.set_margin_bottom(2)
+            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            text.set_hexpand(True)
+            title = Gtk.Label(label=spec.title, xalign=0)
+            title.add_css_class("heading")
+            meta = Gtk.Label(label=spec.plugin_name, xalign=0)
+            meta.add_css_class("dim-label")
+            text.append(title)
+            text.append(meta)
+            open_button = Gtk.Button(label="打开")
+            open_button.set_tooltip_text(f"打开插件页面：{spec.title}")
+            open_button.connect(
+                "clicked",
+                lambda _button, sid=spec.ident: self._open_plugin_page(sid),
+            )
+            row.append(text)
+            row.append(open_button)
+            self.plugin_page_list.append(row)
+
+        for failure in failures:
+            label = Gtk.Label(
+                label=f"{failure.name}: {failure.error}",
+                xalign=0,
+            )
+            label.add_css_class("dim-label")
+            label.set_wrap(True)
+            self.plugin_page_list.append(label)
+
     def _switch_left(self, page: str) -> None:
         if not hasattr(self, "left_stack"):
             return
         if not self.outer.get_start_child().get_visible():
             self._show_left(True)
+        if page == "plugin":
+            self.refresh_plugin_pages()
         self.left_stack.set_visible_child_name(page)
-        self.left_title.set_text({"dir": "目录", "search": "搜索", "plugin": "插件市场"}.get(page, "目录"))
+        self.left_title.set_text({"dir": "目录", "search": "搜索", "plugin": "插件"}.get(page, "目录"))
         self.add_button.set_visible(True)
         self.btn_dir.set_active(page == "dir")
         self.btn_search.set_active(page == "search")

@@ -34,6 +34,7 @@ gi.require_version("WebKit", "6.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, WebKit  # noqa: E402
 
 from category_app.app import App  # noqa: E402
+from category_app.plugin_api import PageSpec  # noqa: E402
 from category_app.multae_tree_view import _BlockEditor  # noqa: E402
 from category_app.page_side import PageSide  # noqa: E402
 def _descendants(widget):
@@ -150,6 +151,37 @@ def main() -> int:
             check(window.add_button.get_visible(),
                   "the add menu stays visible in the search page")
             window._switch_left("dir")
+
+            window._plugin_manager.pages.add(
+                PageSpec(
+                    "harness.page",
+                    "harness",
+                    "插件探针",
+                    lambda _ctx: Gtk.Label(label="plugin probe"),
+                )
+            )
+            window.refresh_plugin_pages()
+            plugin_labels = [
+                widget.get_text()
+                for widget in _descendants(window.plugin_page_list)
+                if isinstance(widget, Gtk.Label)
+            ]
+            check("插件探针" in plugin_labels,
+                  "the plugin page lists installed plugin pages")
+            check(
+                any(
+                    isinstance(widget, Gtk.Button) and widget.get_label() == "打开"
+                    for widget in _descendants(window.plugin_page_list)
+                ),
+                "the plugin page offers an open button",
+            )
+            window.btn_plugin.set_active(True)
+            check(window.left_stack.get_visible_child_name() == "plugin",
+                  "the plugin icon switches to the plugin page")
+            check("已安装" in window.plugin_page_status.get_text(),
+                  "the plugin page reports installed pages")
+            window._switch_left("dir")
+            window.btn_dir.set_active(True)
 
             detail_probe = Gtk.Box()
             window._append_file_tags(
