@@ -497,7 +497,7 @@ class ShellMixin:
             self._show_left(True)
         self.left_stack.set_visible_child_name(page)
         self.left_title.set_text({"dir": "目录", "search": "搜索", "plugin": "插件市场"}.get(page, "目录"))
-        self.add_button.set_visible(page == "dir")
+        self.add_button.set_visible(True)
         self.btn_dir.set_active(page == "dir")
         self.btn_search.set_active(page == "search")
         self.btn_plugin.set_active(page == "plugin")

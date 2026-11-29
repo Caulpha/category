@@ -133,6 +133,13 @@ def main() -> int:
             assert window is not None
             window.config.data.setdefault("editor", {})["vim_mode"] = True
 
+            check(window.add_button.get_visible(),
+                  "the add menu stays visible in the directory page")
+            window._switch_left("search")
+            check(window.add_button.get_visible(),
+                  "the add menu stays visible in the search page")
+            window._switch_left("dir")
+
             detail_probe = Gtk.Box()
             window._append_file_tags(
                 detail_probe,
