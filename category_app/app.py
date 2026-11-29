@@ -268,6 +268,7 @@ class Window(
         )
         self._commands.add(Command("save_current", "保存当前文档", self._save_current, detail="保存当前编辑器或 .multae"))
         self._commands.add(Command("new_file", "新建文件", self._new_file, detail="在当前目录创建文件"))
+        self._commands.add(Command("add_file", "加入文件…", self._add_file_from_disk, detail="复制到默认文件库并登记"))
         self._commands.add(Command("new_dir", "新建目录", self._new_dir, detail="在当前目录创建目录"))
         self._commands.add(Command("import_file", "导入文件…", self._import_dialog, detail="PDF 等文档"))
         self._commands.add(Command("open_settings", "打开设置", self._settings, detail="应用设置"))

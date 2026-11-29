@@ -69,6 +69,7 @@ class ShellMixin:
         for label, handler in (
             ("新建标签 / 关系…", lambda: self._add_dialog()),
             ("新建文件", lambda: self._new_file()),
+            ("加入文件…", lambda: self._add_file_from_disk()),
             ("新建目录", lambda: self._new_dir()),
             ("导入…", lambda: self._import_dialog()),
             ("添加目录…", lambda: self._add_dir()),

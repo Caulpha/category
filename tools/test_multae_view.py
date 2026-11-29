@@ -137,6 +137,15 @@ def main() -> int:
 
             check(window.add_button.get_visible(),
                   "the add menu stays visible in the directory page")
+            add_menu_labels = [
+                widget.get_label()
+                for widget in _descendants(window.add_button.get_popover())
+                if isinstance(widget, Gtk.Button) and widget.get_label()
+            ]
+            check("加入文件…" in add_menu_labels,
+                  "the add menu offers joining a file")
+            check("导入…" in add_menu_labels,
+                  "the add menu offers importing a PDF")
             window._switch_left("search")
             check(window.add_button.get_visible(),
                   "the add menu stays visible in the search page")

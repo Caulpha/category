@@ -14,7 +14,7 @@ from typing import Any, Callable
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gio, Gtk  # noqa: E402
+from gi.repository import GLib, Gio, Gtk  # noqa: E402
 
 from . import actions, db, multae, openers, operations, service  # noqa: E402
 
@@ -247,7 +247,7 @@ class FileActionsMixin:
                 return
             self._confirm(
                 "添加文件",
-                f"这是文件路径，要复制到受管目录并登记吗？\n{path}",
+                f"这是文件路径，要复制到默认文件库并登记吗？\n{path}",
                 lambda: self._adopt_file(path),
             )
             return
@@ -281,26 +281,45 @@ class FileActionsMixin:
             return
         self._register_real_root(path)
 
-    def _adopt_file(self, source: Path) -> None:
-        service.ensure_managed_dirs()
-        dest = service.DEFAULT_DIR / source.name
-        if dest.exists():
-            self._error(f"受管目录里已有同名文件：{dest}")
-            return
-        try:
-            shutil.copy2(source, dest)
-        except OSError as exc:
-            self._error(f"复制失败：{exc}")
-            return
+    def _add_file_from_disk(self) -> None:
+        dialog = Gtk.FileDialog(title="加入文件")
+        dialog.open(self.get_root(), None, self._on_add_file_chosen)
 
-        self._run_operation(
-            lambda: operations.register_file(
-                root_key=service.MANAGED_ROOT,
-                rel_path=Path("default") / source.name,
-                original_name=source.name,
-            ),
-            success=f"已复制并登记：{dest}",
-        )
+    def _on_add_file_chosen(self, dialog, result) -> None:
+        try:
+            selected = dialog.open_finish(result)
+        except GLib.Error as exc:
+            if exc.code in (Gtk.DialogError.CANCELLED, Gtk.DialogError.DISMISSED):
+                return
+            self._error(f"无法打开文件选择框：{exc.message}")
+            return
+        if selected is None:
+            return
+        raw_path = selected.get_path()
+        if not raw_path:
+            self._error("无法读取所选文件路径")
+            return
+        source = Path(raw_path).expanduser()
+        try:
+            resolved = source.resolve()
+            managed = service.MANAGED_ROOT.resolve()
+        except OSError:
+            resolved = source
+            managed = service.MANAGED_ROOT
+        if resolved == managed or managed in resolved.parents:
+            self._error("该文件已在受管目录内，无需再加入")
+            return
+        self._adopt_file(resolved, open_after=True)
+
+    def _adopt_file(self, source: Path, *, open_after: bool = False) -> None:
+        try:
+            file_id = operations.copy_file_to_library(source)
+        except Exception as exc:
+            self._error(str(exc))
+            return
+        self._after_write(f"已加入默认文件库：{source.name}")
+        if open_after:
+            self._open_file(file_id)
 
     def _register(self, entry: dict[str, Any]) -> None:
         default = entry["name"]

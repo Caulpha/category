@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
@@ -409,3 +410,77 @@ def test_relocate_directory_rewrites_only_managed_prefix(monkeypatch):
         (2, "/new-root", "new/place/sub/b.md"),
     ]
     assert recorder.entered == recorder.exited == 1
+
+
+def test_copy_file_to_library_copies_and_registers(tmp_path):
+    root = tmp_path / "file"
+    target = root / "default"
+    source = tmp_path / "note.txt"
+    source.write_text("hello\n", encoding="utf-8")
+    calls: dict[str, object] = {}
+
+    def fake_register(**kwargs):
+        calls.update(kwargs)
+        return 42
+
+    assert operations.copy_file_to_library(
+        source,
+        destination_dir=target,
+        root_key=root,
+        register=fake_register,
+    ) == 42
+    assert (target / "note.txt").read_text(encoding="utf-8") == "hello\n"
+    assert calls == {
+        "root_key": root,
+        "rel_path": Path("default/note.txt"),
+        "original_name": "note.txt",
+        "mime": "text/plain",
+    }
+    assert not list(target.glob(".*.adding"))
+
+
+def test_copy_file_to_library_removes_copy_when_registration_fails(tmp_path):
+    root = tmp_path / "file"
+    target = root / "default"
+    source = tmp_path / "broken.bin"
+    source.write_bytes(b"data")
+
+    def fail(**_kwargs):
+        raise RuntimeError("database down")
+
+    with pytest.raises(RuntimeError, match="database down"):
+        operations.copy_file_to_library(
+            source,
+            destination_dir=target,
+            root_key=root,
+            register=fail,
+        )
+
+    assert not (target / "broken.bin").exists()
+    assert not list(target.glob(".*.adding"))
+
+
+def test_copy_file_to_library_rejects_an_existing_name(tmp_path):
+    root = tmp_path / "file"
+    target = root / "default"
+    target.mkdir(parents=True)
+    existing = target / "note.txt"
+    existing.write_text("old\n", encoding="utf-8")
+    source = tmp_path / "note.txt"
+    source.write_text("new\n", encoding="utf-8")
+
+    with pytest.raises(actions.ActionError, match="同名"):
+        operations.copy_file_to_library(
+            source,
+            destination_dir=target,
+            root_key=root,
+            register=lambda **_kwargs: 1,
+        )
+
+    assert existing.read_text(encoding="utf-8") == "old\n"
+    assert not list(target.glob(".*.adding"))
+
+
+def test_copy_file_to_library_rejects_a_directory(tmp_path):
+    with pytest.raises(actions.ActionError, match="不是文件"):
+        operations.copy_file_to_library(tmp_path, destination_dir=tmp_path / "default")

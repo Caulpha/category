@@ -6,8 +6,10 @@ decide the order of writes.  Read-only lookups may still use ``db.connect``.
 
 from __future__ import annotations
 
+import os
 import shutil
 import threading
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -65,6 +67,67 @@ def register_file(
             sha256=sha256,
             tag_ids=ids,
         )
+
+
+def copy_file_to_library(
+    source: str | Path,
+    *,
+    destination_dir: str | Path | None = None,
+    root_key: str | Path | None = None,
+    register: Callable[..., int] = register_file,
+) -> int:
+    """Copy one external file into the default library and register it.
+
+    The copy is staged under a hidden name and renamed into place before the
+    database row is written.  If registration fails, both the staged copy and
+    the final path are removed so the library never keeps an unregistered
+    file from this action.
+    """
+
+    src = Path(source).expanduser()
+    if not src.is_file():
+        raise actions.ActionError(f"不是文件：{src}")
+    target_dir = (
+        Path(destination_dir).expanduser() if destination_dir else service.DEFAULT_DIR
+    )
+    root = Path(root_key).expanduser() if root_key else service.MANAGED_ROOT
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise actions.ActionError(f"无法创建默认文件库：{exc}") from exc
+    destination = target_dir / src.name
+    if destination.exists():
+        raise actions.ActionError(f"默认文件库中已有同名文件：{destination}")
+    try:
+        rel_path = destination.relative_to(root)
+    except ValueError as exc:
+        raise actions.ActionError("默认文件库不在受管根内") from exc
+
+    staged = target_dir / f".{src.name}.{uuid.uuid4().hex}.adding"
+    placed = False
+    try:
+        shutil.copy2(src, staged)
+        os.replace(staged, destination)
+        placed = True
+        return int(
+            register(
+                root_key=root,
+                rel_path=rel_path,
+                original_name=src.name,
+                mime=actions.guess_mime(src.name),
+            )
+        )
+    except Exception:
+        try:
+            staged.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if placed:
+            try:
+                destination.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
 
 def register_tree(root: str | Path) -> dict[str, Any]:
