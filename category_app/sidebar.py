@@ -122,7 +122,7 @@ class SidebarMixin:
             return
         try:
             with db.connect() as conn:
-                data = service.list_dir(conn, path)
+                data = service.list_dir(conn, path, root=self._root_for(path))
         except Exception as exc:
             note = Gtk.ListBoxRow()
             note.set_activatable(False)
