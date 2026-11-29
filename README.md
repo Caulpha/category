@@ -81,7 +81,9 @@ python3 -m category_app.app --multae book.multae
 
 ## PDF 导入
 
-`tools/pdf_to_multae.py` 把 PDF 转成 category 的 `.multae`：文字用 `pdftotext -raw` 提取并整理成 Markdown；内嵌图片用 `pdfimages` 提取、按 SHA256 去重后作为 MEDIA packet 按阅读顺序插入正文，标签使用全局「图 N」，不写页码标记。第一页的 affiliation、correspondence、proceedings/copyright、代码链接和 arXiv 元数据会汇总到开头的「出版与脚注信息」段，不再散落在正文中间。
+左栏添加按键的「导入…」（命令面板中为「导入文件…」）可以导入 PDF：选择文件后自动识别并推荐「论文 PDF」或「一般 PDF」模板，可调整是否提取图片、输出文件名和附加标签；转换在后台执行，成功后写入受管 `file/`、登记并打开生成的 `.multae`。目标文件已存在、PDF 没有文字层或缺少 poppler 时会保留对话框并给出错误，不会留下半成品。
+
+命令行入口仍然可用。`tools/pdf_to_multae.py`（兼容入口，核心在 `category_app/pdf_to_multae.py`）把 PDF 转成 category 的 `.multae`：文字用 `pdftotext -raw` 提取并整理成 Markdown；内嵌图片用 `pdfimages` 提取、按 SHA256 去重后作为 MEDIA packet 按阅读顺序插入正文，标签使用全局「图 N」，不写页码标记。第一页的 affiliation、correspondence、proceedings/copyright、代码链接和 arXiv 元数据会汇总到开头的「出版与脚注信息」段，不再散落在正文中间。
 
 ```bash
 # 输出到 PDF 同目录

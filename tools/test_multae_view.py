@@ -168,6 +168,15 @@ def main() -> int:
                 for widget in _descendants(detail_probe)
             ), "the detail pane can create a tag from the input")
 
+            window._import_dialog()
+            check(window._import_window is not None, "the import dialog opens")
+            check(window._import_template.get_model().get_n_items() == 2,
+                  "the import dialog offers PDF templates")
+            window._import_source.set_text("/tmp/import-sample.pdf")
+            check(window._import_output.get_text() == "import-sample.multae",
+                  "the import dialog derives the output name")
+            window._import_window.close()
+
             window._open_multae(empty)
             tab = next(t for t in window.tabs if t.get("multae_path") == str(empty.resolve()))
             view = tab["multae"]

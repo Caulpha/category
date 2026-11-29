@@ -1,13 +1,8 @@
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
-TOOLS = Path(__file__).resolve().parents[1] / "tools"
-if str(TOOLS) not in sys.path:
-    sys.path.insert(0, str(TOOLS))
-
-import pdf_to_multae as pdf  # noqa: E402
+from category_app import pdf_to_multae as pdf
 
 
 def test_heading_detection_is_conservative() -> None:

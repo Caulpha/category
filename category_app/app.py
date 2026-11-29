@@ -31,6 +31,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib, Gio, Gdk, GObject, Pango  # noqa: E402
 
 from . import config as cfg  # noqa: E402
+from .import_ui import ImportMixin  # noqa: E402
 from . import actions, backup, db, history, openers, operations, search_results, semantic, service  # noqa: E402
 from .command_palette import CommandPalette  # noqa: E402
 from .commands import Command, CommandRegistry  # noqa: E402
@@ -110,6 +111,7 @@ class Window(
     PagesMixin,
     SettingsPageMixin,
     FileActionsMixin,
+    ImportMixin,
     DialogsMixin,
     DirectoryActionsMixin,
     MenusMixin,
@@ -267,6 +269,7 @@ class Window(
         self._commands.add(Command("save_current", "保存当前文档", self._save_current, detail="保存当前编辑器或 .multae"))
         self._commands.add(Command("new_file", "新建文件", self._new_file, detail="在当前目录创建文件"))
         self._commands.add(Command("new_dir", "新建目录", self._new_dir, detail="在当前目录创建目录"))
+        self._commands.add(Command("import_file", "导入文件…", self._import_dialog, detail="PDF 等文档"))
         self._commands.add(Command("open_settings", "打开设置", self._settings, detail="应用设置"))
         self._commands.add(Command("focus_search", "聚焦搜索", self._focus_search, detail="切换到搜索页"))
         self._commands.add(Command("toggle_left", "收起/展开左栏", self._toggle_left, detail="目录侧栏"))
