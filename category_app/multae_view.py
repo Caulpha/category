@@ -408,6 +408,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self._view_stack.add_named(paned, "document")
         self._tree_view = MultaeTreeView(
             render_html=self._render_block_html,
+            web_context=self._web_context,
             status=self._set_status,
             on_apply=self._apply_tree_text,
         )

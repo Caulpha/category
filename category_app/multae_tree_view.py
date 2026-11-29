@@ -441,6 +441,7 @@ class _BlockCard(Gtk.Box):
         *,
         current: bool,
         render_html: Callable[[str], str],
+        web_context: WebKit.WebContext | None = None,
         on_select: Callable[[Block], None] | None = None,
         on_edit: Callable[[Block], None] | None = None,
         on_remove: Callable[[Block], None] | None = None,
@@ -518,7 +519,11 @@ class _BlockCard(Gtk.Box):
             _gi.require_version("WebKit", "6.0")
             from gi.repository import WebKit
 
-            view = WebKit.WebView()
+            view = (
+                WebKit.WebView(web_context=web_context)
+                if web_context is not None
+                else WebKit.WebView()
+            )
             view.set_hexpand(True)
             view.set_vexpand(True)
             view.set_size_request(-1, 260)
@@ -571,12 +576,14 @@ class MultaeTreeView(Gtk.Box):
         self,
         *,
         render_html: Callable[[str], str],
+        web_context: WebKit.WebContext | None = None,
         status: Callable[[str], None] | None = None,
         on_apply: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.add_css_class("multae-tree")
         self._render_html = render_html
+        self._web_context = web_context
         self._status_callback = status
         self._on_apply = on_apply
         self._document: BlockTree | None = None
@@ -1009,6 +1016,7 @@ class MultaeTreeView(Gtk.Box):
             block,
             current=current,
             render_html=self._render_html,
+            web_context=self._web_context,
             on_select=self._select_card,
             on_edit=self._begin_edit if editable else None,
             on_remove=self.remove_compare,

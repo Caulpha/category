@@ -30,7 +30,8 @@ os.environ["CATEGORY_GUI_APP_ID"] = f"local.category.multaeview.t{os.getpid():x}
 
 gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+gi.require_version("WebKit", "6.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, WebKit  # noqa: E402
 
 from category_app.app import App  # noqa: E402
 from category_app.multae_tree_view import _BlockEditor  # noqa: E402
@@ -770,6 +771,14 @@ def main() -> int:
                 tree._select_tree(second)
                 check(tree.selected_block() is second,
                       "tree view selects a block")
+                card = tree._card_widgets[second.path]
+                card_views = [
+                    child for child in _descendants(card)
+                    if isinstance(child, WebKit.WebView)
+                ]
+                check(bool(card_views) and
+                      card_views[0].get_context() is view._web_context,
+                      "tree cards share the preview media context")
                 check(tuple(tree._compare_paths) == (second.path,),
                       "tree click replaces the current comparison column")
                 tree.add_compare(third)
