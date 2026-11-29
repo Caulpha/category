@@ -9,6 +9,7 @@
 - `DESIGN.md` —— 数据模型、应用层状态、service 接口草案。
 - `category_app/` —— 实现（M2 实目录/登记/标签/opener/设置、M3 虚目录、M4 搜索、M5 语义）。
 - `PLUGINS.md` —— 公开插件 API（Host 接口、命令注册、entry point、生命周期）。
+- `plugins/simple_todo/` —— Simple Todo 示例插件（独立安装，见其 README）。
 
 ## 技术基线
 

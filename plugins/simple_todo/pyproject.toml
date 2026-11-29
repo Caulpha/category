@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "category-simple-todo"
+version = "0.1.0"
+description = "A small per-inspired todo page for Category"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.entry-points."category.plugins"]
+simple_todo = "simple_todo"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["simple_todo*"]

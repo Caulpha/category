@@ -1028,6 +1028,8 @@ def main() -> int:
                 all(not expander.get_expanded() for expander in expanders),
                 "settings sections start collapsed",
             )
+            for expander in expanders:
+                expander.set_expanded(True)
             settings_labels = {
                 child.get_text()
                 for child in _descendants(settings)
