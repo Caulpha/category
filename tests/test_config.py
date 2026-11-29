@@ -14,6 +14,7 @@ def test_defaults_and_clamping_round_trip(tmp_path: Path) -> None:
     assert config.data["multae"]["history_versions"] == 3
     assert config.data["history"]["max_versions"] == 10
     assert config.data["shortcuts"]["command_palette"] == "<Control>k"
+    assert config.data["shortcuts"]["toggle_preview"] == "<Control>q"
     assert config.new_file_format == "md"
     assert config.font_size == 13
 
@@ -48,6 +49,16 @@ def test_invalid_new_file_format_falls_back_to_md(tmp_path: Path) -> None:
     config.save()
     loaded = Config(path)
     assert loaded.new_file_format == "md"
+
+
+def test_old_shortcut_config_gets_preview_default(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps({"shortcuts": {"command_palette": "<Control>k"}}),
+        encoding="utf-8",
+    )
+    config = Config(path)
+    assert config.data["shortcuts"]["toggle_preview"] == "<Control>q"
 
 
 def test_invalid_json_reports_path(tmp_path: Path) -> None:

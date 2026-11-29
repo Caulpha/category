@@ -466,6 +466,21 @@ def main() -> int:
                   "preview collapse button starts visible")
             check(view._save_button is not None and view._save_button.get_visible(),
                   "save button stays in toolbar")
+            check(window._on_app_shortcut(
+                None, Gdk.KEY_q, 0, Gdk.ModifierType.CONTROL_MASK
+            ), "Ctrl+Q handles the current multae preview")
+            check(not view._preview_panel.get_visible(),
+                  "Ctrl+Q collapses the multae preview")
+            check(view._editor_panel.get_visible(),
+                  "Ctrl+Q keeps the multae editor available")
+            check(window._on_app_shortcut(
+                None, Gdk.KEY_q, 0, Gdk.ModifierType.CONTROL_MASK
+            ), "Ctrl+Q restores the current multae preview")
+            check(view._preview_panel.get_visible(),
+                  "Ctrl+Q expands the multae preview again")
+            view._expand_button.emit("clicked")
+            check(not view._editor_panel.get_visible(),
+                  "Ctrl+Q check leaves the multae editor collapsed")
             check(view._outline_button is not None
                   and view._outline_button.get_active(),
                   "outline button starts active")
@@ -1013,6 +1028,13 @@ def main() -> int:
                 all(not expander.get_expanded() for expander in expanders),
                 "settings sections start collapsed",
             )
+            settings_labels = {
+                child.get_text()
+                for child in _descendants(settings)
+                if isinstance(child, Gtk.Label)
+            }
+            check("收起/展开预览" in settings_labels,
+                  "settings exposes the preview shortcut")
             check(
                 getattr(window, "_backup_button", None) is not None
                 and window._backup_button.get_label() == "立即备份…",
@@ -1064,6 +1086,18 @@ def main() -> int:
             check(carpe.preview_scroller.get_visible(), "carpe preview starts visible")
             check(carpe.preview_button.get_label() == "收起预览",
                   "carpe preview collapse button starts visible")
+            check(window._on_app_shortcut(
+                None, Gdk.KEY_q, 0, Gdk.ModifierType.CONTROL_MASK
+            ), "Ctrl+Q handles the current carpe preview")
+            check(not carpe.preview_scroller.get_visible(),
+                  "Ctrl+Q collapses the carpe preview")
+            check(carpe.source_scroller.get_visible(),
+                  "Ctrl+Q keeps carpe source available")
+            check(window._on_app_shortcut(
+                None, Gdk.KEY_q, 0, Gdk.ModifierType.CONTROL_MASK
+            ), "Ctrl+Q restores the current carpe preview")
+            check(carpe.preview_scroller.get_visible(),
+                  "Ctrl+Q expands the carpe preview again")
             carpe._toggle_preview()
             check(not carpe.preview_scroller.get_visible(), "carpe preview collapses")
             check(carpe.source_scroller.get_visible(),

@@ -46,11 +46,13 @@ NEW_FILE_FORMATS = ("md", "markdown", "txt", "multae")
 SHORTCUT_DEFAULTS = {
     "command_palette": "<Control>k",
     "toggle_editor": "<Control>e",
+    "toggle_preview": "<Control>q",
     "refresh_page": "<Control>r",
 }
 SHORTCUT_LABELS = {
     "command_palette": "打开命令面板",
     "toggle_editor": "收起/展开编辑页",
+    "toggle_preview": "收起/展开预览",
     "refresh_page": "刷新当前页",
 }
 

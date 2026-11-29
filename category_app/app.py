@@ -266,6 +266,15 @@ class Window(
                 "切换当前文档的编辑区",
             )
         )
+        self._commands.add(
+            Command(
+                "toggle_preview",
+                "收起/展开预览",
+                self._toggle_current_preview,
+                "toggle_preview",
+                "切换当前文档的预览区",
+            )
+        )
         self._commands.add(Command("save_current", "保存当前文档", self._save_current, detail="保存当前编辑器或 .multae"))
         self._commands.add(Command("new_file", "新建文件", self._new_file, detail="在当前目录创建文件"))
         self._commands.add(Command("add_file", "加入文件…", self._add_file_from_disk, detail="复制到默认文件库并登记"))
@@ -400,6 +409,24 @@ class Window(
             tab["multae"]._toggle_editor_expanded()
         else:
             self.status.set_text("当前标签页没有可折叠的编辑页")
+
+    def _toggle_current_preview(self) -> None:
+        tab = self.workspace.current()
+        if tab is None:
+            self.status.set_text("当前没有可折叠的预览页")
+            return
+        editor = tab.get("editor")
+        if editor is not None:
+            editor._toggle_preview()
+            return
+        multae_view = tab.get("multae")
+        if multae_view is not None:
+            if getattr(multae_view, "_view_mode", "") == "tree":
+                self.status.set_text("Tree 模式没有可收起的预览")
+                return
+            multae_view._toggle_preview_expanded()
+            return
+        self.status.set_text("当前标签页没有可折叠的预览页")
 
     def _save_current(self) -> None:
         tab = self.workspace.current()
@@ -1922,12 +1949,20 @@ class App(Gtk.Application):
             "toggle_editor", Gdk.KEY_e, Gdk.ModifierType.CONTROL_MASK
         ), "默认 Ctrl+E 应匹配展开编辑器"
         assert w._shortcut_matches(
+            "toggle_preview", Gdk.KEY_q, Gdk.ModifierType.CONTROL_MASK
+        ), "默认 Ctrl+Q 应匹配收起预览"
+        assert w._shortcut_matches(
             "refresh_page", Gdk.KEY_r, Gdk.ModifierType.CONTROL_MASK
         ), "默认 Ctrl+R 应匹配刷新"
         assert w._shortcut_matches(
             "command_palette", Gdk.KEY_k, Gdk.ModifierType.CONTROL_MASK
         ), "默认 Ctrl+K 应匹配命令面板"
-        assert {"command_palette", "refresh_page", "toggle_editor"} <= set(w._commands.ids())
+        assert {
+            "command_palette",
+            "refresh_page",
+            "toggle_editor",
+            "toggle_preview",
+        } <= set(w._commands.ids())
         assert w.btn_commands is not None, "标题栏应有命令面板按钮"
         called = []
         probe_palette = CommandPalette(
