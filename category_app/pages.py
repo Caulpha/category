@@ -106,6 +106,18 @@ class PagesMixin:
         # not only the two header rows.
         self._attach_file_page_menu(box, file_id, path)
 
+        return box, self._file_page_side(file_id, data)
+
+    def _file_page_side(
+        self, file_id: int, data: dict[str, Any] | None = None
+    ) -> PageSide | None:
+        """Build the right-hand detail side for one file_id."""
+        if data is None:
+            with db.connect() as conn:
+                data = service.file_page(conn, file_id)
+        if data is None:
+            return None
+
         def build_file_side() -> Gtk.Widget:
             return self._file_side(data)
 
@@ -115,7 +127,7 @@ class PagesMixin:
             if latest is not None:
                 self._fill_file_side(widget, latest)
 
-        return box, PageSide(f"file:{file_id}", build_file_side, update_file_side)
+        return PageSide(f"file:{file_id}", build_file_side, update_file_side)
 
     def _tag_page(self, tag_id: int) -> Gtk.Widget | tuple[Gtk.Widget, PageSide]:
         with db.connect() as conn:

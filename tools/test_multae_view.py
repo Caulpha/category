@@ -35,6 +35,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, WebKit  # noqa: E402
 
 from category_app.app import App  # noqa: E402
 from category_app.multae_tree_view import _BlockEditor  # noqa: E402
+from category_app.page_side import PageSide  # noqa: E402
 def _descendants(widget):
     child = widget.get_first_child()
     while child is not None:
@@ -384,8 +385,11 @@ def main() -> int:
             # A file must not be able to reference itself: otherwise saving
             # would create a self-loop in the category graph.
             old_file_id_for_path = window.file_id_for_path
+            old_file_page_side = window._file_page_side
             old_error = window._error
             errors: list[str] = []
+            detail_side = PageSide("file:101", lambda: Gtk.Label(label="detail"))
+            window._file_page_side = lambda _file_id: detail_side
             category_carpe_file.write_text("{{category:101}}\n", encoding="utf-8")
             window.file_id_for_path = lambda p: (
                 101 if Path(p).resolve() in {
@@ -421,6 +425,8 @@ def main() -> int:
                 self_multae = self_multae_tab["multae"]
                 check(self_multae.session.file_id == 101,
                       "Multae resolves its own file id")
+                check(self_multae_tab.get("side") is detail_side,
+                      "Multae tabs carry the registered file's detail side")
                 check(101 not in self_multae._category_pool,
                       "self reference is not added to the category pool")
                 before = category_ref_file.read_bytes()
@@ -431,6 +437,7 @@ def main() -> int:
                 window._close_tab_now(window.tabs.index(self_multae_tab))
             finally:
                 window.file_id_for_path = old_file_id_for_path
+                window._file_page_side = old_file_page_side
                 window._error = old_error
 
             window._open_multae(v1)

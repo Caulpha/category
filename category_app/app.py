@@ -1001,6 +1001,16 @@ class Window(
                 self._refresh_tabbar()
                 return
 
+    def _multae_detail_side(self, page):
+        """The file detail side for a .multae page, when it is registered."""
+        file_id = getattr(getattr(page, "session", None), "file_id", None)
+        if file_id is None:
+            return None
+        try:
+            return self._file_page_side(int(file_id))
+        except Exception:
+            return None
+
     def _open_multae(self, path: Path | str) -> None:
         target = str(Path(path).expanduser().resolve(strict=False))
         for index, tab in enumerate(self.workspace.tabs):
@@ -1011,6 +1021,9 @@ class Window(
                         page.reload_if_changed(force=True)
                     except Exception as exc:
                         self._error(f"重新载入 .multae 失败：{exc}")
+                    side = self._multae_detail_side(page)
+                    if side is not None:
+                        tab["side"] = side
                 self._switch_tab(index)
                 return
         try:
@@ -1020,8 +1033,9 @@ class Window(
         except Exception as exc:
             self._error(f"打开 .multae 失败：{exc}")
             return
+        side = self._multae_detail_side(page)
         before = self.workspace.tab_count()
-        self._new_tab(page.tab_title(), f"multae:{target}", page)
+        self._new_tab(page.tab_title(), f"multae:{target}", page, side=side)
         if self.workspace.tab_count() == before:
             return
         tab = self.workspace.current()
