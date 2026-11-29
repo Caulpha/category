@@ -64,6 +64,7 @@
 - `file/default/` 存放未指定路径的文件，**目录页不显示**；
 - 其他目录通过「添加目录」原地扫描登记，仍以磁盘为真源；
 - `root_key` 用绝对路径的规范化形式，`rel_path` 相对该根；
+- `service.list_dir()` 接收候选根列表并选出最具体的一个，目录树不自行计算 `root_key`；
 - 文件名全局唯一是应用层检查（DB 只保证同根同路径唯一）；重名时拒绝并提示；
 - 注册文件 = 写 `file` 行 + 至少一条 `file_tag`；注销 = 删 `file` 行（级联清挂接与文件边）。
 
@@ -71,7 +72,7 @@
 
 实目录：
 
-- `list_dir(path)` 读磁盘；DB 只用来补 `file_id`、mime、标签；
+- `list_dir(path, roots)` 读磁盘；DB 只用来补 `file_id`、mime、标签；
 - 展开只列直接子项；深度靠缩进与图标；
 - 不跟随符号链接；不可读目录显示错误行。
 
@@ -96,7 +97,7 @@
 只读：
 
 ```
-list_dir(path) -> [DirEntry]
+list_dir(path, roots) -> [DirEntry]
 file_page(file_id) -> {file, tags, out_edges, in_edges}
 tag_page(tag_id) -> {tag, files, out_edges, in_edges}
 virtual_page(tag_id) -> [VirtualEntry]

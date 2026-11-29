@@ -77,7 +77,7 @@ def main() -> int:
         timed("file_page x20", lambda: [service.file_page(conn, i) for i in ids])
         timed("relation_search(file_tag)", lambda: service.relation_search(conn, "tag-1", {"file_tag"}))
         timed("virtual_root", lambda: service.virtual_root(conn, 1))
-        timed("list_dir(managed)", lambda: service.list_dir(conn, str(service.MANAGED_ROOT), str(service.MANAGED_ROOT)))
+        timed("list_dir(managed)", lambda: service.list_dir(conn, str(service.MANAGED_ROOT), roots=[service.MANAGED_ROOT]))
     return 0
 
 

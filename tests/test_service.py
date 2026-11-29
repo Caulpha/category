@@ -20,9 +20,23 @@ def test_list_dir_uses_the_registered_root_for_nested_files(tmp_path, monkeypatc
 
     monkeypatch.setattr(service, "_registered_file", fake_registered)
 
-    data = service.list_dir(None, nested, root=root)
+    data = service.list_dir(None, nested, roots=[root])
 
     entries = [entry for entry in data["entries"] if entry["name"] == "from_paper.md"]
     assert entries and entries[0]["registered"] is True
     assert entries[0]["file_id"] == 3
     assert seen == [(root, "English/from_paper.md")]
+
+
+def test_resolve_root_uses_the_most_specific_candidate(tmp_path):
+    from category_app import service
+
+    managed = (tmp_path / "file").resolve()
+    root = (managed / "Learning").resolve()
+    nested = (root / "English").resolve()
+    nested.mkdir(parents=True)
+
+    assert service.resolve_root(nested, [managed, root]) == root
+    assert service.resolve_root(root, [managed, root]) == root
+    assert service.resolve_root(nested, [managed]) == managed
+    assert service.resolve_root(nested, [tmp_path / "other"]) == nested

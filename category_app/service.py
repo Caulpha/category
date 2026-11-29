@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -40,15 +41,35 @@ def _registered_file(
     )
 
 
+def resolve_root(path: str | Path, roots: Iterable[str | Path] | None = None) -> Path:
+    """返回 ``path`` 所属的最具体登记根，找不到时退回 ``path`` 本身。
+
+    调用方只提供候选根，不再自己判断某一层目录属于哪个根；嵌套目录
+    因此不会把 ``root_key`` 误算成当前子目录。
+    """
+    target = Path(path).expanduser().resolve()
+    candidates: list[Path] = []
+    for item in roots or (MANAGED_ROOT,):
+        base = Path(item).expanduser().resolve()
+        if target == base or base in target.parents:
+            candidates.append(base)
+    if not candidates:
+        return target
+    return max(candidates, key=lambda item: len(item.parts))
+
+
 def list_dir(
     conn: psycopg.Connection[Any],
     path: str | Path | None = None,
-    root: str | Path | None = None,
+    *,
+    roots: Iterable[str | Path],
 ) -> dict[str, Any]:
     """列出一个目录的直接子项，并补上数据库里的注册状态。
 
     目录是磁盘的真源；没有 ``file`` 行的文件仍会列出，标记为未登记。
-    ``default/`` 是受管根的保留目录，在受管根下不显示。
+    ``roots`` 是候选登记根；服务层负责选出最具体的一个，避免调用方
+    在嵌套目录里自己算错根。``default/`` 是受管根的保留目录，在受管根
+    下不显示。
     """
     directory = Path(path).expanduser() if path else MANAGED_ROOT
     try:
@@ -56,15 +77,7 @@ def list_dir(
     except OSError as exc:
         return {"path": str(directory), "root": None, "entries": [], "error": str(exc)}
 
-    if root:
-        base = Path(root).expanduser().resolve()
-    else:
-        try:
-            directory.relative_to(MANAGED_ROOT.resolve())
-        except ValueError:
-            base = directory
-        else:
-            base = MANAGED_ROOT.resolve()
+    base = resolve_root(directory, roots)
 
     if not directory.is_dir():
         return {"path": str(directory), "root": str(base), "entries": [],

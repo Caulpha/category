@@ -41,8 +41,8 @@ def test_render_dir_uses_the_configured_root_for_nested_listings(tmp_path, monke
     def fake_connect():
         yield None
 
-    def fake_list_dir(_conn, path, root=None):
-        calls.append((Path(path), root))
+    def fake_list_dir(_conn, path, *, roots=None):
+        calls.append((Path(path), tuple(Path(item) for item in roots or ())))
         if Path(path) == root:
             return {"entries": [{"name": "English", "path": str(nested), "is_dir": True}]}
         return {"entries": [{
@@ -60,4 +60,5 @@ def test_render_dir_uses_the_configured_root_for_nested_listings(tmp_path, monke
 
     _Sidebar(root)._render_dir(root, 0)
 
-    assert calls == [(root, root), (nested, root)]
+    assert [item[0] for item in calls] == [root, nested]
+    assert all(root in item[1] for item in calls)
