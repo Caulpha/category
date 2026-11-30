@@ -15,7 +15,16 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
-from . import actions, db, operations, semantic, service  # noqa: E402
+from . import actions, db, multae, operations, semantic, service  # noqa: E402
+
+
+def _with_default_format(raw: str, default_format: str) -> str:
+    """Return a file name, adding the configured suffix when it has none."""
+    name = Path(str(raw).strip()).name
+    if not name or Path(name).suffix:
+        return name
+    suffix = str(default_format).strip().lstrip(".") or "md"
+    return f"{name}.{suffix}"
 
 
 class VirtualDirsMixin:
@@ -249,14 +258,15 @@ class VirtualDirsMixin:
         entry._entry.grab_focus()
 
     def _add_virtual_file(self, root_id: int, tag_id: int) -> None:
+        suffix = str(self.config.new_file_format).strip().lstrip(".") or "md"
         self._form(
             "添加文件到虚目录",
-            [("文件名", "")],
+            [(f"文件名（无后缀自动补 .{suffix}）", "")],
             lambda values: self._do_add_virtual_file(root_id, tag_id, values["文件名"]),
         )
 
     def _do_add_virtual_file(self, root_id: int, tag_id: int, raw: str) -> None:
-        name = Path(raw.strip()).name
+        name = _with_default_format(raw, self.config.new_file_format)
         if not name:
             return
         service.ensure_managed_dirs()
@@ -265,7 +275,10 @@ class VirtualDirsMixin:
             self._error(f"文件已存在：{path}")
             return
         try:
-            path.write_text("")
+            if path.suffix.lower() == ".multae":
+                multae.write_v1_document(path, "", [], allow_empty=True)
+            else:
+                path.write_text("")
             operations.register_file(
                 root_key=service.MANAGED_ROOT,
                 rel_path=Path("default") / name,
