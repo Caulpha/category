@@ -56,6 +56,22 @@ class _Edge:
     info: str
 
 
+#: Keep the first WebView alive so later graph tabs can share its web process.
+#: Creating a related view is typically 5-7x faster than a cold WebKit process.
+_PRIMARY_WEBVIEW: WebKit.WebView | None = None
+
+
+def _new_webview() -> WebKit.WebView:
+    global _PRIMARY_WEBVIEW
+    if _PRIMARY_WEBVIEW is None:
+        _PRIMARY_WEBVIEW = WebKit.WebView()
+        return _PRIMARY_WEBVIEW
+    try:
+        return WebKit.WebView(related_view=_PRIMARY_WEBVIEW)
+    except TypeError:
+        return WebKit.WebView()
+
+
 class GraphView(Gtk.Box):
     """Render a tag/file graph for the current page."""
 
@@ -109,7 +125,7 @@ class GraphView(Gtk.Box):
         self._configure_mode_buttons("tag")
         self.append(self._mode_grid)
 
-        self._webview = WebKit.WebView()
+        self._webview = _new_webview()
         self._webview.set_hexpand(True)
         self._webview.set_vexpand(True)
         self._webview.set_size_request(-1, 190)
