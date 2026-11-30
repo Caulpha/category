@@ -180,3 +180,60 @@ def test_root_graph_for_virtual_directory_hides_root_and_links_files(monkeypatch
         {"src": "t1", "dst": "f5", "label": "", "info": ""},
     ]
     assert data["edge_info"] is False
+
+
+def test_graph_directory_cache_is_revision_aware(monkeypatch):
+    from category_app import service
+
+    service.clear_graph_directory_cache()
+
+    class _Info:
+        dbname = "category-cache-test"
+
+    class _Conn:
+        info = _Info()
+
+    conn = _Conn()
+    calls: list[int] = []
+    revisions = {1: 1, 2: 1}
+    meta = [0]
+
+    def fake_directory(_conn, tag_id):
+        calls.append(tag_id)
+        return {
+            "tag_id": tag_id,
+            "tag_name": f"tag-{tag_id}",
+            "nodes": {},
+            "children": {},
+            "roots": [],
+        }
+
+    monkeypatch.setattr(service, "graph_directory", fake_directory)
+    monkeypatch.setattr(service.db, "scalar", lambda *_args, **_kwargs: meta[0])
+    monkeypatch.setattr(
+        service.db,
+        "rows",
+        lambda *_args, **_kwargs: [
+            {"tag_id": tag_id, "revision": revision}
+            for tag_id, revision in revisions.items()
+        ],
+    )
+
+    try:
+        first = service.graph_directories_cached(conn, [1, 2])
+        assert calls == [1, 2]
+        assert first[1]["tag_name"] == "tag-1"
+
+        second = service.graph_directories_cached(conn, [1, 2])
+        assert calls == [1, 2]
+        assert second[1]["tag_name"] == "tag-1"
+
+        revisions[1] += 1
+        service.graph_directories_cached(conn, [1, 2])
+        assert calls == [1, 2, 1]
+
+        meta[0] += 1
+        service.graph_directories_cached(conn, [1, 2])
+        assert calls == [1, 2, 1, 1, 2]
+    finally:
+        service.clear_graph_directory_cache()

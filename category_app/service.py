@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+from collections import OrderedDict
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -346,6 +347,87 @@ def graph_directory(conn: psycopg.Connection[Any], tag_id: int) -> dict[str, Any
     }
 
 
+#: Process-local cache of graph_directory() trees.  Invalidation is driven by
+#: category.graph_revision / graph_meta_revision, which database triggers bump
+#: when file_rel or display metadata changes.
+_GRAPH_DIRECTORY_CACHE: "OrderedDict[tuple[str, int], tuple[int, int, dict[str, Any]]]" = (
+    OrderedDict()
+)
+_GRAPH_DIRECTORY_CACHE_LIMIT = 64
+
+
+def clear_graph_directory_cache() -> None:
+    """Drop the process-local graph directory cache (used by tests/restore)."""
+    _GRAPH_DIRECTORY_CACHE.clear()
+
+
+def _graph_cache_key(conn: psycopg.Connection[Any], tag_id: int) -> tuple[str, int]:
+    return (str(conn.info.dbname), int(tag_id))
+
+
+def _graph_cache_revisions(
+    conn: psycopg.Connection[Any], tag_ids: list[int]
+) -> tuple[int, dict[int, int]]:
+    meta = db.scalar(conn, "select revision from category.graph_meta_revision where id")
+    revisions: dict[int, int] = {}
+    if tag_ids:
+        rows = db.rows(
+            conn,
+            """
+            select tag_id, revision
+            from category.graph_revision
+            where tag_id = any(%s::bigint[])
+            """,
+            (tag_ids,),
+        )
+        revisions = {int(row["tag_id"]): int(row["revision"]) for row in rows}
+    return int(meta or 0), revisions
+
+
+def graph_directories_cached(
+    conn: psycopg.Connection[Any] | None,
+    tag_ids: Iterable[int],
+) -> dict[int, dict[str, Any] | None]:
+    """Return graph_directory() results, reusing unchanged revisions.
+
+    The cache is keyed by database name and tag id.  A single revision query
+    covers all roots; only tags whose relation or metadata revision changed
+    execute the expensive directory query.
+    """
+    ids = list(dict.fromkeys(int(tag_id) for tag_id in tag_ids))
+    if not ids:
+        return {}
+    if conn is None:
+        return {tag_id: graph_directory(conn, tag_id) for tag_id in ids}
+
+    meta_rev, revisions = _graph_cache_revisions(conn, ids)
+    result: dict[int, dict[str, Any] | None] = {}
+    for tag_id in ids:
+        key = _graph_cache_key(conn, tag_id)
+        relation_rev = revisions.get(tag_id, 0)
+        cached = _GRAPH_DIRECTORY_CACHE.get(key)
+        if cached is not None and cached[0] == relation_rev and cached[1] == meta_rev:
+            _GRAPH_DIRECTORY_CACHE.move_to_end(key)
+            result[tag_id] = cached[2]
+            continue
+        data = graph_directory(conn, tag_id)
+        if data is not None:
+            _GRAPH_DIRECTORY_CACHE[key] = (relation_rev, meta_rev, data)
+            _GRAPH_DIRECTORY_CACHE.move_to_end(key)
+            while len(_GRAPH_DIRECTORY_CACHE) > _GRAPH_DIRECTORY_CACHE_LIMIT:
+                _GRAPH_DIRECTORY_CACHE.popitem(last=False)
+        result[tag_id] = data
+    return result
+
+
+def graph_directory_cached(
+    conn: psycopg.Connection[Any] | None,
+    tag_id: int,
+) -> dict[str, Any] | None:
+    """Cached single-root variant of :func:`graph_directories_cached`."""
+    return graph_directories_cached(conn, [tag_id]).get(int(tag_id))
+
+
 def root_graph(
     conn: psycopg.Connection[Any], tag_id: int, source: str = "virtual"
 ) -> dict[str, Any]:
@@ -361,7 +443,7 @@ def root_graph(
             "edge_info": False,
         }
     if source == "graph":
-        tree = graph_directory(conn, tag_id)
+        tree = graph_directory_cached(conn, tag_id)
         if tree is None:
             return {
                 "title": "关系图",

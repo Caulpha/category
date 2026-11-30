@@ -39,11 +39,11 @@ dsn = os.environ.get(
 )
 with db.connect(dsn) as conn:
     applied = migrate.apply_migrations(conn)
-    # 001 may already be applied on a developer database; either is valid.
-    assert not set(applied) - {"001"}, applied
+    # Earlier migrations may already be applied on a developer database.
+    assert not set(applied) - {"001", "002"}, applied
     state = migrate.status(conn)
-    assert "001" in state["applied"], state
-    assert "001" not in state["pending"], state
+    assert {"001", "002"} <= set(state["applied"]), state
+    assert not state["pending"], state
     assert migrate.apply_migrations(conn) == []
 
     # Editing an already-applied migration must be rejected, not silently rerun.

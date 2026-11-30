@@ -1469,6 +1469,7 @@ class App(Gtk.Application):
             backup.clear_restore_request(cfg.config_path())
             raise RuntimeError(f"恢复备份失败：{exc}") from exc
         backup.clear_restore_request(cfg.config_path())
+        service.clear_graph_directory_cache()
 
     def do_activate(self) -> None:
         if self._startup_failed:

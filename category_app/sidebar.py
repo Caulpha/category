@@ -108,19 +108,26 @@ class SidebarMixin:
         try:
             with db.connect() as conn:
                 tags = service.graph_directory_tags(conn)
+                trees = service.graph_directories_cached(
+                    conn, (int(tag["tag_id"]) for tag in tags)
+                )
         except Exception as exc:
             self._section_row(f"图目录（读取失败：{exc}）", 1)
             return
         for tag in tags:
-            self._render_graph_tag(int(tag["tag_id"]), 1)
+            tag_id = int(tag["tag_id"])
+            self._render_graph_tag(tag_id, 1, trees.get(tag_id))
 
-    def _render_graph_tag(self, tag_id: int, depth: int) -> None:
-        try:
-            with db.connect() as conn:
-                data = service.graph_directory(conn, tag_id)
-        except Exception as exc:
-            self._section_row(f"标签 {tag_id}（读取失败：{exc}）", depth)
-            return
+    def _render_graph_tag(
+        self, tag_id: int, depth: int, data: dict[str, Any] | None = None
+    ) -> None:
+        if data is None:
+            try:
+                with db.connect() as conn:
+                    data = service.graph_directory_cached(conn, tag_id)
+            except Exception as exc:
+                self._section_row(f"标签 {tag_id}（读取失败：{exc}）", depth)
+                return
         if data is None:
             return
         key = f"g{tag_id}"
