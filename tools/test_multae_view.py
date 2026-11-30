@@ -150,6 +150,19 @@ def main() -> int:
             window._switch_left("search")
             check(window.add_button.get_visible(),
                   "the add menu stays visible in the search page")
+            saved_search_nodes = window.search.nodes
+            window.search.nodes = [
+                {"id": "harness-tree", "query": "harness tree", "children": []}
+            ]
+            window._render_search_tree()
+            window._enter_tree_batch_mode()
+            check(window.tree_select_all.get_sensitive(),
+                  "tree select-all is sensitive after entering batch mode")
+            check(window.tree_batch.order == ["harness-tree"],
+                  "tree batch order is rebuilt before enabling select-all")
+            window._exit_tree_batch_mode(message=None)
+            window.search.nodes = saved_search_nodes
+            window._render_search_tree()
             window._switch_left("dir")
 
             window._plugin_manager.pages.add(
@@ -1387,6 +1400,43 @@ def main() -> int:
                 check(reader.version == 2 and len(reader.packets) >= 2,
                       "cancelled empty rewrite leaves file intact")
             window._close_tab_now(window.tabs.index(guard_tab))
+
+            # Detail edge rows expose an add button and a right-click menu.
+            edge_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            window._append_edges(
+                edge_box,
+                "出边",
+                [{"rel": 3, "rel_name": "demo", "other_id": 42,
+                  "other_name": "other"}],
+                "file",
+                self_id=1,
+                self_name="self",
+                outgoing=True,
+                on_add=lambda: None,
+            )
+            edge_widgets = list(_descendants(edge_box))
+            add_buttons = [
+                widget for widget in edge_widgets
+                if isinstance(widget, Gtk.Button)
+                and widget.get_icon_name() == "list-add-symbolic"
+            ]
+            check(bool(add_buttons), "detail edge sections expose an add button")
+            edge_buttons = [
+                widget for widget in edge_widgets
+                if isinstance(widget, Gtk.Button)
+                and isinstance(widget.get_child(), Gtk.Box)
+            ]
+            check(
+                any(
+                    any(
+                        isinstance(controller, Gtk.GestureClick)
+                        and controller.get_button() == 3
+                        for controller in button.observe_controllers()
+                    )
+                    for button in edge_buttons
+                ),
+                "detail edge rows carry a right-click menu",
+            )
 
             # Search result chips carry a right-click menu.  Build both kinds
             # without clicking anything (the actions would mutate the DB).

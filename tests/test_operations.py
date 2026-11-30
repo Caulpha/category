@@ -484,3 +484,35 @@ def test_copy_file_to_library_rejects_an_existing_name(tmp_path):
 def test_copy_file_to_library_rejects_a_directory(tmp_path):
     with pytest.raises(actions.ActionError, match="不是文件"):
         operations.copy_file_to_library(tmp_path, destination_dir=tmp_path / "default")
+
+
+def test_remove_file_relation_uses_one_transaction(monkeypatch):
+    recorder = Recorder()
+    calls = []
+    monkeypatch.setattr(operations.writes, "transaction", recorder.transaction)
+    monkeypatch.setattr(
+        operations.actions,
+        "remove_file_edge",
+        lambda conn, src, dst, rel: calls.append((conn, src, dst, rel)),
+    )
+
+    operations.remove_file_relation(3, 7, 11)
+
+    assert calls == [(recorder.conn, 3, 7, 11)]
+    assert recorder.entered == recorder.exited == 1
+
+
+def test_remove_tag_relation_uses_one_transaction(monkeypatch):
+    recorder = Recorder()
+    calls = []
+    monkeypatch.setattr(operations.writes, "transaction", recorder.transaction)
+    monkeypatch.setattr(
+        operations.actions,
+        "remove_tag_edge",
+        lambda conn, src, dst, rel: calls.append((conn, src, dst, rel)),
+    )
+
+    operations.remove_tag_relation(2, 5, 9)
+
+    assert calls == [(recorder.conn, 2, 5, 9)]
+    assert recorder.entered == recorder.exited == 1

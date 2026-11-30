@@ -51,6 +51,20 @@ def test_invalid_new_file_format_falls_back_to_md(tmp_path: Path) -> None:
     assert loaded.new_file_format == "md"
 
 
+def test_vim_clipboard_defaults_off_and_round_trips(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    config = Config(path)
+    assert config.vim_clipboard is False
+    config.vim_clipboard = True
+    config.save()
+    assert Config(path).vim_clipboard is True
+
+    loaded = Config(path)
+    loaded.data["editor"]["vim_clipboard"] = "yes"
+    loaded.save()
+    assert Config(path).vim_clipboard is True
+
+
 def test_old_shortcut_config_gets_preview_default(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     path.write_text(

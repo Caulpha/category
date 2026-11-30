@@ -126,6 +126,15 @@ class SettingsPageMixin:
         vrow.append(vim_switch)
         box.append(vrow)
 
+        crow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        crow.append(Gtk.Label(label="Vim 系统剪贴板", xalign=0))
+        clipboard_switch = Gtk.Switch()
+        clipboard_switch.set_active(bool(draft.vim_clipboard))
+        clipboard_switch.set_halign(Gtk.Align.START)
+        clipboard_switch.set_tooltip_text("Vim 的复制/删除/粘贴使用系统剪贴板")
+        crow.append(clipboard_switch)
+        box.append(crow)
+
         format_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         format_row.append(Gtk.Label(label="新建文件默认格式", xalign=0))
         format_entry = Gtk.Entry()
@@ -568,6 +577,7 @@ class SettingsPageMixin:
             draft.semantic["enabled"] = switch.get_active()
             draft.semantic["allow_download"] = download.get_active()
             draft.vim_mode = vim_switch.get_active()
+            draft.vim_clipboard = clipboard_switch.get_active()
             draft.new_file_format = format_entry.get_text()
             draft.font_size = int(font_spin.get_value())
             multae_cfg = draft.data.setdefault("multae", {})
@@ -590,6 +600,13 @@ class SettingsPageMixin:
                 return
             self.config.data = draft.data
             self.config._validate()
+            for tab in self.workspace.tabs:
+                editor = tab.get("editor")
+                if editor is not None and getattr(editor, "vim", None) is not None:
+                    editor.vim.clipboard = bool(draft.vim_clipboard)
+                view = tab.get("multae")
+                if view is not None and getattr(view, "_vim", None) is not None:
+                    view._vim.clipboard = bool(draft.vim_clipboard)
             self._apply_font_size()
             self.semantic_state.backoff_until = 0.0
             self.semantic_state.last_error = ""

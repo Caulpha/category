@@ -170,10 +170,29 @@ class PagesMixin:
         box.append(files_head)
         if data["files"]:
             for f in data["files"]:
-                btn = Gtk.Button(label=f["original_name"] or f["rel_path"])
+                file_name = f["original_name"] or f["rel_path"]
+                btn = Gtk.Button(label=file_name)
                 btn.add_css_class("flat")
                 btn.set_halign(Gtk.Align.START)
+                btn.set_tooltip_text("右键可移除标签关联")
                 btn.connect("clicked", lambda _b, fid=f["file_id"]: self._open_file(fid))
+                self._attach_detail_menu(
+                    btn,
+                    [
+                        ("打开文件", lambda fid=f["file_id"]: self._open_file(fid)),
+                        (
+                            "移除标签关联",
+                            lambda fid=f["file_id"], name=file_name: self._confirm(
+                                "移除标签关联",
+                                f"从标签移除文件「{name}」？",
+                                lambda: self._run_operation(
+                                    lambda: operations.remove_file_tag(int(fid), tag_id),
+                                    success=f"已移除文件：{name}",
+                                ),
+                            ),
+                        ),
+                    ],
+                )
                 box.append(btn)
         else:
             box.append(self._dim("没有文件"))
@@ -256,9 +275,31 @@ class PagesMixin:
             flow.set_column_spacing(4)
             for tag in tags:
                 btn = Gtk.Button(label=tag["tag_name"])
-                btn.add_css_class("pill")
-                btn.set_tooltip_text(tag["tag_name"])
+                btn.add_css_class("chip")
+                btn.add_css_class("flat")
+                btn.set_halign(Gtk.Align.START)
+                btn.set_valign(Gtk.Align.CENTER)
+                btn.set_tooltip_text(f"{tag['tag_name']}（右键可删除标签关联）")
                 btn.connect("clicked", lambda _b, t=tag["tag_id"]: self._open_tag(t))
+                self._attach_detail_menu(
+                    btn,
+                    [
+                        ("打开标签", lambda t=tag["tag_id"]: self._open_tag(t)),
+                        (
+                            "删除标签关联",
+                            lambda t=tag: self._confirm(
+                                "删除标签关联",
+                                f"从文件移除标签「{t['tag_name']}」？",
+                                lambda: self._run_operation(
+                                    lambda: operations.remove_file_tag(
+                                        file_id, int(t["tag_id"])
+                                    ),
+                                    success=f"已移除标签：{t['tag_name']}",
+                                ),
+                            ),
+                        ),
+                    ],
+                )
                 flow.append(btn)
             box.append(flow)
         else:
@@ -345,18 +386,22 @@ class PagesMixin:
     def _fill_file_side(self, box: Gtk.Widget, data: dict[str, Any]) -> None:
         self._clear_side_box(box)
         f = data["file"]
+        file_id = int(f["file_id"])
+        self_name = f["original_name"] or f["rel_path"]
         self._append_file_tags(box, data)
         self._append_edges(
             box, "出边", data["edges_out"], kind="file",
-            self_id=int(f["file_id"]),
-            self_name=f["original_name"] or f["rel_path"],
+            self_id=file_id,
+            self_name=self_name,
             outgoing=True,
+            on_add=lambda: self._quick_relation_dialog("file", file_id, outgoing=True),
         )
         self._append_edges(
             box, "入边", data["edges_in"], kind="file",
-            self_id=int(f["file_id"]),
-            self_name=f["original_name"] or f["rel_path"],
+            self_id=file_id,
+            self_name=self_name,
             outgoing=False,
+            on_add=lambda: self._quick_relation_dialog("file", file_id, outgoing=False),
         )
 
     def _tag_side(self, data: dict[str, Any]) -> Gtk.Widget:
@@ -371,21 +416,28 @@ class PagesMixin:
     def _fill_tag_side(self, box: Gtk.Widget, data: dict[str, Any]) -> None:
         self._clear_side_box(box)
         t = data["tag"]
+        tag_id = int(t["tag_id"])
         self._append_edges(
             box, "出边", data["edges_out"], kind="tag",
-            self_id=int(t["tag_id"]), self_name=t["tag_name"], outgoing=True,
+            self_id=tag_id, self_name=t["tag_name"], outgoing=True,
+            on_add=lambda: self._quick_relation_dialog("tag", tag_id, outgoing=True),
         )
         self._append_edges(
             box, "入边", data["edges_in"], kind="tag",
-            self_id=int(t["tag_id"]), self_name=t["tag_name"], outgoing=False,
+            self_id=tag_id, self_name=t["tag_name"], outgoing=False,
+            on_add=lambda: self._quick_relation_dialog("tag", tag_id, outgoing=False),
         )
         self._relation_type_section(
             box, "作为关系：标签 → 标签", data.get("rel_tag_edges", []), "tag",
             rel_name=t["tag_name"],
+            rel_id=tag_id,
+            on_add=lambda: self._relation_instance_dialog("tag", tag_id),
         )
         self._relation_type_section(
             box, "作为关系：文件 → 文件", data.get("rel_file_edges", []), "file",
             rel_name=t["tag_name"],
+            rel_id=tag_id,
+            on_add=lambda: self._relation_instance_dialog("file", tag_id),
         )
 
     @staticmethod

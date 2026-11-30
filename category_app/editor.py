@@ -273,6 +273,7 @@ class CarpeEditor(Gtk.Box):
                 on_quit=self.request_close,
                 on_force_quit=self.force_close,
                 on_reload=self.reload,
+                clipboard=bool(getattr(self.app.config, "vim_clipboard", False)),
             )
             self.mode_label.set_text("-- NORMAL --")
         else:

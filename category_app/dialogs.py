@@ -670,6 +670,146 @@ class DialogsMixin:
         }
         return win
 
+    def _quick_relation_dialog(
+        self, kind: str, self_id: int, *, outgoing: bool
+    ) -> None:
+        noun = "文件" if kind == "file" else "标签"
+        direction = "出边" if outgoing else "入边"
+        win = Gtk.Window(transient_for=self, modal=True, title=f"添加{direction}关系")
+        win.set_default_size(460, -1)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(14); box.set_margin_bottom(14)
+        box.set_margin_start(14); box.set_margin_end(14)
+        box.append(
+            Gtk.Label(
+                label=f"为当前{noun}添加一条{direction}关系",
+                xalign=0,
+            )
+        )
+        rel = self._candidate_entry("tag", "关系标签")
+        target = self._candidate_entry(kind, f"目标{noun}")
+        box.append(Gtk.Label(label="关系标签", xalign=0))
+        box.append(rel)
+        box.append(Gtk.Label(label=f"目标{noun}", xalign=0))
+        box.append(target)
+        hint = Gtk.Label(
+            label=(
+                "关系标签可输入新名称；目标必须从候选中选择。"
+            ),
+            xalign=0,
+        )
+        hint.add_css_class("dim-label")
+        box.append(hint)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        buttons.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label="取消")
+        cancel.connect("clicked", lambda _b: win.close())
+        add = Gtk.Button(label="添加关系")
+        add.add_css_class("suggested-action")
+        buttons.append(cancel)
+        buttons.append(add)
+        box.append(buttons)
+        win.set_child(box)
+
+        def submit(*_args) -> None:
+            try:
+                rel_id = self._tag_or_prompt(rel)
+                if rel_id is None:
+                    return
+                target_id = (
+                    self._pick_file(target) if kind == "file" else self._pick_tag(target)
+                )
+                src, dst = (
+                    (int(self_id), int(target_id))
+                    if outgoing
+                    else (int(target_id), int(self_id))
+                )
+                if kind == "file":
+                    operations.add_file_relation(src, dst, rel_id)
+                else:
+                    operations.add_tag_relation(src, dst, rel_id)
+            except actions.ActionError as exc:
+                self._error(str(exc))
+                return
+            except Exception as exc:
+                self._error(str(exc))
+                return
+            win.close()
+            self._invalidate_search_cache()
+            self.status.set_text(f"已添加{direction}关系")
+            self._refresh_right_detail()
+
+        add.connect("clicked", submit)
+        win.present()
+
+    def _relation_instance_dialog(self, kind: str, rel_id: int) -> None:
+        noun = "文件" if kind == "file" else "标签"
+        rel_name = f"#{rel_id}"
+        try:
+            with db.connect() as conn:
+                row = db.one(
+                    conn,
+                    "select tag_name from category.tag where tag_id = %s",
+                    (int(rel_id),),
+                )
+            if row is not None:
+                rel_name = row["tag_name"]
+        except Exception:
+            pass
+        win = Gtk.Window(transient_for=self, modal=True, title="添加关系")
+        win.set_default_size(500, -1)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(14); box.set_margin_bottom(14)
+        box.set_margin_start(14); box.set_margin_end(14)
+        box.append(Gtk.Label(label=f"关系标签：{rel_name}", xalign=0))
+        box.append(Gtk.Label(label=f"源{noun}", xalign=0))
+        src_field = self._candidate_entry(kind, f"源{noun}")
+        box.append(src_field)
+        box.append(Gtk.Label(label="→", xalign=0))
+        dst_field = self._candidate_entry(kind, f"目标{noun}")
+        box.append(dst_field)
+        hint = Gtk.Label(label=f"源和目标都必须从{noun}候选中选择。", xalign=0)
+        hint.add_css_class("dim-label")
+        box.append(hint)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        buttons.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label="取消")
+        cancel.connect("clicked", lambda _b: win.close())
+        add = Gtk.Button(label="添加关系")
+        add.add_css_class("suggested-action")
+        buttons.append(cancel)
+        buttons.append(add)
+        box.append(buttons)
+        win.set_child(box)
+
+        def submit(*_args) -> None:
+            try:
+                src = (
+                    self._pick_file(src_field) if kind == "file"
+                    else self._pick_tag(src_field)
+                )
+                dst = (
+                    self._pick_file(dst_field) if kind == "file"
+                    else self._pick_tag(dst_field)
+                )
+                if kind == "file":
+                    operations.add_file_relation(src, dst, int(rel_id))
+                else:
+                    operations.add_tag_relation(src, dst, int(rel_id))
+            except actions.ActionError as exc:
+                self._error(str(exc))
+                return
+            except Exception as exc:
+                self._error(str(exc))
+                return
+            win.close()
+            self._invalidate_search_cache()
+            self.status.set_text(f"已添加关系：{rel_name}")
+            self._refresh_right_detail()
+
+        add.connect("clicked", submit)
+        win.present()
+
     def _confirm(self, title: str, message: str, on_yes, yes: str = "删除") -> None:
         win = Gtk.Window(transient_for=self, modal=True, title=title)
         win.set_default_size(400, -1)

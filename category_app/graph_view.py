@@ -29,7 +29,7 @@ from . import db, service  # noqa: E402
 _MAX_NODES = 24
 _MAX_EDGES = 60
 _NODE_RADIUS = 6.0
-_CENTER_RADIUS = 10.0
+_CENTER_RADIUS = 6.0
 _RING_SINGLE = 96.0
 _RING_OUTER = 104.0
 _RING_INNER = 66.0
@@ -522,9 +522,10 @@ class GraphView(Gtk.Box):
             ".node .hit{fill:transparent;stroke:none;}"
             ".node:hover .ball{stroke:#2170c9;stroke-width:2.0;}"
             ".node.tag circle{fill:#edf7f0;stroke:#5a9a72;}"
-            ".node.center circle{fill:#e6f0fb;stroke:#2170c9;stroke-width:1.6;}"
+            ".node.center circle.ball{fill:#e4f6e8;stroke:#2f8f4e;stroke-width:1.6;}"
+            ".node.center circle.hit{fill:transparent;stroke:none;}"
             ".node text{font-size:8px;fill:#444;text-anchor:middle;pointer-events:auto;}"
-            ".node.center text{font-size:9.5px;font-weight:600;fill:#1b1b1b;}"
+            ".node.center text{font-size:8px;font-weight:600;fill:#1f6b3a;}"
             ".empty{display:flex;align-items:center;justify-content:center;"
             "height:100vh;color:#6b6b6b;font-size:12px;padding:8px;box-sizing:border-box;"
             "text-align:center;}"

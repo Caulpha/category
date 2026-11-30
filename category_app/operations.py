@@ -395,6 +395,16 @@ def add_tag_relation(src: int, dst: int, rel: int) -> None:
         actions.add_tag_edge(conn, int(src), int(dst), int(rel))
 
 
+def remove_file_relation(src: int, dst: int, rel: int) -> None:
+    with writes.transaction() as conn:
+        actions.remove_file_edge(conn, int(src), int(dst), int(rel))
+
+
+def remove_tag_relation(src: int, dst: int, rel: int) -> None:
+    with writes.transaction() as conn:
+        actions.remove_tag_edge(conn, int(src), int(dst), int(rel))
+
+
 def rename_file(file_id: int, name: str) -> None:
     clean = name.strip()
     if not clean:

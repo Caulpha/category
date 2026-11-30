@@ -393,8 +393,8 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self._save_button.add_css_class("suggested-action")
         self._save_button.connect("clicked", lambda _b: self._save_text())
         actions.append(self._save_button)
+        bar.append(actions)
         toolbar.append(bar)
-        toolbar.append(actions)
         self._content.append(toolbar)
 
     def _build_body(self) -> None:
@@ -551,6 +551,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
                 on_quit=self._request_close,
                 on_force_quit=self._force_close,
                 on_reload=lambda force=False: self.reload_if_changed(force=force),
+                clipboard=bool(getattr(self.app.config, "vim_clipboard", False)),
             )
             self._update_vim_status()
         return panel

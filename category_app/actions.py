@@ -194,6 +194,17 @@ def remove_tag_edge(
     )
 
 
+def remove_file_edge(
+    conn: psycopg.Connection[Any], src: int, dst: int, rel: int
+) -> None:
+    """Detach one file -> file relation edge."""
+    db.rows(
+        conn,
+        "delete from category.file_rel where src = %s and dst = %s and rel = %s",
+        (src, dst, rel),
+    )
+
+
 def rename_file_record(
     conn: psycopg.Connection[Any],
     file_id: int,

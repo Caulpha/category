@@ -77,7 +77,11 @@ def config_path() -> Path:
 def _defaults() -> dict[str, Any]:
     return {
         "version": 1,
-        "editor": {"vim_mode": False, "new_file_format": NEW_FILE_FORMAT_DEFAULT},
+        "editor": {
+            "vim_mode": False,
+            "vim_clipboard": False,
+            "new_file_format": NEW_FILE_FORMAT_DEFAULT,
+        },
         "multae": {
             "auto_preview": False,
             "recent_highlight_count": RECENT_HIGHLIGHT_DEFAULT,
@@ -244,6 +248,7 @@ class Config:
             editor = {}
             self.data["editor"] = editor
         editor["vim_mode"] = bool(editor.get("vim_mode", False))
+        editor["vim_clipboard"] = bool(editor.get("vim_clipboard", False))
         raw_format = editor.get("new_file_format", NEW_FILE_FORMAT_DEFAULT)
         if not isinstance(raw_format, str):
             raw_format = NEW_FILE_FORMAT_DEFAULT
@@ -486,6 +491,14 @@ class Config:
     @vim_mode.setter
     def vim_mode(self, value: bool) -> None:
         self.data["editor"]["vim_mode"] = bool(value)
+
+    @property
+    def vim_clipboard(self) -> bool:
+        return bool(self.data["editor"].get("vim_clipboard", False))
+
+    @vim_clipboard.setter
+    def vim_clipboard(self, value: bool) -> None:
+        self.data["editor"]["vim_clipboard"] = bool(value)
 
     @property
     def new_file_format(self) -> str:

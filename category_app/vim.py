@@ -9,7 +9,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("GtkSource", "5")
-from gi.repository import Gtk  # noqa: E402
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 NORMAL = "NORMAL"
 INSERT = "INSERT"
@@ -33,6 +33,7 @@ class VimEngine:
         on_quit: Callable[[], None] | None = None,
         on_force_quit: Callable[[], None] | None = None,
         on_reload: Callable[[bool], None] | None = None,
+        clipboard: bool = False,
     ) -> None:
         self.view = view
         self.buffer = view.get_buffer()
@@ -41,6 +42,7 @@ class VimEngine:
         self.on_quit = on_quit
         self.on_force_quit = on_force_quit
         self.on_reload = on_reload
+        self.clipboard = bool(clipboard)
         self.mode = NORMAL
         self.count = ""
         self.pending_op: str | None = None
@@ -489,14 +491,24 @@ class VimEngine:
         self._set_cursor(before.count("\n"), offset - (before.rfind("\n") + 1))
 
     # -- 寄存器与编辑 -----------------------------------------------
-    def _yank(self, start: Gtk.TextIter, end: Gtk.TextIter, *, linewise: bool) -> None:
-        self.register = self.buffer.get_text(start, end, True)
+    def _set_register(self, text: str, linewise: bool) -> None:
+        self.register = text
         self.register_linewise = linewise
+        if not self.clipboard or not text:
+            return
+        try:
+            display = Gdk.Display.get_default()
+            if display is not None:
+                display.get_clipboard().set(text)
+        except Exception:
+            pass
+
+    def _yank(self, start: Gtk.TextIter, end: Gtk.TextIter, *, linewise: bool) -> None:
+        self._set_register(self.buffer.get_text(start, end, True), linewise)
         self._status("已复制")
 
     def _delete(self, start: Gtk.TextIter, end: Gtk.TextIter, *, linewise: bool) -> None:
-        self.register = self.buffer.get_text(start, end, True)
-        self.register_linewise = linewise
+        self._set_register(self.buffer.get_text(start, end, True), linewise)
         self._delete_range(start, end)
 
     def _delete_line(self, line: int, count: int = 1) -> None:
@@ -517,15 +529,45 @@ class VimEngine:
         text = self.buffer.get_text(start, end, True)
         if not text.endswith("\n"):
             text += "\n"
-        self.register = text
-        self.register_linewise = True
+        self._set_register(text, True)
         self._status(f"已复制 {count} 行")
 
     def _paste(self, before: bool) -> None:
-        if not self.register:
+        if self.clipboard:
+            self._paste_clipboard(before)
+            return
+        self._paste_register(self.register, self.register_linewise, before)
+
+    def _paste_clipboard(self, before: bool) -> None:
+        try:
+            display = Gdk.Display.get_default()
+            clipboard = display.get_clipboard() if display is not None else None
+        except Exception:
+            clipboard = None
+        if clipboard is None:
+            self._paste_register(self.register, self.register_linewise, before)
+            return
+
+        def done(clip, result) -> None:
+            try:
+                text = clip.read_text_finish(result) or ""
+            except GLib.Error:
+                text = ""
+            if text:
+                self._paste_register(text, text.endswith("\n"), before)
+            else:
+                self._paste_register(self.register, self.register_linewise, before)
+
+        try:
+            clipboard.read_text_async(None, done)
+        except Exception:
+            self._paste_register(self.register, self.register_linewise, before)
+
+    def _paste_register(self, text: str, linewise: bool, before: bool) -> None:
+        if not text:
             return
         line, col = self.cursor()
-        if self.register_linewise:
+        if linewise:
             if before:
                 target_line = line
             else:
@@ -536,12 +578,12 @@ class VimEngine:
                 prefix = "\n"
             self._begin()
             try:
-                self.buffer.insert(it, prefix + self.register)
+                self.buffer.insert(it, prefix + text)
             finally:
                 self._end()
             self._set_cursor(min(target_line, self._line_count() - 1), 0)
         else:
-            self._insert_text(self.register)
+            self._insert_text(text)
             self._set_cursor(line, col)
 
     def _enter_insert(self, where: str, *, pending: dict | None = None) -> None:

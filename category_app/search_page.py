@@ -148,7 +148,6 @@ class SearchPageMixin:
             self.tree_box.remove(child)
             child = nxt
 
-        self._update_tree_batch_controls()
         self.tree_batch.order = []
         self._tree_batch_buttons = {}
 
@@ -229,6 +228,7 @@ class SearchPageMixin:
                     walk(children, depth + 1)
 
         walk(self.search.nodes, 0)
+        self._update_tree_batch_controls()
 
     def _selected_tree_nodes(self) -> list[dict[str, Any]]:
         return [
