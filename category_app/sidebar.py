@@ -12,7 +12,7 @@ from typing import Any
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, Gtk  # noqa: E402
 
 from . import db, service  # noqa: E402
 
@@ -184,6 +184,7 @@ class SidebarMixin:
             "tag_count": 0,
             "path_key": key,
             "repeat": repeat,
+            "has_children": bool(children.get(file_id)),
         }
         row = self._row(entry, depth, dir_open=key in self.workspace.expanded)
         self.list.append(row)
@@ -347,11 +348,7 @@ class SidebarMixin:
                         if other != key and other.startswith("v") and other.rsplit("/", 1)[-1].lstrip("v") == tag_part:
                             self.workspace.expanded.discard(other)
                 if kind == "gdir":
-                    if n_press >= 2:
-                        pending = getattr(r, "_gdir_toggle", None)
-                        if pending:
-                            GLib.source_remove(pending)
-                            r._gdir_toggle = None
+                    if not item.get("has_children"):
                         self._activate_graph_node(
                             {
                                 "kind": "file",
@@ -362,19 +359,12 @@ class SidebarMixin:
                             }
                         )
                         return
-                    pending = getattr(r, "_gdir_toggle", None)
-                    if pending:
-                        GLib.source_remove(pending)
-                    def toggle_graph_dir(row=r, path_key=key) -> bool:
-                        row._gdir_toggle = None
-                        if path_key in self.workspace.expanded:
-                            self.workspace.expanded.discard(path_key)
-                        else:
-                            self.workspace.expanded.add(path_key)
-                        self._clear_highlights()
-                        self.refresh()
-                        return False
-                    r._gdir_toggle = GLib.timeout_add(220, toggle_graph_dir)
+                    if key in self.workspace.expanded:
+                        self.workspace.expanded.discard(key)
+                    else:
+                        self.workspace.expanded.add(key)
+                    self._clear_highlights()
+                    self.refresh()
                     return
                 if key in self.workspace.expanded:
                     self.workspace.expanded.discard(key)
