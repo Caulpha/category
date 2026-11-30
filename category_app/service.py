@@ -346,6 +346,130 @@ def graph_directory(conn: psycopg.Connection[Any], tag_id: int) -> dict[str, Any
     }
 
 
+def root_graph(
+    conn: psycopg.Connection[Any], tag_id: int, source: str = "virtual"
+) -> dict[str, Any]:
+    """Graph of a virtual/graph directory root without the root relation tag."""
+    tag = get_tag(conn, tag_id)
+    if tag is None:
+        return {
+            "title": "关系图",
+            "center": None,
+            "nodes": [],
+            "edges": [],
+            "empty": "标签不存在",
+            "edge_info": False,
+        }
+    if source == "graph":
+        tree = graph_directory(conn, tag_id)
+        if tree is None:
+            return {
+                "title": "关系图",
+                "center": None,
+                "nodes": [],
+                "edges": [],
+                "empty": "图目录不存在",
+                "edge_info": False,
+            }
+        nodes = [
+            {**node, "key": f"f{file_id}", "kind": "file", "center": False}
+            for file_id, node in tree["nodes"].items()
+        ]
+        edges = [
+            {"src": f"f{src}", "dst": f"f{dst}", "label": "", "info": ""}
+            for src, children in tree["children"].items()
+            for dst in children
+        ]
+        return {
+            "title": f"关系图：{tag['tag_name']}",
+            "center": None,
+            "nodes": nodes,
+            "edges": edges,
+            "empty": "这个图目录还没有单元",
+            "edge_info": False,
+        }
+
+    tag_rows = db.rows(
+        conn,
+        """
+        select tr.src, tr.dst,
+               s.tag_name as src_name, s.tag_info as src_info,
+               d.tag_name as dst_name, d.tag_info as dst_info
+        from category.tag_rel tr
+        join category.tag s on s.tag_id = tr.src
+        join category.tag d on d.tag_id = tr.dst
+        where tr.rel = %s and (tr.src <> %s or tr.dst <> %s)
+        order by lower(s.tag_name), lower(d.tag_name), tr.dst
+        limit 200
+        """,
+        (tag_id, tag_id, tag_id),
+    )
+    nodes: dict[str, dict[str, Any]] = {}
+    edges: list[dict[str, Any]] = []
+    for row in tag_rows:
+        src, dst = int(row["src"]), int(row["dst"])
+        if src != tag_id:
+            nodes.setdefault(
+                f"t{src}",
+                {"key": f"t{src}", "kind": "tag", "label": row["src_name"], "tag_id": src},
+            )
+        if dst != tag_id:
+            nodes.setdefault(
+                f"t{dst}",
+                {"key": f"t{dst}", "kind": "tag", "label": row["dst_name"], "tag_id": dst},
+            )
+        if src != tag_id and dst != tag_id:
+            edges.append({"src": f"t{src}", "dst": f"t{dst}", "label": "", "info": ""})
+
+    file_rows = db.rows(
+        conn,
+        """
+        select ft.tag_id, f.file_id,
+               coalesce(f.original_name, f.rel_path) as name,
+               f.rel_path, f.mime, f.root_key
+        from category.file_tag ft
+        join category.file f on f.file_id = ft.file_id
+        where ft.tag_id = %s
+           or ft.tag_id in (
+               select tr.src from category.tag_rel tr where tr.rel = %s
+               union
+               select tr.dst from category.tag_rel tr where tr.rel = %s
+           )
+        order by lower(coalesce(f.original_name, f.rel_path)), f.file_id
+        limit 200
+        """,
+        (tag_id, tag_id, tag_id),
+    )
+    for row in file_rows:
+        file_id = int(row["file_id"])
+        key = f"f{file_id}"
+        nodes.setdefault(
+            key,
+            {
+                "key": key,
+                "kind": "file",
+                "label": row["name"] or row["rel_path"],
+                "file_id": file_id,
+                "rel_path": row["rel_path"],
+                "mime": row["mime"],
+                "root_key": row["root_key"],
+                "path": str(Path(row["root_key"]) / row["rel_path"]),
+            },
+        )
+        parent = f"t{row['tag_id']}"
+        if parent in nodes:
+            edges.append({"src": parent, "dst": key, "label": "", "info": ""})
+
+    return {
+        "title": f"关系图：{tag['tag_name']}",
+        "center": None,
+        "nodes": list(nodes.values()),
+        "edges": edges,
+        "empty": "这个虚目录还没有单元",
+        "edge_info": False,
+    }
+
+
 def _graph_file_node(file_id: int, row: dict[str, Any], side: str) -> dict[str, Any]:
     return {
         "file_id": file_id,

@@ -102,3 +102,81 @@ def test_graph_directory_keeps_one_root_for_a_cycle(monkeypatch):
     assert data is not None
     assert data["roots"] == [1]
     assert data["children"] == {1: [2], 2: [1]}
+
+
+def test_root_graph_for_graph_directory_omits_the_root_tag(monkeypatch):
+    from category_app import service
+
+    monkeypatch.setattr(
+        service,
+        "get_tag",
+        lambda *_a, **_k: {"tag_id": 9, "tag_name": "parent"},
+    )
+    monkeypatch.setattr(
+        service,
+        "graph_directory",
+        lambda *_a, **_k: {
+            "nodes": {
+                1: {"file_id": 1, "label": "A", "path": "/root/a", "mime": None},
+                2: {"file_id": 2, "label": "B", "path": "/root/b", "mime": None},
+            },
+            "children": {1: [2]},
+            "roots": [1],
+        },
+    )
+
+    data = service.root_graph(None, 9, "graph")
+
+    assert data["title"] == "关系图：parent"
+    assert data["center"] is None
+    assert {node["key"] for node in data["nodes"]} == {"f1", "f2"}
+    assert [node["kind"] for node in data["nodes"]] == ["file", "file"]
+    assert data["edges"] == [{"src": "f1", "dst": "f2", "label": "", "info": ""}]
+    assert data["edge_info"] is False
+
+
+def test_root_graph_for_virtual_directory_hides_root_and_links_files(monkeypatch):
+    from category_app import service
+
+    tag_rows = [
+        {
+            "src": 9, "dst": 1, "src_name": "root", "src_info": "",
+            "dst_name": "A", "dst_info": "",
+        },
+        {
+            "src": 1, "dst": 2, "src_name": "A", "src_info": "",
+            "dst_name": "B", "dst_info": "",
+        },
+    ]
+    file_rows = [
+        {
+            "tag_id": 9, "file_id": 4, "name": "direct", "rel_path": "direct",
+            "mime": None, "root_key": "/root",
+        },
+        {
+            "tag_id": 1, "file_id": 5, "name": "child", "rel_path": "child",
+            "mime": None, "root_key": "/root",
+        },
+    ]
+
+    def fake_rows(_conn, sql, *_args, **_kwargs):
+        if "from category.file_tag" in sql:
+            return file_rows
+        if "from category.tag_rel" in sql:
+            return tag_rows
+        return []
+
+    monkeypatch.setattr(service, "get_tag", lambda *_a, **_k: {"tag_id": 9, "tag_name": "root"})
+    monkeypatch.setattr(service.db, "rows", fake_rows)
+
+    data = service.root_graph(None, 9, "virtual")
+
+    assert data["title"] == "关系图：root"
+    assert data["center"] is None
+    assert {node["key"] for node in data["nodes"]} == {"t1", "t2", "f4", "f5"}
+    assert "t9" not in {node["key"] for node in data["nodes"]}
+    assert data["edges"] == [
+        {"src": "t1", "dst": "t2", "label": "", "info": ""},
+        {"src": "t1", "dst": "f5", "label": "", "info": ""},
+    ]
+    assert data["edge_info"] is False

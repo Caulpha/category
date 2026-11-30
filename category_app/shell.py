@@ -460,6 +460,31 @@ class ShellMixin:
         if isinstance(file_id, int):
             self._open_file(file_id)
 
+    def _open_root_graph(self, tag_id: int, source: str) -> None:
+        """Open a standalone graph tab for a virtual/graph directory root."""
+        if source not in {"virtual", "graph"}:
+            return
+        page = GraphView(on_activate=self._activate_graph_node)
+        before = len(self.workspace.tabs)
+        self._new_tab(
+            "关系图",
+            f"rootgraph:{source}:{tag_id}",
+            page,
+            on_refresh=page.refresh,
+        )
+        if len(self.workspace.tabs) == before:
+            return
+        # Load only after the page is in the stack; WebKit can drop the first
+        # HTML load if it happens before the new page is mapped.
+        page.set_root_context(int(tag_id), source)
+        tab = self.workspace.current()
+        if tab is not None:
+            tab["title"] = page.tab_title()
+        self._refresh_tabbar()
+        self._set_current_graph_spec(
+            {"kind": "root", "id": int(tag_id), "source": source}
+        )
+
     def _set_current_graph_spec(self, spec: dict[str, Any] | None) -> None:
         tab = self.workspace.current()
         if tab is None:
@@ -489,12 +514,16 @@ class ShellMixin:
         if not hasattr(self, "graph_view"):
             return
         spec = self._current_graph_spec()
-        if spec is None or spec.get("kind") not in {"file", "tag"}:
+        if spec is None or spec.get("kind") not in {"file", "tag", "root"}:
             self.graph_view.clear("当前页面没有关系图")
             return
         entity_id = spec.get("id")
         if not isinstance(entity_id, int):
             self.graph_view.clear("当前页面没有关系图")
+            return
+        if spec.get("kind") == "root":
+            source = str(spec.get("source") or "virtual")
+            self.graph_view.set_root_context(entity_id, source)
             return
         self.graph_view.set_context(str(spec["kind"]), entity_id)
 

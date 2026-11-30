@@ -42,6 +42,7 @@ class MenusMixin:
         if entry.get("kind") == "gtag":
             items += [
                 ("查看该标签", lambda: self._open_tag(entry["tag_id"])),
+                ("graph view", lambda: self._open_root_graph(entry["tag_id"], "graph")),
             ]
         elif entry.get("kind") == "gdir":
             items += [
@@ -64,6 +65,9 @@ class MenusMixin:
                 ("删除标签…", lambda: self._delete_virtual_tag(entry)),
             ]
             if entry["tag_id"] == entry["root_id"]:
+                items.append(
+                    ("graph view", lambda: self._open_root_graph(entry["tag_id"], "virtual"))
+                )
                 items.append(("从列表移除", lambda: self._remove_virtual_root(entry["tag_id"])))
             else:
                 items += [

@@ -62,9 +62,13 @@ class GraphView(Gtk.Box):
         on_activate: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.set_hexpand(True)
+        self.set_vexpand(True)
         self._on_activate = on_activate
         self._kind: str | None = None
         self._entity_id: int | None = None
+        self._root_source: str | None = None
+        self._show_edge_info = True
         self._file_mode = "both"
         self._tag_mode = "both"
         self._nodes: list[_Node] = []
@@ -145,6 +149,8 @@ class GraphView(Gtk.Box):
         same = self._kind == kind and self._entity_id == entity_id
         self._kind = kind
         self._entity_id = entity_id
+        self._root_source = None
+        self._show_edge_info = True
         if not same:
             if kind == "file":
                 self._file_mode = "both"
@@ -152,10 +158,27 @@ class GraphView(Gtk.Box):
                 self._tag_mode = "both"
         self._load()
 
+    def set_root_context(self, tag_id: int, source: str = "virtual") -> None:
+        """Show the units below a virtual/graph directory root, without the root."""
+        if source not in {"virtual", "graph"}:
+            self.clear()
+            return
+        self._kind = "root"
+        self._entity_id = int(tag_id)
+        self._root_source = source
+        self._show_edge_info = False
+        self._load()
+
+    def tab_title(self) -> str:
+        """Title for a standalone tab hosting this graph."""
+        return self._title.get_text() or "关系图"
+
     def clear(self, message: str = "当前页面没有关系图") -> None:
         """Show a neutral empty state."""
         self._kind = None
         self._entity_id = None
+        self._root_source = None
+        self._show_edge_info = True
         self._nodes = []
         self._edges = []
         self._node_data = {}
@@ -177,7 +200,11 @@ class GraphView(Gtk.Box):
             return
         try:
             with db.connect() as conn:
-                if self._kind == "file":
+                if self._kind == "root":
+                    raw = service.root_graph(
+                        conn, self._entity_id, self._root_source or "virtual"
+                    )
+                elif self._kind == "file":
                     raw = service.file_graph(conn, self._entity_id, self._file_mode)
                 else:
                     raw = service.tag_graph(conn, self._entity_id, self._tag_mode)
@@ -225,20 +252,25 @@ class GraphView(Gtk.Box):
         self._center = str(raw["center"]) if raw.get("center") else None
         self._empty = str(raw.get("empty") or "没有可显示的关系")
         self._is_relation = bool(raw.get("is_relation"))
+        self._show_edge_info = bool(raw.get("edge_info", True))
         self._title.set_text(str(raw.get("title") or "关系图"))
 
-        is_tag = self._kind == "tag"
-        self._configure_mode_buttons(self._kind)
-        self._mode_grid.set_visible(True)
-        self._sync_modes(self._tag_mode if is_tag else self._file_mode)
-        if is_tag:
-            self._hint.set_text(
-                "滚轮缩放、拖动平移；可切换出边、入边、融合或关系视图；悬停连线查看关系标签和备注"
-            )
+        if self._kind == "root":
+            self._mode_grid.set_visible(False)
+            self._hint.set_text("滚轮缩放、拖动平移；点击节点打开内容页，右键进入内容页")
         else:
-            self._hint.set_text(
-                "tag 作为连线；可切换作为源、作为靶或混合；滚轮缩放、拖动平移；悬停连线查看 tag 名称和备注"
-            )
+            is_tag = self._kind == "tag"
+            self._configure_mode_buttons(self._kind)
+            self._mode_grid.set_visible(True)
+            self._sync_modes(self._tag_mode if is_tag else self._file_mode)
+            if is_tag:
+                self._hint.set_text(
+                    "滚轮缩放、拖动平移；可切换出边、入边、融合或关系视图；悬停连线查看关系标签和备注"
+                )
+            else:
+                self._hint.set_text(
+                    "tag 作为连线；可切换作为源、作为靶或混合；滚轮缩放、拖动平移；悬停连线查看 tag 名称和备注"
+                )
         self._render()
 
     def _configure_mode_buttons(self, kind: str | None) -> None:
@@ -296,14 +328,14 @@ class GraphView(Gtk.Box):
 
     # -- HTML/SVG rendering -------------------------------------------
     def _render(self) -> None:
-        if not self._nodes or not self._edges:
+        if not self._nodes or (not self._edges and self._kind != "root"):
             body = f'<div class="empty">{html.escape(self._empty)}</div>'
             self._webview.load_html(self._page(body), "about:blank")
             return
 
         circles = self._layout()
         max_label = max((self._text_width(node.label) for node in self._nodes), default=0.0)
-        extra = max(0.0, max_label - 60.0)
+        extra = max(80.0, max_label - 24.0)
         view_width = _VIEW_WIDTH + 2 * extra
         view_left = -extra
         parts = [
@@ -330,14 +362,22 @@ class GraphView(Gtk.Box):
             x1, y1, x2, y2 = geometry
             label = html.escape(edge.label, quote=True)
             info = html.escape(edge.info, quote=True)
-            parts.append(
-                f'<g class="edge" data-label="{label}" data-info="{info}">'
-                f'<line class="edge-hit" x1="{x1:.1f}" y1="{y1:.1f}" '
-                f'x2="{x2:.1f}" y2="{y2:.1f}"/>'
-                f'<line class="edge-line" x1="{x1:.1f}" y1="{y1:.1f}" '
-                f'x2="{x2:.1f}" y2="{y2:.1f}"/>'
-                "</g>"
-            )
+            if self._show_edge_info:
+                parts.append(
+                    f'<g class="edge" data-label="{label}" data-info="{info}">'
+                    f'<line class="edge-hit" x1="{x1:.1f}" y1="{y1:.1f}" '
+                    f'x2="{x2:.1f}" y2="{y2:.1f}"/>'
+                    f'<line class="edge-line" x1="{x1:.1f}" y1="{y1:.1f}" '
+                    f'x2="{x2:.1f}" y2="{y2:.1f}"/>'
+                    "</g>"
+                )
+            else:
+                parts.append(
+                    f'<g class="edge plain">'
+                    f'<line class="edge-line" x1="{x1:.1f}" y1="{y1:.1f}" '
+                    f'x2="{x2:.1f}" y2="{y2:.1f}"/>'
+                    "</g>"
+                )
         center_y = _VIEW_HEIGHT / 2
         for node in self._nodes:
             circle = circles.get(node.key)
