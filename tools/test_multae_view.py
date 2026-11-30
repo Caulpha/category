@@ -218,6 +218,72 @@ def main() -> int:
             window.graph_view._on_activate = old_graph_activate
             window.graph_view._node_data = old_graph_data
 
+            def _icon_names(widget):
+                names = []
+                for child in _descendants(widget):
+                    if isinstance(child, Gtk.Image):
+                        name = child.get_icon_name()
+                        if name:
+                            names.append(name)
+                return names
+
+            graph_root_entry = {
+                "name": "root-tag",
+                "path": "",
+                "is_dir": True,
+                "kind": "gtag",
+                "tag_id": 1,
+                "path_key": "g1",
+                "has_children": True,
+                "registered": False,
+                "file_id": None,
+                "mime": None,
+                "tag_count": 0,
+            }
+            graph_root_icons = _icon_names(window._row(graph_root_entry, 0, False))
+            check("network-workgroup-symbolic" in graph_root_icons,
+                  "the graph root uses the relation-hub icon")
+            check("pan-end-symbolic" in graph_root_icons,
+                  "the collapsed graph root has an expander")
+
+            graph_node_entry = {
+                "name": "node",
+                "path": "/tmp/node",
+                "is_dir": True,
+                "kind": "gdir",
+                "tag_id": 1,
+                "file_id": 2,
+                "path_key": "g1:2",
+                "has_children": True,
+                "registered": True,
+                "mime": "text/plain",
+                "tag_count": 0,
+            }
+            graph_node_icons = _icon_names(window._row(graph_node_entry, 1, True))
+            check("media-record-symbolic" in graph_node_icons,
+                  "graph file nodes use the dot icon")
+            check("pan-down-symbolic" in graph_node_icons,
+                  "the expanded graph node has an expander")
+
+            graph_leaf_entry = dict(graph_node_entry)
+            graph_leaf_entry.update(
+                file_id=3,
+                path_key="g1:3",
+                has_children=False,
+            )
+            graph_leaf_icons = _icon_names(window._row(graph_leaf_entry, 1, False))
+            check("media-record-symbolic" in graph_leaf_icons,
+                  "graph leaves keep the dot icon")
+            check("pan-end-symbolic" not in graph_leaf_icons
+                  and "pan-down-symbolic" not in graph_leaf_icons,
+                  "graph leaves have no expander")
+
+            graph_repeat_entry = dict(graph_node_entry)
+            graph_repeat_entry.update(repeat=True)
+            graph_repeat_icons = _icon_names(window._row(graph_repeat_entry, 1, False))
+            check(graph_repeat_icons.count("media-record-symbolic") == 2,
+                  "repeat graph nodes use two offset dots")
+
             detail_probe = Gtk.Box()
             window._append_file_tags(
                 detail_probe,

@@ -138,6 +138,7 @@ class SidebarMixin:
             "kind": "gtag",
             "tag_id": tag_id,
             "path_key": key,
+            "has_children": bool(data["roots"]),
             "registered": False,
             "file_id": None,
             "mime": None,
@@ -263,6 +264,31 @@ class SidebarMixin:
         icon.set_tooltip_text("重复显示的虚目录")
         return icon
 
+    def _repeat_graph_node_icon(self) -> Gtk.Widget:
+        icon = Gtk.Fixed()
+        icon.set_size_request(16, 16)
+        back = Gtk.Image.new_from_icon_name("media-record-symbolic")
+        back.set_pixel_size(10)
+        front = Gtk.Image.new_from_icon_name("media-record-symbolic")
+        front.set_pixel_size(10)
+        icon.put(back, 0, 5)
+        icon.put(front, 5, 0)
+        icon.set_tooltip_text("重复显示的图节点")
+        return icon
+
+    def _graph_expander(self, entry: dict[str, Any], dir_open: bool) -> Gtk.Widget:
+        if not entry.get("has_children") or entry.get("repeat"):
+            spacer = Gtk.Box()
+            spacer.set_size_request(12, 12)
+            return spacer
+        icon = Gtk.Image.new_from_icon_name(
+            "pan-down-symbolic" if dir_open else "pan-end-symbolic"
+        )
+        icon.set_pixel_size(12)
+        icon.set_valign(Gtk.Align.CENTER)
+        icon.set_tooltip_text("收起" if dir_open else "展开")
+        return icon
+
     def _row(self, entry: dict[str, Any], depth: int = 0, dir_open: bool = False) -> Gtk.ListBoxRow:
         row = Gtk.ListBoxRow()
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -270,16 +296,30 @@ class SidebarMixin:
         box.set_margin_end(8)
         box.set_margin_top(3)
         box.set_margin_bottom(3)
-        if entry.get("kind") in {"vdir", "gtag", "gdir"}:
-            icon_name = "folder-open-symbolic" if dir_open else "folder-symbolic"
-        elif entry["is_dir"]:
-            icon_name = "folder-open-symbolic" if dir_open else "folder-symbolic"
+        kind = entry.get("kind")
+        if kind in {"gtag", "gdir"}:
+            box.append(self._graph_expander(entry, dir_open))
+            if entry.get("repeat"):
+                box.append(self._repeat_graph_node_icon())
+            else:
+                icon_name = (
+                    "network-workgroup-symbolic"
+                    if kind == "gtag"
+                    else "media-record-symbolic"
+                )
+                icon = Gtk.Image.new_from_icon_name(icon_name)
+                icon.set_pixel_size(16 if kind == "gtag" else 12)
+                icon.set_tooltip_text("图根：关系标签" if kind == "gtag" else "图节点")
+                box.append(icon)
         else:
-            icon_name = "text-x-generic-symbolic"
-        if entry.get("repeat"):
-            box.append(self._repeat_folder_icon())
-        else:
-            box.append(Gtk.Image.new_from_icon_name(icon_name))
+            if entry["is_dir"]:
+                icon_name = "folder-open-symbolic" if dir_open else "folder-symbolic"
+            else:
+                icon_name = "text-x-generic-symbolic"
+            if entry.get("repeat"):
+                box.append(self._repeat_folder_icon())
+            else:
+                box.append(Gtk.Image.new_from_icon_name(icon_name))
         label = Gtk.Label(label=entry["name"], xalign=0, ellipsize=3)
         label.set_hexpand(True)
         box.append(label)
