@@ -183,6 +183,28 @@ def main() -> int:
             window._switch_left("dir")
             window.btn_dir.set_active(True)
 
+            graph_calls: list[dict] = []
+            old_graph_activate = window.graph_view._on_activate
+            old_graph_data = dict(window.graph_view._node_data)
+            window.graph_view._on_activate = graph_calls.append
+            window.graph_view._node_data = {
+                "probe": {"kind": "file", "file_id": 7, "label": "probe"}
+            }
+
+            class _GraphValue:
+                def to_string(self):
+                    return '{"key": "probe"}'
+
+            window.graph_view._on_node_message(None, _GraphValue())
+            check(graph_calls == [{"kind": "file", "file_id": 7, "label": "probe"}],
+                  "graph node messages activate the node")
+            window.graph_view._node_data = {}
+            window.graph_view._on_node_message(None, _GraphValue())
+            check(len(graph_calls) == 1,
+                  "unknown graph nodes are ignored")
+            window.graph_view._on_activate = old_graph_activate
+            window.graph_view._node_data = old_graph_data
+
             detail_probe = Gtk.Box()
             window._append_file_tags(
                 detail_probe,

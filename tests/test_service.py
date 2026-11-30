@@ -40,3 +40,65 @@ def test_resolve_root_uses_the_most_specific_candidate(tmp_path):
     assert service.resolve_root(root, [managed, root]) == root
     assert service.resolve_root(nested, [managed]) == managed
     assert service.resolve_root(nested, [tmp_path / "other"]) == nested
+
+
+def test_graph_directory_builds_roots_and_directed_children(monkeypatch):
+    from category_app import service
+
+    rows = [
+        {
+            "src": 1, "dst": 2,
+            "src_name": "A", "src_path": "a.md", "src_mime": "text/markdown",
+            "src_root": "/root",
+            "dst_name": "B", "dst_path": "b.md", "dst_mime": "text/markdown",
+            "dst_root": "/root",
+        },
+        {
+            "src": 3, "dst": 1,
+            "src_name": "C", "src_path": "c.md", "src_mime": "text/markdown",
+            "src_root": "/root",
+            "dst_name": "A", "dst_path": "a.md", "dst_mime": "text/markdown",
+            "dst_root": "/root",
+        },
+    ]
+    monkeypatch.setattr(
+        service.db, "one",
+        lambda *_args, **_kwargs: {"tag_id": 9, "tag_name": "parent"},
+    )
+    monkeypatch.setattr(
+        service.db, "rows",
+        lambda *_args, **_kwargs: rows,
+    )
+
+    data = service.graph_directory(None, 9)
+
+    assert data is not None
+    assert data["roots"] == [3]
+    assert data["children"] == {1: [2], 3: [1]}
+    assert data["nodes"][2]["label"] == "B"
+    assert data["nodes"][2]["path"] == "/root/b.md"
+
+
+def test_graph_directory_keeps_one_root_for_a_cycle(monkeypatch):
+    from category_app import service
+
+    rows = [
+        {
+            "src": 1, "dst": 2,
+            "src_name": "A", "src_path": "a", "src_mime": None, "src_root": "/r",
+            "dst_name": "B", "dst_path": "b", "dst_mime": None, "dst_root": "/r",
+        },
+        {
+            "src": 2, "dst": 1,
+            "src_name": "B", "src_path": "b", "src_mime": None, "src_root": "/r",
+            "dst_name": "A", "dst_path": "a", "dst_mime": None, "dst_root": "/r",
+        },
+    ]
+    monkeypatch.setattr(service.db, "one", lambda *_a, **_k: {"tag_id": 1, "tag_name": "cycle"})
+    monkeypatch.setattr(service.db, "rows", lambda *_a, **_k: rows)
+
+    data = service.graph_directory(None, 1)
+
+    assert data is not None
+    assert data["roots"] == [1]
+    assert data["children"] == {1: [2], 2: [1]}

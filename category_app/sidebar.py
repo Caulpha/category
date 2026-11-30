@@ -12,7 +12,7 @@ from typing import Any
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, Gtk  # noqa: E402
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 from . import db, service  # noqa: E402
 
@@ -96,10 +96,102 @@ class SidebarMixin:
         if self.workspace.section_open["virtual"]:
             for root_id in vroots:
                 self._render_virtual(root_id, 0, f"v{root_id}", root_id, None)
+        self._section_row("图目录", 0, "graph")
+        if self.workspace.section_open.get("graph", True):
+            self._render_graph_roots()
         self._suppress_select = False
         self.crumb.set_text("目录")
         expanded = len(self.workspace.expanded)
         self.status.set_text(f"{len(visible_roots)} 个根 · 展开 {expanded} 个目录 · {len(self.workspace.rows)} 行")
+
+    def _render_graph_roots(self) -> None:
+        try:
+            with db.connect() as conn:
+                tags = service.graph_directory_tags(conn)
+        except Exception as exc:
+            self._section_row(f"图目录（读取失败：{exc}）", 1)
+            return
+        for tag in tags:
+            self._render_graph_tag(int(tag["tag_id"]), 1)
+
+    def _render_graph_tag(self, tag_id: int, depth: int) -> None:
+        try:
+            with db.connect() as conn:
+                data = service.graph_directory(conn, tag_id)
+        except Exception as exc:
+            self._section_row(f"标签 {tag_id}（读取失败：{exc}）", depth)
+            return
+        if data is None:
+            return
+        key = f"g{tag_id}"
+        entry = {
+            "name": data["tag_name"],
+            "path": "",
+            "is_dir": True,
+            "kind": "gtag",
+            "tag_id": tag_id,
+            "path_key": key,
+            "registered": False,
+            "file_id": None,
+            "mime": None,
+            "tag_count": 0,
+        }
+        row = self._row(entry, depth, dir_open=key in self.workspace.expanded)
+        self.list.append(row)
+        self.workspace.rows.append(row)
+        if key not in self.workspace.expanded:
+            return
+        for file_id in data["roots"]:
+            self._render_graph_file(
+                tag_id,
+                file_id,
+                depth + 1,
+                frozenset(),
+                data["nodes"],
+                data["children"],
+            )
+
+    def _render_graph_file(
+        self,
+        tag_id: int,
+        file_id: int,
+        depth: int,
+        ancestors: frozenset[int],
+        nodes: dict[int, dict[str, Any]],
+        children: dict[int, list[int]],
+    ) -> None:
+        node = nodes.get(file_id)
+        if node is None:
+            return
+        key = f"g{tag_id}:{file_id}"
+        repeat = file_id in ancestors
+        entry = {
+            "name": node["label"],
+            "path": node["path"],
+            "is_dir": True,
+            "kind": "gdir",
+            "tag_id": tag_id,
+            "file_id": file_id,
+            "registered": True,
+            "mime": node["mime"],
+            "tag_count": 0,
+            "path_key": key,
+            "repeat": repeat,
+        }
+        row = self._row(entry, depth, dir_open=key in self.workspace.expanded)
+        self.list.append(row)
+        self.workspace.rows.append(row)
+        if repeat or key not in self.workspace.expanded:
+            return
+        for child in children.get(file_id, []):
+            self._render_graph_file(
+                tag_id,
+                child,
+                depth + 1,
+                ancestors | {file_id},
+                nodes,
+                children,
+            )
 
     def _render_dir(self, path: Path, depth: int) -> None:
         key = str(path.resolve())
@@ -170,7 +262,7 @@ class SidebarMixin:
         box.set_margin_end(8)
         box.set_margin_top(3)
         box.set_margin_bottom(3)
-        if entry.get("kind") == "vdir":
+        if entry.get("kind") in {"vdir", "gtag", "gdir"}:
             icon_name = "folder-open-symbolic" if dir_open else "folder-symbolic"
         elif entry["is_dir"]:
             icon_name = "folder-open-symbolic" if dir_open else "folder-symbolic"
@@ -185,6 +277,10 @@ class SidebarMixin:
         box.append(label)
         if entry.get("kind") == "vdir":
             badge = "虚根" if entry.get("root_id") == entry.get("tag_id") else "虚目录"
+        elif entry.get("kind") == "gtag":
+            badge = "图根"
+        elif entry.get("kind") == "gdir":
+            badge = ""
         elif entry.get("kind") == "vfile":
             badge = ""
         elif entry["is_dir"]:
@@ -197,7 +293,7 @@ class SidebarMixin:
             tag = Gtk.Label(label=badge)
             tag.add_css_class("dim-label")
             box.append(tag)
-        if entry["is_dir"] and entry.get("kind") != "vdir":
+        if entry["is_dir"] and entry.get("kind") not in {"vdir", "gtag", "gdir"}:
             target = Path(entry["path"])
             add = Gtk.MenuButton(icon_name="list-add-symbolic")
             add.add_css_class("flat")
@@ -232,12 +328,47 @@ class SidebarMixin:
                 self._highlight_tag(item["tag_id"])
                 return
             if item["is_dir"]:
-                key = item.get("path_key") if item.get("kind") == "vdir" else str(Path(item["path"]).resolve())
-                if item.get("kind") == "vdir":
+                kind = item.get("kind")
+                key = (
+                    item.get("path_key")
+                    if kind in {"vdir", "gtag", "gdir"}
+                    else str(Path(item["path"]).resolve())
+                )
+                if kind == "vdir":
                     tag_part = str(key).rsplit("/", 1)[-1].lstrip("v")
                     for other in list(self.workspace.expanded):
                         if other != key and other.startswith("v") and other.rsplit("/", 1)[-1].lstrip("v") == tag_part:
                             self.workspace.expanded.discard(other)
+                if kind == "gdir":
+                    if n_press >= 2:
+                        pending = getattr(r, "_gdir_toggle", None)
+                        if pending:
+                            GLib.source_remove(pending)
+                            r._gdir_toggle = None
+                        self._activate_graph_node(
+                            {
+                                "kind": "file",
+                                "file_id": item.get("file_id"),
+                                "path": item.get("path"),
+                                "mime": item.get("mime"),
+                                "label": item.get("name"),
+                            }
+                        )
+                        return
+                    pending = getattr(r, "_gdir_toggle", None)
+                    if pending:
+                        GLib.source_remove(pending)
+                    def toggle_graph_dir(row=r, path_key=key) -> bool:
+                        row._gdir_toggle = None
+                        if path_key in self.workspace.expanded:
+                            self.workspace.expanded.discard(path_key)
+                        else:
+                            self.workspace.expanded.add(path_key)
+                        self._clear_highlights()
+                        self.refresh()
+                        return False
+                    r._gdir_toggle = GLib.timeout_add(220, toggle_graph_dir)
+                    return
                 if key in self.workspace.expanded:
                     self.workspace.expanded.discard(key)
                 else:

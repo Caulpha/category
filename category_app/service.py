@@ -285,6 +285,77 @@ def tag_page(conn: psycopg.Connection[Any], tag_id: int) -> dict[str, Any] | Non
     }
 
 
+def graph_directory_tags(conn: psycopg.Connection[Any]) -> list[dict[str, Any]]:
+    """Tags that participate in file-to-file relations, for the graph tree."""
+    return db.rows(
+        conn,
+        """
+        select t.tag_id, t.tag_name, count(*) as edge_count
+        from category.file_rel fr
+        join category.tag t on t.tag_id = fr.rel
+        group by t.tag_id, t.tag_name
+        order by lower(t.tag_name), t.tag_id
+        """,
+    )
+
+
+def graph_directory(conn: psycopg.Connection[Any], tag_id: int) -> dict[str, Any] | None:
+    """Build the directed file tree for one tag: file1 -> file2 means parent -> child."""
+    tag = db.one(conn, "select tag_id, tag_name from category.tag where tag_id = %s", (tag_id,))
+    if tag is None:
+        return None
+    rows = db.rows(
+        conn,
+        """
+        select fr.src, fr.dst,
+               coalesce(s.original_name, s.rel_path) as src_name,
+               s.rel_path as src_path, s.mime as src_mime, s.root_key as src_root,
+               coalesce(d.original_name, d.rel_path) as dst_name,
+               d.rel_path as dst_path, d.mime as dst_mime, d.root_key as dst_root
+        from category.file_rel fr
+        join category.file s on s.file_id = fr.src
+        join category.file d on d.file_id = fr.dst
+        where fr.rel = %s
+        order by lower(coalesce(s.original_name, s.rel_path)),
+                 lower(coalesce(d.original_name, d.rel_path)), fr.dst
+        limit 200
+        """,
+        (tag_id,),
+    )
+    nodes: dict[int, dict[str, Any]] = {}
+    children: dict[int, list[int]] = {}
+    incoming: set[int] = set()
+    for row in rows:
+        src = int(row["src"])
+        dst = int(row["dst"])
+        nodes.setdefault(src, _graph_file_node(src, row, "src"))
+        nodes.setdefault(dst, _graph_file_node(dst, row, "dst"))
+        bucket = children.setdefault(src, [])
+        if dst not in bucket:
+            bucket.append(dst)
+        incoming.add(dst)
+    roots = sorted(file_id for file_id in nodes if file_id not in incoming)
+    if nodes and not roots:
+        roots = [min(nodes)]
+    return {
+        "tag_id": int(tag["tag_id"]),
+        "tag_name": str(tag["tag_name"]),
+        "nodes": nodes,
+        "children": children,
+        "roots": roots,
+    }
+
+
+def _graph_file_node(file_id: int, row: dict[str, Any], side: str) -> dict[str, Any]:
+    return {
+        "file_id": file_id,
+        "label": str(row[f"{side}_name"] or row[f"{side}_path"]),
+        "rel_path": str(row[f"{side}_path"]),
+        "path": str(Path(row[f"{side}_root"]) / row[f"{side}_path"]),
+        "mime": row[f"{side}_mime"],
+    }
+
+
 def file_graph(
     conn: psycopg.Connection[Any],
     file_id: int,
@@ -296,7 +367,7 @@ def file_graph(
     center = db.one(
         conn,
         """
-        select file_id, original_name, rel_path, mime
+        select file_id, original_name, rel_path, mime, root_key
         from category.file where file_id = %s
         """,
         (file_id,),
@@ -325,7 +396,9 @@ def file_graph(
         select fr.rel, rt.tag_name as rel_name, rt.tag_info as rel_info,
                fr.src, fr.dst,
                s.original_name as src_name, s.rel_path as src_path,
-               d.original_name as dst_name, d.rel_path as dst_path
+               s.mime as src_mime, s.root_key as src_root,
+               d.original_name as dst_name, d.rel_path as dst_path,
+               d.mime as dst_mime, d.root_key as dst_root
         from category.file_rel fr
         join category.tag rt on rt.tag_id = fr.rel
         join category.file s on s.file_id = fr.src
@@ -342,6 +415,11 @@ def file_graph(
             "kind": "file",
             "label": center["original_name"] or center["rel_path"],
             "center": True,
+            "file_id": file_id,
+            "rel_path": center["rel_path"],
+            "mime": center["mime"],
+            "root_key": center["root_key"],
+            "path": str(Path(center["root_key"]) / center["rel_path"]),
         }
     }
     edges: list[dict[str, Any]] = []
@@ -355,6 +433,11 @@ def file_graph(
                 "kind": "file",
                 "label": row["src_name"] or row["src_path"],
                 "center": False,
+                "file_id": row["src"],
+                "rel_path": row["src_path"],
+                "mime": row["src_mime"],
+                "root_key": row["src_root"],
+                "path": str(Path(row["src_root"]) / row["src_path"]),
             },
         )
         nodes.setdefault(
@@ -364,6 +447,11 @@ def file_graph(
                 "kind": "file",
                 "label": row["dst_name"] or row["dst_path"],
                 "center": False,
+                "file_id": row["dst"],
+                "rel_path": row["dst_path"],
+                "mime": row["dst_mime"],
+                "root_key": row["dst_root"],
+                "path": str(Path(row["dst_root"]) / row["dst_path"]),
             },
         )
         edges.append(
@@ -440,8 +528,12 @@ def tag_graph(conn: psycopg.Connection[Any], tag_id: int, mode: str = "both") ->
             """
             select fr.src as src_id,
                    coalesce(s.original_name, s.rel_path) as src_name,
+                   s.rel_path as src_path, s.mime as src_mime,
+                   s.root_key as src_root,
                    fr.dst as dst_id,
-                   coalesce(d.original_name, d.rel_path) as dst_name
+                   coalesce(d.original_name, d.rel_path) as dst_name,
+                   d.rel_path as dst_path, d.mime as dst_mime,
+                   d.root_key as dst_root
             from category.file_rel fr
             join category.file s on s.file_id = fr.src
             join category.file d on d.file_id = fr.dst
@@ -457,10 +549,24 @@ def tag_graph(conn: psycopg.Connection[Any], tag_id: int, mode: str = "both") ->
         for row in tag_rows:
             src, dst = f"t{row['src_id']}", f"t{row['dst_id']}"
             nodes.setdefault(
-                src, {"key": src, "kind": "tag", "label": row["src_name"], "center": False}
+                src,
+                {
+                    "key": src,
+                    "kind": "tag",
+                    "label": row["src_name"],
+                    "center": False,
+                    "tag_id": row["src_id"],
+                },
             )
             nodes.setdefault(
-                dst, {"key": dst, "kind": "tag", "label": row["dst_name"], "center": False}
+                dst,
+                {
+                    "key": dst,
+                    "kind": "tag",
+                    "label": row["dst_name"],
+                    "center": False,
+                    "tag_id": row["dst_id"],
+                },
             )
             edges.append(
                 {"src": src, "dst": dst, "label": tag["tag_name"], "info": tag["tag_info"] or ""}
@@ -468,10 +574,32 @@ def tag_graph(conn: psycopg.Connection[Any], tag_id: int, mode: str = "both") ->
         for row in file_rows:
             src, dst = f"f{row['src_id']}", f"f{row['dst_id']}"
             nodes.setdefault(
-                src, {"key": src, "kind": "file", "label": row["src_name"], "center": False}
+                src,
+                {
+                    "key": src,
+                    "kind": "file",
+                    "label": row["src_name"],
+                    "center": False,
+                    "file_id": row["src_id"],
+                    "rel_path": row["src_path"],
+                    "mime": row["src_mime"],
+                    "root_key": row["src_root"],
+                    "path": str(Path(row["src_root"]) / row["src_path"]),
+                },
             )
             nodes.setdefault(
-                dst, {"key": dst, "kind": "file", "label": row["dst_name"], "center": False}
+                dst,
+                {
+                    "key": dst,
+                    "kind": "file",
+                    "label": row["dst_name"],
+                    "center": False,
+                    "file_id": row["dst_id"],
+                    "rel_path": row["dst_path"],
+                    "mime": row["dst_mime"],
+                    "root_key": row["dst_root"],
+                    "path": str(Path(row["dst_root"]) / row["dst_path"]),
+                },
             )
             edges.append(
                 {"src": src, "dst": dst, "label": tag["tag_name"], "info": tag["tag_info"] or ""}
@@ -515,6 +643,7 @@ def tag_graph(conn: psycopg.Connection[Any], tag_id: int, mode: str = "both") ->
             "kind": "tag",
             "label": tag["tag_name"],
             "center": True,
+            "tag_id": tag_id,
         }
     }
     edges: list[dict[str, Any]] = []
@@ -527,6 +656,7 @@ def tag_graph(conn: psycopg.Connection[Any], tag_id: int, mode: str = "both") ->
                 "kind": "tag",
                 "label": row["other_name"],
                 "center": False,
+                "tag_id": row["other_id"],
             },
         )
         src = f"t{row['src']}"

@@ -47,12 +47,16 @@ SHORTCUT_DEFAULTS = {
     "command_palette": "<Control>k",
     "toggle_editor": "<Control>e",
     "toggle_preview": "<Control>q",
+    "toggle_left": "<Control>a",
+    "toggle_right": "<Control>d",
     "refresh_page": "<Control>r",
 }
 SHORTCUT_LABELS = {
     "command_palette": "打开命令面板",
     "toggle_editor": "收起/展开编辑页",
     "toggle_preview": "收起/展开预览",
+    "toggle_left": "收起/展开左栏",
+    "toggle_right": "收起/展开右栏",
     "refresh_page": "刷新当前页",
 }
 

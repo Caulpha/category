@@ -39,7 +39,21 @@ class MenusMixin:
         box.set_margin_top(6); box.set_margin_bottom(6)
         box.set_margin_start(6); box.set_margin_end(6)
         items: list[tuple[str, Any]] = []
-        if entry.get("kind") == "vdir":
+        if entry.get("kind") == "gtag":
+            items += [
+                ("查看该标签", lambda: self._open_tag(entry["tag_id"])),
+            ]
+        elif entry.get("kind") == "gdir":
+            items += [
+                ("查看内容页", lambda: self._activate_graph_node(
+                    {"kind": "file", "file_id": entry.get("file_id"),
+                     "path": entry.get("path"), "mime": entry.get("mime"),
+                     "label": entry.get("name")}
+                )),
+                ("用外部程序打开", lambda: self._open_external(Path(entry["path"]), entry.get("mime"))),
+                ("复制路径", lambda: self._copy(entry["path"])),
+            ]
+        elif entry.get("kind") == "vdir":
             items += [
                 ("查看该标签", lambda: self._open_tag(entry["tag_id"])),
                 ("添加文件…", lambda: self._add_virtual_file(entry["root_id"], entry["tag_id"])),

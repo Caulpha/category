@@ -125,7 +125,7 @@ class Window(
         self.workspace = WorkspaceState(
             current_dir=service.MANAGED_ROOT,
             expanded={str(service.MANAGED_ROOT.resolve())},
-            section_open={"real": True, "virtual": True},
+            section_open={"real": True, "virtual": True, "graph": True},
         )
         self._tag_note_editors: list[weakref.ReferenceType[Any]] = []
         self._page_seq = 0
@@ -282,8 +282,8 @@ class Window(
         self._commands.add(Command("import_file", "导入文件…", self._import_dialog, detail="PDF 等文档"))
         self._commands.add(Command("open_settings", "打开设置", self._settings, detail="应用设置"))
         self._commands.add(Command("focus_search", "聚焦搜索", self._focus_search, detail="切换到搜索页"))
-        self._commands.add(Command("toggle_left", "收起/展开左栏", self._toggle_left, detail="目录侧栏"))
-        self._commands.add(Command("toggle_right", "收起/展开右栏", self._toggle_right_command, detail="详情侧栏"))
+        self._commands.add(Command("toggle_left", "收起/展开左栏", self._toggle_left, "toggle_left", "目录侧栏"))
+        self._commands.add(Command("toggle_right", "收起/展开右栏", self._toggle_right_command, "toggle_right", "详情侧栏"))
 
     def load_plugins(self) -> None:
         """Activate installed plugins once, after the window exists."""
@@ -1007,6 +1007,7 @@ class Window(
         for index, tab in enumerate(self.workspace.tabs):
             if tab.get("editor_path") == target:
                 self._switch_tab(index)
+                self._set_current_graph_spec(self._graph_spec_for_path(target))
                 return
         from .editor import CarpeEditor
 
@@ -1022,6 +1023,13 @@ class Window(
         tab["editor"] = page
         page.on_title_changed = lambda title, p=target: self._set_editor_tab_title(p, title)
         self._set_editor_tab_title(target, page.tab_title())
+        self._set_current_graph_spec(self._graph_spec_for_path(target))
+
+    def _graph_spec_for_path(self, path: Path | str) -> dict[str, Any] | None:
+        file_id = self.file_id_for_path(path)
+        if file_id is None:
+            return None
+        return {"kind": "file", "id": file_id}
 
     def _set_editor_tab_title(self, path: str, title: str) -> None:
         for tab in self.workspace.tabs:
@@ -1040,6 +1048,15 @@ class Window(
         except Exception:
             return None
 
+    def _multae_graph_spec(self, page) -> dict[str, Any] | None:
+        file_id = getattr(getattr(page, "session", None), "file_id", None)
+        if file_id is None:
+            path = getattr(page, "path", None)
+            if path is not None:
+                return self._graph_spec_for_path(path)
+            return None
+        return {"kind": "file", "id": int(file_id)}
+
     def _open_multae(self, path: Path | str) -> None:
         target = str(Path(path).expanduser().resolve(strict=False))
         for index, tab in enumerate(self.workspace.tabs):
@@ -1053,7 +1070,9 @@ class Window(
                     side = self._multae_detail_side(page)
                     if side is not None:
                         tab["side"] = side
+                    tab["graph_spec"] = self._multae_graph_spec(page)
                 self._switch_tab(index)
+                self._refresh_graph()
                 return
         try:
             from .multae_view import MultaeView
@@ -1075,6 +1094,8 @@ class Window(
         page.on_title_changed = lambda title, page=page: self._set_multae_tab_title(page, title)
         page.on_path_changed = lambda path, page=page: self._set_multae_tab_path(page, path)
         self._set_multae_tab_title(page, page.tab_title())
+        tab["graph_spec"] = self._multae_graph_spec(page)
+        self._refresh_graph()
 
     def _set_multae_tab_title(self, page, title: str) -> None:
         for tab in self.workspace.tabs:
@@ -1090,7 +1111,9 @@ class Window(
                 tab["multae_path"] = target
                 tab["key"] = f"multae:{target}"
                 tab["title"] = page.tab_title()
+                tab["graph_spec"] = self._multae_graph_spec(page)
                 self._refresh_tabbar()
+                self._refresh_graph()
                 return
 
     def _request_close_multae(self, path: Path | str) -> None:

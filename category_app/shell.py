@@ -6,6 +6,8 @@ data actions stay in their own mixins and are reached through ``self``.
 
 from __future__ import annotations
 
+from typing import Any
+
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -267,7 +269,7 @@ class ShellMixin:
         self.right_stack = Gtk.Stack()
         self.right_stack.set_transition_type(Gtk.StackTransitionType.NONE)
         self.right_stack.set_vexpand(True)
-        self.graph_view = GraphView()
+        self.graph_view = GraphView(on_activate=self._activate_graph_node)
         self.right_stack.add_named(self.graph_view, "graph")
         detail_scroll = Gtk.ScrolledWindow()
         detail_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -433,10 +435,49 @@ class ShellMixin:
         else:
             self._refresh_graph()
 
+    def _activate_graph_node(self, node: dict[str, Any]) -> None:
+        kind = str(node.get("kind") or "")
+        if kind == "tag":
+            tag_id = node.get("tag_id")
+            if isinstance(tag_id, int):
+                self._open_tag(tag_id)
+            return
+        if kind != "file":
+            return
+        file_id = node.get("file_id")
+        path = node.get("path")
+        entry: dict[str, Any] = {
+            "kind": "file",
+            "registered": True,
+            "is_dir": False,
+            "name": node.get("label", ""),
+            "file_id": file_id,
+            "path": path,
+            "mime": node.get("mime", ""),
+        }
+        if path and self._open_quick_entry(entry):
+            return
+        if isinstance(file_id, int):
+            self._open_file(file_id)
+
+    def _set_current_graph_spec(self, spec: dict[str, Any] | None) -> None:
+        tab = self.workspace.current()
+        if tab is None:
+            return
+        if spec:
+            tab["graph_spec"] = spec
+        else:
+            tab.pop("graph_spec", None)
+        if self.right_mode == "graph":
+            self._refresh_graph()
+
     def _current_graph_spec(self) -> dict[str, object] | None:
         tab = self.workspace.current()
         if not tab:
             return None
+        graph_spec = tab.get("graph_spec")
+        if isinstance(graph_spec, dict):
+            return graph_spec
         history = tab.get("history") or []
         index = tab.get("hindex", -1)
         if not (0 <= index < len(history)):

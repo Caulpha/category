@@ -3,17 +3,20 @@
 The graph answers one question: "what is directly around this file or tag?"
 It is rendered as SVG in a WebView, which keeps the right pane lightweight and
 gives us the same hover/tooltip behaviour as the rest of the app.  Nodes are
-small circles with compact labels, laid out on one or two rings; the SVG is
-pannable and can be zoomed over a wide range.  No force-directed movement and
-no general graph editor.
+small circles with full labels, laid out on one or two rings; the SVG is
+pannable and can be zoomed over a wide range.  Clicking a node opens its file
+or tag through the host callback; no force-directed movement and no general
+graph editor.
 """
 
 from __future__ import annotations
 
 import html
+import json
 import math
+import unicodedata
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 import gi
 
@@ -32,7 +35,6 @@ _RING_OUTER = 104.0
 _RING_INNER = 66.0
 _VIEW_WIDTH = 320
 _VIEW_HEIGHT = 280
-_LABEL_LIMIT = 7
 
 
 @dataclass(frozen=True)
@@ -54,14 +56,20 @@ class _Edge:
 class GraphView(Gtk.Box):
     """Render a tag/file graph for the current page."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        on_activate: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self._on_activate = on_activate
         self._kind: str | None = None
         self._entity_id: int | None = None
         self._file_mode = "both"
         self._tag_mode = "both"
         self._nodes: list[_Node] = []
         self._edges: list[_Edge] = []
+        self._node_data: dict[str, dict[str, Any]] = {}
         self._center: str | None = None
         self._empty = "当前页面没有关系图"
         self._is_relation = False
@@ -99,7 +107,8 @@ class GraphView(Gtk.Box):
         self._webview.set_vexpand(True)
         self._webview.set_size_request(-1, 190)
         self._webview.set_background_color(Gdk.RGBA(0, 0, 0, 0))
-        self._webview.set_tooltip_text("滚轮缩放、拖动平移；悬停连线查看关系标签和备注")
+        self._webview.set_tooltip_text("滚轮缩放、拖动平移；点击节点打开内容页；悬停连线查看关系标签和备注")
+        self._install_node_bridge()
         self.append(self._webview)
 
         self._hint = Gtk.Label(xalign=0)
@@ -111,6 +120,22 @@ class GraphView(Gtk.Box):
         self._show_empty("当前页面没有关系图")
 
     # -- public API ----------------------------------------------------
+    def _install_node_bridge(self) -> None:
+        manager = self._webview.get_user_content_manager()
+        manager.register_script_message_handler("graphNode")
+        manager.connect("script-message-received::graphNode", self._on_node_message)
+
+    def _on_node_message(self, _manager: Any, result: Any) -> None:
+        try:
+            value = result.get_js_value() if hasattr(result, "get_js_value") else result
+            payload = json.loads(value.to_string())
+        except Exception:
+            return
+        key = str(payload.get("key") or "")
+        node = self._node_data.get(key)
+        if node is not None and self._on_activate is not None:
+            self._on_activate(dict(node))
+
     def set_context(self, kind: str, entity_id: int) -> None:
         """Point the graph at a file or tag page."""
         if kind not in {"file", "tag"}:
@@ -133,6 +158,7 @@ class GraphView(Gtk.Box):
         self._entity_id = None
         self._nodes = []
         self._edges = []
+        self._node_data = {}
         self._center = None
         self._is_relation = False
         self._file_mode = "both"
@@ -193,6 +219,9 @@ class GraphView(Gtk.Box):
         ][:_MAX_EDGES]
         self._nodes = nodes
         self._edges = edges
+        self._node_data = {
+            str(node.get("key")): dict(node) for node in raw.get("nodes", [])
+        }
         self._center = str(raw["center"]) if raw.get("center") else None
         self._empty = str(raw.get("empty") or "没有可显示的关系")
         self._is_relation = bool(raw.get("is_relation"))
@@ -260,6 +289,7 @@ class GraphView(Gtk.Box):
         self._empty = message
         self._nodes = []
         self._edges = []
+        self._node_data = {}
         self._center = None
         body = f'<div class="empty">{html.escape(message)}</div>'
         self._webview.load_html(self._page(body), "about:blank")
@@ -272,9 +302,13 @@ class GraphView(Gtk.Box):
             return
 
         circles = self._layout()
+        max_label = max((self._text_width(node.label) for node in self._nodes), default=0.0)
+        extra = max(0.0, max_label - 60.0)
+        view_width = _VIEW_WIDTH + 2 * extra
+        view_left = -extra
         parts = [
             '<div id="viewport"><div id="canvas">',
-            f'<svg viewBox="0 0 {_VIEW_WIDTH} {_VIEW_HEIGHT}" '
+            f'<svg viewBox="{view_left:.1f} 0 {view_width:.1f} {_VIEW_HEIGHT}" '
             'preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">',
             "<defs><marker id=\"arrow\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" "
             "markerWidth=\"5\" markerHeight=\"5\" orient=\"auto-start-reverse\">"
@@ -311,24 +345,26 @@ class GraphView(Gtk.Box):
                 continue
             x, y, radius = circle
             cls = "node center" if node.center else f"node {node.kind}"
-            label = self._shorten_label(
-                node.label, 10 if node.center else _LABEL_LIMIT
-            )
             full = html.escape(node.label, quote=True)
             if y < center_y:
                 label_y = max(10.0, y - radius - 5.0)
             else:
                 label_y = min(_VIEW_HEIGHT - 3.0, y + radius + 11.0)
             parts.append(
-                f'<g class="{cls}"><title>{full}</title>'
+                f'<g class="{cls}" data-key="{html.escape(node.key, quote=True)}">'
+                f"<title>{full}</title>"
+                f'<circle class="hit" cx="{x:.1f}" cy="{y:.1f}" r="{max(14.0, radius + 8):.1f}"/>'
                 f'<circle class="ball" cx="{x:.1f}" cy="{y:.1f}" r="{radius:.1f}"/>'
                 f'<text class="label" x="{x:.1f}" y="{label_y:.1f}">'
-                f"{html.escape(label)}</text>"
+                f"{html.escape(node.label)}</text>"
                 "</g>"
             )
         parts.append("</svg></div></div>")
         parts.append(
             '<div id="tip" class="tip"></div>'
+            '<div id="node-menu" class="node-menu">'
+            '<button type="button">进入内容页</button>'
+            "</div>"
             '<div class="zoom-controls" aria-label="图谱缩放">'
             '<button type="button" data-zoom="out" title="缩小">−</button>'
             '<span id="zoom-value">100%</span>'
@@ -337,6 +373,48 @@ class GraphView(Gtk.Box):
             "</div>"
             "<script>"
             "const tip=document.getElementById('tip');"
+            "const nodeMenu=document.getElementById('node-menu');"
+            "let nodeMenuKey='';"
+            "function sendNode(key){"
+            "  if(window.webkit&&window.webkit.messageHandlers.graphNode){"
+            "    window.webkit.messageHandlers.graphNode.postMessage(JSON.stringify({key:key}));"
+            "  }"
+            "}"
+            "function hideNodeMenu(){nodeMenu.style.display='none';nodeMenuKey='';}"
+            "function showNodeMenu(x,y,key){"
+            "  nodeMenuKey=key;nodeMenu.style.display='block';"
+            "  const w=nodeMenu.offsetWidth,h=nodeMenu.offsetHeight;"
+            "  nodeMenu.style.left=Math.max(4,Math.min(x,window.innerWidth-w-4))+'px';"
+            "  nodeMenu.style.top=Math.max(4,Math.min(y,window.innerHeight-h-4))+'px';"
+            "}"
+            "nodeMenu.querySelector('button').addEventListener('click',function(e){"
+            "  e.stopPropagation();const key=nodeMenuKey;hideNodeMenu();sendNode(key);"
+            "});"
+            "document.addEventListener('click',function(e){"
+            "  if(!nodeMenu.contains(e.target))hideNodeMenu();"
+            "});"
+            "function nodeAt(e){"
+            "  let t=e.target;"
+            "  let g=t&&t.closest?t.closest('.node'):null;"
+            "  if(!g){"
+            "    const el=document.elementFromPoint(e.clientX,e.clientY);"
+            "    g=el&&el.closest?el.closest('.node'):null;"
+            "  }"
+            "  return g;"
+            "}"
+            "document.addEventListener('click',function(e){"
+            "  if(nodeMenu.contains(e.target))return;"
+            "  const g=nodeAt(e);"
+            "  if(!g){hideNodeMenu();return;}"
+            "  e.preventDefault();e.stopPropagation();"
+            "  hideNodeMenu();sendNode(g.dataset.key);"
+            "},true);"
+            "document.addEventListener('contextmenu',function(e){"
+            "  const g=nodeAt(e);"
+            "  if(!g)return;"
+            "  e.preventDefault();e.stopPropagation();"
+            "  showNodeMenu(e.clientX,e.clientY,g.dataset.key);"
+            "},true);"
             "document.querySelectorAll('.edge').forEach(function(g){"
             "  const hit=g.querySelector('.edge-hit');"
             "  if(!hit)return;"
@@ -378,7 +456,7 @@ class GraphView(Gtk.Box):
             "},{passive:false});"
             "let drag=null;"
             "vp.addEventListener('pointerdown',function(e){"
-            "  if(e.button!==0||e.target.closest('.edge')||e.target.closest('.zoom-controls'))return;"
+            "  if(e.button!==0||e.target.closest('.edge')||e.target.closest('.node')||e.target.closest('.zoom-controls'))return;"
             "  drag={x:e.clientX,y:e.clientY,tx:tx,ty:ty};"
             "  vp.setPointerCapture(e.pointerId); vp.classList.add('dragging');"
             "});"
@@ -440,9 +518,12 @@ class GraphView(Gtk.Box):
             ".edge-hit{stroke:transparent;stroke-width:14;fill:none;cursor:pointer;}"
             ".edge.hover .edge-line{stroke:#2170c9;stroke-width:2.4;}"
             ".node circle{fill:#f5f5f5;stroke:#8d8d8d;stroke-width:1.1;}"
+            ".node{cursor:pointer;}"
+            ".node .hit{fill:transparent;stroke:none;}"
+            ".node:hover .ball{stroke:#2170c9;stroke-width:2.0;}"
             ".node.tag circle{fill:#edf7f0;stroke:#5a9a72;}"
             ".node.center circle{fill:#e6f0fb;stroke:#2170c9;stroke-width:1.6;}"
-            ".node text{font-size:8px;fill:#444;text-anchor:middle;pointer-events:none;}"
+            ".node text{font-size:8px;fill:#444;text-anchor:middle;pointer-events:auto;}"
             ".node.center text{font-size:9.5px;font-weight:600;fill:#1b1b1b;}"
             ".empty{display:flex;align-items:center;justify-content:center;"
             "height:100vh;color:#6b6b6b;font-size:12px;padding:8px;box-sizing:border-box;"
@@ -451,6 +532,13 @@ class GraphView(Gtk.Box):
             "padding:6px 8px;border-radius:6px;background:rgba(24,24,24,.92);"
             "color:#fff;font-size:11px;line-height:1.35;white-space:pre-line;"
             "pointer-events:none;}"
+            ".node-menu{display:none;position:fixed;z-index:11;background:white;"
+            "border:1px solid rgba(0,0,0,.22);border-radius:6px;padding:3px;"
+            "box-shadow:0 3px 10px rgba(0,0,0,.22);}"
+            ".node-menu button{border:0;background:transparent;color:#1b1b1b;"
+            "font-size:12px;padding:6px 10px;border-radius:4px;cursor:pointer;"
+            "white-space:nowrap;}"
+            ".node-menu button:hover{background:rgba(0,0,0,.08);}"
             + zoom
             + "</style></head><body>"
             + body
@@ -481,6 +569,13 @@ class GraphView(Gtk.Box):
                 y = cy + radius * math.sin(angle)
                 circles[node.key] = (x, y, _NODE_RADIUS)
         return circles
+
+    @staticmethod
+    def _text_width(label: str) -> float:
+        width = 0.0
+        for char in label:
+            width += 8.2 if unicodedata.east_asian_width(char) in {"W", "F"} else 4.5
+        return width
 
     def _edge_geometry(
         self,
@@ -518,9 +613,3 @@ class GraphView(Gtk.Box):
         if length < 0.001:
             return cx, cy
         return cx + dx / length * (radius + 1.0), cy + dy / length * (radius + 1.0)
-
-    @staticmethod
-    def _shorten_label(label: str, limit: int = 11) -> str:
-        if len(label) <= limit:
-            return label
-        return label[: limit - 1] + "…"
