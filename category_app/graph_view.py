@@ -35,6 +35,9 @@ _RING_OUTER = 104.0
 _RING_INNER = 66.0
 _VIEW_WIDTH = 320
 _VIEW_HEIGHT = 280
+_LABEL_FONT_SIZE = 14.0
+_CHAR_EM = 0.5625
+_WIDE_CHAR_EM = 1.025
 
 
 @dataclass(frozen=True)
@@ -335,7 +338,7 @@ class GraphView(Gtk.Box):
 
         circles = self._layout()
         max_label = max((self._text_width(node.label) for node in self._nodes), default=0.0)
-        extra = max(80.0, max_label - 24.0)
+        extra = max(60.0, max_label / 2.0 - 48.0)
         view_width = _VIEW_WIDTH + 2 * extra
         view_left = -extra
         parts = [
@@ -564,8 +567,10 @@ class GraphView(Gtk.Box):
             ".node.tag circle{fill:#edf7f0;stroke:#5a9a72;}"
             ".node.center circle.ball{fill:#e4f6e8;stroke:#2f8f4e;stroke-width:1.6;}"
             ".node.center circle.hit{fill:transparent;stroke:none;}"
-            ".node text{font-size:8px;fill:#444;text-anchor:middle;pointer-events:auto;}"
-            ".node.center text{font-size:8px;font-weight:600;fill:#1f6b3a;}"
+            f".node text{{font-size:{_LABEL_FONT_SIZE:g}px;fill:#444;"
+            "text-anchor:middle;pointer-events:auto;}"
+            f".node.center text{{font-size:{_LABEL_FONT_SIZE:g}px;font-weight:600;"
+            "fill:#1f6b3a;}"
             ".empty{display:flex;align-items:center;justify-content:center;"
             "height:100vh;color:#6b6b6b;font-size:12px;padding:8px;box-sizing:border-box;"
             "text-align:center;}"
@@ -615,7 +620,8 @@ class GraphView(Gtk.Box):
     def _text_width(label: str) -> float:
         width = 0.0
         for char in label:
-            width += 8.2 if unicodedata.east_asian_width(char) in {"W", "F"} else 4.5
+            em = _WIDE_CHAR_EM if unicodedata.east_asian_width(char) in {"W", "F"} else _CHAR_EM
+            width += em * _LABEL_FONT_SIZE
         return width
 
     def _edge_geometry(
