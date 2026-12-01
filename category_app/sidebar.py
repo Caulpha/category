@@ -89,8 +89,18 @@ class SidebarMixin:
         self._section_row("实目录", 0, "real", self._add_dir, on_new=self._new_managed_dir)
         visible_roots = self._visible_root_paths()
         if self.workspace.section_open["real"]:
-            for root in visible_roots:
-                self._render_dir(root, 0)
+            expanded = self.workspace.expanded
+            needs_db = any(str(root.resolve()) in expanded for root in visible_roots)
+            if needs_db:
+                try:
+                    with db.connect() as conn:
+                        for root in visible_roots:
+                            self._render_dir(root, 0, conn)
+                except Exception as exc:
+                    self._section_row(f"实目录（读取失败：{exc}）", 1)
+            else:
+                for root in visible_roots:
+                    self._render_dir(root, 0)
         vroots = [int(x) for x in self.config.data.get("virtual_roots", [])]
         self._section_row("虚目录", 0, "virtual", self._add_virtual_root)
         if self.workspace.section_open["virtual"]:
@@ -241,7 +251,12 @@ class SidebarMixin:
                 children,
             )
 
-    def _render_dir(self, path: Path, depth: int) -> None:
+    def _render_dir(
+        self,
+        path: Path,
+        depth: int,
+        conn: Any | None = None,
+    ) -> None:
         key = str(path.resolve())
         row = self._row(
             {
@@ -261,8 +276,11 @@ class SidebarMixin:
         if key not in self.workspace.expanded:
             return
         try:
-            with db.connect() as conn:
+            if conn is not None:
                 data = service.list_dir(conn, path, roots=self._root_paths())
+            else:
+                with db.connect() as local:
+                    data = service.list_dir(local, path, roots=self._root_paths())
         except Exception as exc:
             note = Gtk.ListBoxRow()
             note.set_activatable(False)
@@ -281,7 +299,7 @@ class SidebarMixin:
                     self.list.append(row)
                     self.workspace.rows.append(row)
                 else:
-                    self._render_dir(Path(entry["path"]), depth + 1)
+                    self._render_dir(Path(entry["path"]), depth + 1, conn)
             else:
                 row = self._row(entry, depth + 1)
                 self.list.append(row)

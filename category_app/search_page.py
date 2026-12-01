@@ -658,14 +658,20 @@ class SearchPageMixin:
             pop.connect("closed", lambda p: p.unparent())
             pop.popup()
 
-    def _compute_node(self, node: dict[str, Any]) -> dict[str, Any]:
+    def _compute_node(
+        self,
+        node: dict[str, Any],
+        conn: Any | None = None,
+    ) -> dict[str, Any]:
+        if conn is None:
+            with db.connect() as local:
+                return self._compute_node(node, local)
         q = node.get("query", "").strip()
         positions = set(node.get("positions", []))
-        with db.connect() as conn:
-            basic = service.basic_search(conn, q) if q else {"files": [], "tags": []}
-            related = service.relation_search(conn, q, positions) if q and positions else []
+        basic = service.basic_search(conn, q) if q else {"files": [], "tags": []}
+        related = service.relation_search(conn, q, positions) if q and positions else []
         if node.get("parent_node") is not None:
-            parent = self._compute_node(node["parent_node"])
+            parent = self._compute_node(node["parent_node"], conn)
             pf = {f["file_id"] for f in parent["basic"]["files"]}
             pt = {t["tag_id"] for t in parent["basic"]["tags"]}
             pr = {(r["kind"], r["id"]) for r in parent["related"]}

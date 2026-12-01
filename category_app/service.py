@@ -26,20 +26,25 @@ def ensure_managed_dirs() -> None:
     DEFAULT_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def _registered_file(
-    conn: psycopg.Connection[Any], root: Path, rel_path: str
-) -> dict[str, Any] | None:
-    return db.one(
+def _registered_files(
+    conn: psycopg.Connection[Any], root: Path, rel_paths: list[str]
+) -> dict[str, dict[str, Any]]:
+    """Return registered-file rows for one directory in a single query."""
+    if not rel_paths:
+        return {}
+    rows = db.rows(
         conn,
         """
-        select f.file_id, f.mime, count(ft.tag_id)::int as tag_count
+        select f.rel_path, f.file_id, f.mime,
+               count(ft.tag_id)::int as tag_count
         from category.file f
         left join category.file_tag ft on ft.file_id = f.file_id
-        where f.root_key = %s and f.rel_path = %s
-        group by f.file_id, f.mime
+        where f.root_key = %s and f.rel_path = any(%s)
+        group by f.file_id, f.rel_path, f.mime
         """,
-        (str(root), rel_path),
+        (str(root), rel_paths),
     )
+    return {str(row["rel_path"]): row for row in rows}
 
 
 def resolve_root(path: str | Path, roots: Iterable[str | Path] | None = None) -> Path:
@@ -94,6 +99,8 @@ def list_dir(
                 "error": f"无法读取目录：{exc.strerror or exc}"}
 
     entries: list[dict[str, Any]] = []
+    rel_paths: list[str] = []
+    pending: list[tuple[Any, str]] = []
     for entry in scanned:
         if entry.is_symlink():
             continue
@@ -101,16 +108,31 @@ def list_dir(
         if is_dir and directory == MANAGED_ROOT.resolve() and entry.name == "default":
             continue
         rel_path = os.path.relpath(entry.path, str(base))
-        row = None if is_dir else _registered_file(conn, base, rel_path)
+        if not is_dir:
+            rel_paths.append(rel_path)
+            pending.append((entry, rel_path))
         entries.append({
             "name": entry.name,
             "path": entry.path,
             "is_dir": is_dir,
             "size": None if is_dir else entry.stat(follow_symlinks=False).st_size,
-            "registered": row is not None,
-            "file_id": row["file_id"] if row else None,
-            "mime": row["mime"] if row else None,
-            "tag_count": row["tag_count"] if row else 0,
+            "registered": False,
+            "file_id": None,
+            "mime": None,
+            "tag_count": 0,
+        })
+
+    registered = _registered_files(conn, base, rel_paths)
+    by_path = {item["path"]: item for item in entries}
+    for entry, rel_path in pending:
+        row = registered.get(rel_path)
+        if row is None:
+            continue
+        by_path[entry.path].update({
+            "registered": True,
+            "file_id": row["file_id"],
+            "mime": row["mime"],
+            "tag_count": row["tag_count"],
         })
 
     return {"path": str(directory), "root": str(base), "entries": entries, "error": None}

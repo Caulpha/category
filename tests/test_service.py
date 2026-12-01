@@ -12,20 +12,24 @@ def test_list_dir_uses_the_registered_root_for_nested_files(tmp_path, monkeypatc
     nested = root / "English"
     nested.mkdir(parents=True)
     (nested / "from_paper.md").write_text("paper", encoding="utf-8")
-    seen: list[tuple[Path, str]] = []
+    seen: list[tuple[Path, list[str]]] = []
 
-    def fake_registered(_conn, base, rel_path):
-        seen.append((base, rel_path))
-        return {"file_id": 3, "mime": "text/markdown", "tag_count": 0}
+    def fake_registered(_conn, base, rel_paths):
+        seen.append((base, list(rel_paths)))
+        return {
+            "English/from_paper.md": {
+                "file_id": 3, "mime": "text/markdown", "tag_count": 0,
+            }
+        }
 
-    monkeypatch.setattr(service, "_registered_file", fake_registered)
+    monkeypatch.setattr(service, "_registered_files", fake_registered)
 
-    data = service.list_dir(None, nested, roots=[root])
+    data = service.list_dir(object(), nested, roots=[root])
 
     entries = [entry for entry in data["entries"] if entry["name"] == "from_paper.md"]
     assert entries and entries[0]["registered"] is True
     assert entries[0]["file_id"] == 3
-    assert seen == [(root, "English/from_paper.md")]
+    assert seen == [(root, ["English/from_paper.md"])]
 
 
 def test_resolve_root_uses_the_most_specific_candidate(tmp_path):
@@ -237,3 +241,29 @@ def test_graph_directory_cache_is_revision_aware(monkeypatch):
         assert calls == [1, 2, 1, 1, 2]
     finally:
         service.clear_graph_directory_cache()
+
+
+def test_list_dir_batches_registered_file_lookup(tmp_path, monkeypatch):
+    from category_app import service
+
+    root = (tmp_path / "Learning").resolve()
+    root.mkdir(parents=True)
+    (root / "a.md").write_text("a", encoding="utf-8")
+    (root / "b.md").write_text("b", encoding="utf-8")
+    seen: list[list[str]] = []
+
+    def fake_registered(_conn, _base, rel_paths):
+        seen.append(sorted(rel_paths))
+        return {
+            "a.md": {"file_id": 1, "mime": "text/markdown", "tag_count": 2},
+            "b.md": {"file_id": 2, "mime": "text/markdown", "tag_count": 0},
+        }
+
+    monkeypatch.setattr(service, "_registered_files", fake_registered)
+
+    data = service.list_dir(object(), root, roots=[root])
+    by_name = {entry["name"]: entry for entry in data["entries"]}
+    assert seen == [["a.md", "b.md"]]
+    assert by_name["a.md"]["file_id"] == 1
+    assert by_name["a.md"]["tag_count"] == 2
+    assert by_name["b.md"]["registered"] is True
