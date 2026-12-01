@@ -17,6 +17,12 @@ from .graph_view import GraphView  # noqa: E402
 from .page_side import PageSide  # noqa: E402
 
 
+WINDOW_MIN_WIDTH = 1100
+WINDOW_MIN_HEIGHT = 680
+CENTER_MIN_WIDTH = 560
+CENTER_MIN_HEIGHT = 480
+
+
 class ShellMixin:
     """Build and control the outer window shell."""
     def _build_titlebar(self) -> None:
@@ -124,6 +130,7 @@ class ShellMixin:
         tabsw.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
         tabsw.set_hexpand(True)
         tabsw.set_size_request(120, -1)
+        tabsw.set_propagate_natural_width(False)
         tabsw.set_child(self.tabbar)
         mid.append(tabsw)
         self.btn_right = Gtk.ToggleButton(icon_name="sidebar-show-symbolic")
@@ -153,11 +160,20 @@ class ShellMixin:
         gear.set_tooltip_text("应用设置")
         gear.connect("clicked", lambda _b: self._settings())
         mid.append(gear)
-        mid.append(Gtk.WindowControls(side=Gtk.PackType.END))
         bar.set_end_child(mid)
 
+        # Keep the window controls outside the pane so they stay reachable
+        # even when the title bar's history buttons and tab strip are wide.
+        titlebar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        bar.set_hexpand(True)
+        titlebar.append(bar)
+        controls = Gtk.WindowControls(side=Gtk.PackType.END)
+        controls.set_valign(Gtk.Align.CENTER)
+        controls.set_margin_end(10)
+        titlebar.append(controls)
+
         handle = Gtk.WindowHandle()
-        handle.set_child(bar)
+        handle.set_child(titlebar)
         self.set_titlebar(handle)
 
     # -- 布局 ---------------------------------------------------------
@@ -238,7 +254,7 @@ class ShellMixin:
         inner.connect("notify::position", self._right_dragged)
 
         mid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        mid.set_size_request(360, -1)
+        mid.set_size_request(CENTER_MIN_WIDTH, CENTER_MIN_HEIGHT)
 
         self.stack = Gtk.Stack()
         self.stack.set_vexpand(True)

@@ -44,7 +44,11 @@ from .file_actions import FileActionsMixin  # noqa: E402
 from .page_side import PageSide  # noqa: E402
 from .pages import PagesMixin  # noqa: E402
 from .search_page import SearchPageMixin  # noqa: E402
-from .shell import ShellMixin  # noqa: E402
+from .shell import (  # noqa: E402
+    ShellMixin,
+    WINDOW_MIN_HEIGHT,
+    WINDOW_MIN_WIDTH,
+)
 from .workspace import WorkspaceState  # noqa: E402
 from .sidebar import SidebarMixin  # noqa: E402
 from .tabs import TabsMixin  # noqa: E402
@@ -148,7 +152,8 @@ class Window(
 ):
     def __init__(self, app: Gtk.Application) -> None:
         super().__init__(application=app, title="category")
-        self.set_default_size(1040, 700)
+        self.set_default_size(1100, 700)
+        self.set_size_request(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
         self.config = cfg.Config()
         self.history = history.HistoryStore()
         self.workspace = WorkspaceState(
