@@ -28,8 +28,26 @@ from . import (  # noqa: E402
 )
 from .search_model import SearchTree  # noqa: E402
 
+_DEFAULT_GRAPH_HIGHLIGHT = "#8b5cf6"
+_GRAPH_COLOR_PALETTE = ("#8b5cf6", "#0891b2", "#ea580c", "#16a34a", "#db2777")
+
 
 class SettingsPageMixin:
+    @staticmethod
+    def _graph_color_rgba(value: str) -> Gdk.RGBA:
+        rgba = Gdk.RGBA()
+        if not rgba.parse(value or _DEFAULT_GRAPH_HIGHLIGHT):
+            rgba.parse(_DEFAULT_GRAPH_HIGHLIGHT)
+        return rgba
+
+    @staticmethod
+    def _graph_color_hex(rgba: Gdk.RGBA) -> str:
+        return "#{:02x}{:02x}{:02x}".format(
+            round(max(0.0, min(1.0, rgba.red)) * 255),
+            round(max(0.0, min(1.0, rgba.green)) * 255),
+            round(max(0.0, min(1.0, rgba.blue)) * 255),
+        )
+
     def _settings(self) -> None:
         for index, tab in enumerate(self.workspace.tabs):
             if tab["key"] == "settings":
@@ -225,6 +243,81 @@ class SettingsPageMixin:
         hist_clear.set_halign(Gtk.Align.START)
         hist_clear.connect("clicked", clear_history)
         box.append(hist_clear)
+
+        box.append(Gtk.Separator())
+        graph_head = Gtk.Label(label="关系图高亮颜色", xalign=0)
+        graph_head.add_css_class("heading")
+        box.append(graph_head)
+        graph_hint = Gtk.Label(
+            label=(
+                "自动颜色按顺序用于连续的高亮操作；默认第一个为紫色。"
+                "列表长度就是前 n 次自动颜色的数量，用完后会在右键高亮时"
+                "打开颜色选择器。× 可删除，“添加颜色”可扩展。"
+            ),
+            xalign=0,
+        )
+        graph_hint.add_css_class("dim-label")
+        graph_hint.set_wrap(True)
+        graph_hint.set_max_width_chars(14)
+        box.append(graph_hint)
+        graph_colors_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.append(graph_colors_box)
+        color_buttons: list[Gtk.ColorButton] = []
+
+        def add_graph_color_row(value: str) -> Gtk.ColorButton:
+            row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            label = Gtk.Label(label=f"自动颜色 {len(color_buttons) + 1}", xalign=0)
+            row.append(label)
+            controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            button = Gtk.ColorButton()
+            button.set_use_alpha(False)
+            button.set_halign(Gtk.Align.START)
+            button.set_rgba(self._graph_color_rgba(value))
+            controls.append(button)
+
+            def remove_color(_b=None, target=row, target_button=button) -> None:
+                if target_button in color_buttons:
+                    color_buttons.remove(target_button)
+                graph_colors_box.remove(target)
+
+            remove = Gtk.Button(label="×")
+            remove.add_css_class("flat")
+            remove.set_tooltip_text("移除这个自动颜色")
+            remove.connect("clicked", remove_color)
+            controls.append(remove)
+            row.append(controls)
+            graph_colors_box.append(row)
+            color_buttons.append(button)
+            return button
+
+        def rebuild_graph_colors(values: list[str]) -> None:
+            color_buttons.clear()
+            child = graph_colors_box.get_first_child()
+            while child is not None:
+                nxt = child.get_next_sibling()
+                graph_colors_box.remove(child)
+                child = nxt
+            if not values:
+                graph_colors_box.append(
+                    Gtk.Label(label="暂无自动颜色；每次高亮都会询问颜色", xalign=0)
+                )
+                return
+            for value in values:
+                add_graph_color_row(value)
+
+        rebuild_graph_colors(draft.graph_highlight_colors)
+
+        def next_graph_color() -> str:
+            used = {self._graph_color_hex(button.get_rgba()) for button in color_buttons}
+            for candidate in _GRAPH_COLOR_PALETTE:
+                if candidate not in used:
+                    return candidate
+            return _DEFAULT_GRAPH_HIGHLIGHT
+
+        graph_add = Gtk.Button(label="添加颜色")
+        graph_add.set_halign(Gtk.Align.START)
+        graph_add.connect("clicked", lambda _b: add_graph_color_row(next_graph_color()))
+        box.append(graph_add)
 
         box.append(Gtk.Separator())
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -565,6 +658,9 @@ class SettingsPageMixin:
                 if normalized:
                     seen_shortcuts[normalized] = action
                 draft.data.setdefault("shortcuts", {})[action] = normalized
+            draft.graph_highlight_colors = [
+                self._graph_color_hex(button.get_rgba()) for button in color_buttons
+            ]
             try:
                 draft._validate()
                 for item in draft.data["openers"]:
@@ -658,7 +754,7 @@ class SettingsPageMixin:
         page.set_hexpand(True)
         page.set_valign(Gtk.Align.START)
         page.append(actions)
-        titles = ["语义搜索", "编辑器与历史", "文件快捷打开", "打开方式（opener）"]
+        titles = ["语义搜索", "编辑器与历史", "关系图", "文件快捷打开", "打开方式（opener）"]
         for index, segment in enumerate(segments):
             title = titles[index] if index < len(titles) else "其他设置"
             expander = Gtk.Expander(label=title)

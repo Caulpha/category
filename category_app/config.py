@@ -120,6 +120,9 @@ def _defaults() -> dict[str, Any]:
         "real_roots": [],
         "virtual_roots": [],
         "graph_hidden_tags": [],
+        "graph": {
+            "highlight_colors": ["#8b5cf6"],
+        },
         "search_trees": [],
         "ui": {"width": 1200, "height": 800, "font_size": FONT_SIZE_DEFAULT},
     }
@@ -447,6 +450,17 @@ class Config:
             if isinstance(tag_id, int) and tag_id > 0 and tag_id not in clean_hidden:
                 clean_hidden.append(tag_id)
         self.data["graph_hidden_tags"] = clean_hidden
+
+        graph = self.data.setdefault("graph", {})
+        if not isinstance(graph, dict):
+            graph = {}
+            self.data["graph"] = graph
+        colors = graph.get("highlight_colors")
+        clean_colors: list[str] = []
+        for item in colors if isinstance(colors, list) else []:
+            if isinstance(item, str) and item.strip() and item.strip() not in clean_colors:
+                clean_colors.append(item.strip())
+        graph["highlight_colors"] = clean_colors
 
         if not isinstance(self.data.get("search_trees"), list):
             self.data["search_trees"] = []
@@ -792,3 +806,17 @@ class Config:
         hidden = self.data.get("graph_hidden_tags", [])
         self.data["graph_hidden_tags"] = []
         return len(hidden)
+
+    @property
+    def graph_highlight_colors(self) -> list[str]:
+        graph = self.data.get("graph", {})
+        colors = graph.get("highlight_colors", []) if isinstance(graph, dict) else []
+        return [str(item) for item in colors if isinstance(item, str) and item.strip()]
+
+    @graph_highlight_colors.setter
+    def graph_highlight_colors(self, values: list[str]) -> None:
+        graph = self.data.setdefault("graph", {})
+        if not isinstance(graph, dict):
+            graph = {}
+            self.data["graph"] = graph
+        graph["highlight_colors"] = [str(item).strip() for item in values if str(item).strip()]

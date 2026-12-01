@@ -269,7 +269,7 @@ class ShellMixin:
         self.right_stack = Gtk.Stack()
         self.right_stack.set_transition_type(Gtk.StackTransitionType.NONE)
         self.right_stack.set_vexpand(True)
-        self.graph_view = GraphView(on_activate=self._activate_graph_node)
+        self.graph_view = GraphView(on_activate=self._activate_graph_node, config=self.config)
         self.right_stack.add_named(self.graph_view, "graph")
         detail_scroll = Gtk.ScrolledWindow()
         detail_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -464,7 +464,7 @@ class ShellMixin:
         """Open a standalone graph tab for a virtual/graph directory root."""
         if source not in {"virtual", "graph"}:
             return
-        page = GraphView(on_activate=self._activate_graph_node)
+        page = GraphView(on_activate=self._activate_graph_node, config=self.config)
         before = len(self.workspace.tabs)
         self._new_tab(
             "关系图",

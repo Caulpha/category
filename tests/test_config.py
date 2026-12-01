@@ -122,3 +122,18 @@ def test_graph_hidden_tags_round_trip_and_restore(tmp_path):
     assert loaded.restore_graph_roots() == 1
     loaded.save()
     assert Config(path).data["graph_hidden_tags"] == []
+
+
+def test_graph_highlight_colors_round_trip_and_validation(tmp_path):
+    from category_app.config import Config
+
+    path = tmp_path / "config.json"
+    cfg = Config(path)
+    assert cfg.graph_highlight_colors == ["#8b5cf6"]
+    cfg.graph_highlight_colors = ["#8b5cf6", " #ff00aa ", "#8b5cf6", ""]
+    cfg.save()
+    loaded = Config(path)
+    assert loaded.graph_highlight_colors == ["#8b5cf6", "#ff00aa"]
+    loaded.data["graph"]["highlight_colors"] = ["bad", 3, "red"]
+    loaded._validate()
+    assert loaded.graph_highlight_colors == ["bad", "red"]

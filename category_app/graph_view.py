@@ -22,8 +22,9 @@ from typing import Any, Callable
 import gi
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 gi.require_version("WebKit", "6.0")
-from gi.repository import Gdk, Gtk, Pango, WebKit  # noqa: E402
+from gi.repository import Gdk, GLib, Gtk, Pango, WebKit  # noqa: E402
 
 from . import db, service  # noqa: E402
 
@@ -31,14 +32,16 @@ _MAX_NODES = 24
 _MAX_EDGES = 60
 _NODE_RADIUS = 6.0
 _CENTER_RADIUS = 6.0
+_NODE_HALF = 7.0
 _RING_SINGLE = 96.0
 _RING_OUTER = 104.0
 _RING_INNER = 66.0
 _VIEW_WIDTH = 320
 _VIEW_HEIGHT = 280
-_LABEL_FONT_SIZE = 14.0
+_LABEL_FONT_SIZE = 16.0
 _CHAR_EM = 0.5625
 _WIDE_CHAR_EM = 1.025
+_DEFAULT_HIGHLIGHT_COLOR = "#8b5cf6"
 
 
 @dataclass(frozen=True)
@@ -55,6 +58,12 @@ class _Edge:
     dst: str
     label: str
     info: str
+
+
+@dataclass(frozen=True)
+class _Highlight:
+    color: str
+    edges: tuple[int, ...]
 
 
 #: Keep the first WebView alive so later graph tabs can share its web process.
@@ -80,11 +89,13 @@ class GraphView(Gtk.Box):
         self,
         *,
         on_activate: Callable[[dict[str, Any]], None] | None = None,
+        config: Any | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.set_hexpand(True)
         self.set_vexpand(True)
         self._on_activate = on_activate
+        self._config = config
         self._kind: str | None = None
         self._entity_id: int | None = None
         self._root_source: str | None = None
@@ -98,6 +109,8 @@ class GraphView(Gtk.Box):
         self._empty = "当前页面没有关系图"
         self._is_relation = False
         self._syncing_modes = False
+        self._highlight_groups: list[_Highlight] = []
+        self._highlight_serial = 0
 
         self.set_margin_start(8)
         self.set_margin_end(8)
@@ -148,6 +161,8 @@ class GraphView(Gtk.Box):
         manager = self._webview.get_user_content_manager()
         manager.register_script_message_handler("graphNode")
         manager.connect("script-message-received::graphNode", self._on_node_message)
+        manager.register_script_message_handler("graphHighlight")
+        manager.connect("script-message-received::graphHighlight", self._on_highlight_message)
 
     def _on_node_message(self, _manager: Any, result: Any) -> None:
         try:
@@ -159,6 +174,121 @@ class GraphView(Gtk.Box):
         node = self._node_data.get(key)
         if node is not None and self._on_activate is not None:
             self._on_activate(dict(node))
+
+    def _on_highlight_message(self, _manager: Any, result: Any) -> None:
+        try:
+            value = result.get_js_value() if hasattr(result, "get_js_value") else result
+            payload = json.loads(value.to_string())
+        except Exception:
+            return
+        key = str(payload.get("key") or "")
+        action = str(payload.get("action") or "")
+        self._highlight_node(key, action)
+
+    def _highlight_node(self, key: str, action: str) -> None:
+        if action == "clear":
+            self._clear_highlights()
+            return
+        indexes = self._edge_indexes(key, action)
+        if not indexes:
+            self._hint.set_text("该节点没有可高亮的边")
+            return
+        colors = self._highlight_colors()
+        if self._highlight_serial < len(colors):
+            color = colors[self._highlight_serial]
+            self._add_highlight(indexes, color)
+            return
+        self._choose_highlight_color(indexes, colors)
+
+    def _edge_indexes(self, key: str, action: str) -> list[int]:
+        result: list[int] = []
+        for index, edge in enumerate(self._edges):
+            if action == "out" and edge.src == key:
+                result.append(index)
+            elif action == "in" and edge.dst == key:
+                result.append(index)
+            elif action == "connected" and (edge.src == key or edge.dst == key):
+                result.append(index)
+        return result
+
+    def _highlight_colors(self) -> list[str]:
+        if self._config is None:
+            return [_DEFAULT_HIGHLIGHT_COLOR]
+        try:
+            colors = self._config.graph_highlight_colors
+        except Exception:
+            colors = []
+        return list(colors) if colors else []
+
+    @staticmethod
+    def _rgba_color(rgba: Gdk.RGBA) -> str:
+        return "#{:02x}{:02x}{:02x}".format(
+            round(max(0.0, min(1.0, rgba.red)) * 255),
+            round(max(0.0, min(1.0, rgba.green)) * 255),
+            round(max(0.0, min(1.0, rgba.blue)) * 255),
+        )
+
+    def _color_rgba(self, color: str) -> Gdk.RGBA:
+        rgba = Gdk.RGBA()
+        if not rgba.parse(color or _DEFAULT_HIGHLIGHT_COLOR):
+            rgba.parse(_DEFAULT_HIGHLIGHT_COLOR)
+        return rgba
+
+    def _choose_highlight_color(self, indexes: list[int], colors: list[str]) -> None:
+        if not hasattr(Gtk, "ColorDialog"):
+            self._add_highlight(indexes, _DEFAULT_HIGHLIGHT_COLOR)
+            return
+        dialog = Gtk.ColorDialog(title="选择高亮颜色", with_alpha=False)
+        initial = self._color_rgba(colors[0] if colors else _DEFAULT_HIGHLIGHT_COLOR)
+        parent = self.get_root()
+        if parent is None:
+            self._add_highlight(indexes, _DEFAULT_HIGHLIGHT_COLOR)
+            return
+        dialog.choose_rgba(
+            parent,
+            initial,
+            None,
+            self._on_highlight_color_chosen,
+            list(indexes),
+        )
+
+    def _on_highlight_color_chosen(self, dialog: Gtk.ColorDialog, result: Any, payload: Any) -> None:
+        try:
+            rgba = dialog.choose_rgba_finish(result)
+        except GLib.Error:
+            return
+        except Exception:
+            return
+        self._add_highlight(list(payload), self._rgba_color(rgba))
+
+    def _add_highlight(self, indexes: list[int], color: str) -> None:
+        if not indexes:
+            return
+        self._highlight_groups.append(_Highlight(color=color, edges=tuple(indexes)))
+        self._highlight_serial += 1
+        self._apply_highlights()
+
+    def _clear_highlights(self) -> None:
+        if not self._highlight_groups:
+            return
+        self._highlight_groups = []
+        self._highlight_serial = 0
+        self._apply_highlights()
+
+    def _apply_highlights(self) -> None:
+        groups = [
+            {"color": group.color, "edges": list(group.edges)}
+            for group in self._highlight_groups
+        ]
+        script = (
+            "if(window.applyGraphHighlights){window.applyGraphHighlights("
+            + json.dumps(groups)
+            + ");}"
+        )
+        try:
+            self._webview.evaluate_javascript(script, -1, None, None, None, None, None)
+        except Exception:
+            pass
 
     def set_context(self, kind: str, entity_id: int) -> None:
         """Point the graph at a file or tag page."""
@@ -206,6 +336,8 @@ class GraphView(Gtk.Box):
         self._is_relation = False
         self._file_mode = "both"
         self._tag_mode = "both"
+        self._highlight_groups = []
+        self._highlight_serial = 0
         self._title.set_text("关系图")
         self._mode_grid.set_visible(False)
         self._hint.set_text("")
@@ -273,6 +405,8 @@ class GraphView(Gtk.Box):
         self._empty = str(raw.get("empty") or "没有可显示的关系")
         self._is_relation = bool(raw.get("is_relation"))
         self._show_edge_info = bool(raw.get("edge_info", True))
+        self._highlight_groups = []
+        self._highlight_serial = 0
         self._title.set_text(str(raw.get("title") or "关系图"))
 
         if self._kind == "root":
@@ -374,7 +508,7 @@ class GraphView(Gtk.Box):
         for edge in self._edges:
             pair = tuple(sorted((edge.src, edge.dst)))
             pair_count[pair] = pair_count.get(pair, 0) + 1
-        for edge in self._edges:
+        for edge_index, edge in enumerate(self._edges):
             pair = tuple(sorted((edge.src, edge.dst)))
             index = pair_index.get(pair, 0)
             pair_index[pair] = index + 1
@@ -387,7 +521,10 @@ class GraphView(Gtk.Box):
             info = html.escape(edge.info, quote=True)
             if self._show_edge_info:
                 parts.append(
-                    f'<g class="edge" data-label="{label}" data-info="{info}">'
+                    f'<g class="edge" data-index="{edge_index}" '
+                    f'data-src="{html.escape(edge.src, quote=True)}" '
+                    f'data-dst="{html.escape(edge.dst, quote=True)}" '
+                    f'data-label="{label}" data-info="{info}">'
                     f'<line class="edge-hit" x1="{x1:.1f}" y1="{y1:.1f}" '
                     f'x2="{x2:.1f}" y2="{y2:.1f}"/>'
                     f'<line class="edge-line" x1="{x1:.1f}" y1="{y1:.1f}" '
@@ -396,7 +533,9 @@ class GraphView(Gtk.Box):
                 )
             else:
                 parts.append(
-                    f'<g class="edge plain">'
+                    f'<g class="edge plain" data-index="{edge_index}" '
+                    f'data-src="{html.escape(edge.src, quote=True)}" '
+                    f'data-dst="{html.escape(edge.dst, quote=True)}">'
                     f'<line class="edge-line" x1="{x1:.1f}" y1="{y1:.1f}" '
                     f'x2="{x2:.1f}" y2="{y2:.1f}"/>'
                     "</g>"
@@ -406,7 +545,7 @@ class GraphView(Gtk.Box):
             circle = circles.get(node.key)
             if circle is None:
                 continue
-            x, y, radius = circle
+            x, y, radius, square = circle
             cls = "node center" if node.center else f"node {node.kind}"
             display_label = self._display_label(node)
             full = html.escape(node.label, quote=True)
@@ -414,11 +553,23 @@ class GraphView(Gtk.Box):
                 label_y = max(10.0, y - radius - 5.0)
             else:
                 label_y = min(_VIEW_HEIGHT - 3.0, y + radius + 11.0)
+            if square:
+                hit_half = max(15.0, _NODE_HALF + 8.0)
+                ball = (
+                    f'<rect class="ball" x="{x - _NODE_HALF:.1f}" y="{y - _NODE_HALF:.1f}" '
+                    f'width="{2 * _NODE_HALF:.1f}" height="{2 * _NODE_HALF:.1f}" rx="1.5"/>'
+                )
+                hit = (
+                    f'<rect class="hit" x="{x - hit_half:.1f}" y="{y - hit_half:.1f}" '
+                    f'width="{2 * hit_half:.1f}" height="{2 * hit_half:.1f}" rx="3"/>'
+                )
+            else:
+                ball = f'<circle class="ball" cx="{x:.1f}" cy="{y:.1f}" r="{radius:.1f}"/>'
+                hit = f'<circle class="hit" cx="{x:.1f}" cy="{y:.1f}" r="{max(14.0, radius + 8):.1f}"/>'
             parts.append(
                 f'<g class="{cls}" data-key="{html.escape(node.key, quote=True)}">'
                 f"<title>{full}</title>"
-                f'<circle class="hit" cx="{x:.1f}" cy="{y:.1f}" r="{max(14.0, radius + 8):.1f}"/>'
-                f'<circle class="ball" cx="{x:.1f}" cy="{y:.1f}" r="{radius:.1f}"/>'
+                f"{hit}{ball}"
                 f'<text class="label" x="{x:.1f}" y="{label_y:.1f}">'
                 f"{html.escape(display_label)}</text>"
                 "</g>"
@@ -427,7 +578,11 @@ class GraphView(Gtk.Box):
         parts.append(
             '<div id="tip" class="tip"></div>'
             '<div id="node-menu" class="node-menu">'
-            '<button type="button">进入内容页</button>'
+            '<button type="button" data-action="open">进入内容页</button>'
+            '<button type="button" data-action="out">高亮出边</button>'
+            '<button type="button" data-action="in">高亮入边</button>'
+            '<button type="button" data-action="connected">高亮相连边</button>'
+            '<button type="button" data-action="clear">清除全部高亮</button>'
             "</div>"
             '<div class="zoom-controls" aria-label="图谱缩放">'
             '<button type="button" data-zoom="out" title="缩小">−</button>'
@@ -444,6 +599,11 @@ class GraphView(Gtk.Box):
             "    window.webkit.messageHandlers.graphNode.postMessage(JSON.stringify({key:key}));"
             "  }"
             "}"
+            "function sendHighlight(key,action){"
+            "  if(window.webkit&&window.webkit.messageHandlers.graphHighlight){"
+            "    window.webkit.messageHandlers.graphHighlight.postMessage(JSON.stringify({key:key,action:action}));"
+            "  }"
+            "}"
             "function hideNodeMenu(){nodeMenu.style.display='none';nodeMenuKey='';}"
             "function showNodeMenu(x,y,key){"
             "  nodeMenuKey=key;nodeMenu.style.display='block';"
@@ -451,8 +611,12 @@ class GraphView(Gtk.Box):
             "  nodeMenu.style.left=Math.max(4,Math.min(x,window.innerWidth-w-4))+'px';"
             "  nodeMenu.style.top=Math.max(4,Math.min(y,window.innerHeight-h-4))+'px';"
             "}"
-            "nodeMenu.querySelector('button').addEventListener('click',function(e){"
-            "  e.stopPropagation();const key=nodeMenuKey;hideNodeMenu();sendNode(key);"
+            "nodeMenu.querySelectorAll('button').forEach(function(btn){"
+            "  btn.addEventListener('click',function(e){"
+            "    e.stopPropagation();const key=nodeMenuKey;const action=btn.dataset.action;"
+            "    hideNodeMenu();"
+            "    if(action==='open')sendNode(key);else sendHighlight(key,action);"
+            "  });"
             "});"
             "document.addEventListener('click',function(e){"
             "  if(!nodeMenu.contains(e.target))hideNodeMenu();"
@@ -549,7 +713,50 @@ class GraphView(Gtk.Box):
             "    else{scale=1;tx=0;ty=0;apply();}"
             "  });"
             "});"
+            "function markerFor(color){"
+            "  const id='hl-arrow-'+String(color).replace(/[^0-9a-zA-Z]/g,'');"
+            "  if(!document.getElementById(id)){"
+            "    const defs=document.querySelector('svg defs');"
+            "    const m=document.createElementNS('http://www.w3.org/2000/svg','marker');"
+            "    m.setAttribute('id',id);m.setAttribute('viewBox','0 0 10 10');"
+            "    m.setAttribute('refX','9');m.setAttribute('refY','5');"
+            "    m.setAttribute('markerWidth','5');m.setAttribute('markerHeight','5');"
+            "    m.setAttribute('orient','auto-start-reverse');"
+            "    const path=document.createElementNS('http://www.w3.org/2000/svg','path');"
+            "    path.setAttribute('d','M 0 0 L 10 5 L 0 10 z');path.setAttribute('fill',color);"
+            "    m.appendChild(path);defs.appendChild(m);"
+            "  }"
+            "  return 'url(#'+id+')';"
+            "}"
+            "function applyGraphHighlights(groups){"
+            "  groups=groups||[];"
+            "  const colors=new Map();const lit=new Set();"
+            "  groups.forEach(function(g){"
+            "    (g.edges||[]).forEach(function(i){colors.set(Number(i),g.color);});"
+            "  });"
+            "  document.querySelectorAll('.edge').forEach(function(g){"
+            "    const idx=Number(g.dataset.index);const color=colors.get(idx);"
+            "    const line=g.querySelector('.edge-line');"
+            "    if(color){"
+            "      g.classList.add('hl');lit.add(g.dataset.src);lit.add(g.dataset.dst);"
+            "      if(line){line.style.stroke=color;line.style.strokeWidth='2.4';"
+            "        line.style.markerEnd=markerFor(color);}"
+            "    }else{"
+            "      g.classList.remove('hl');"
+            "      if(line){line.style.removeProperty('stroke');"
+            "        line.style.removeProperty('stroke-width');"
+            "        line.style.removeProperty('marker-end');}"
+            "    }"
+            "  });"
+            "  document.body.classList.toggle('has-highlight',groups.length>0);"
+            "  document.querySelectorAll('.node').forEach(function(g){"
+            "    const on=lit.has(g.dataset.key);"
+            "    g.classList.toggle('lit',on);"
+            "    g.classList.toggle('dim',groups.length>0&&!on);"
+            "  });"
+            "}"
             "apply();"
+            "applyGraphHighlights(" + json.dumps([{"color": h.color, "edges": list(h.edges)} for h in self._highlight_groups]) + ");"
             "</script>"
         )
         self._webview.load_html(self._page("".join(parts), show_zoom=True), "about:blank")
@@ -560,7 +767,7 @@ class GraphView(Gtk.Box):
             "touch-action:none;user-select:none;}"
             "#viewport.dragging{cursor:grabbing;}"
             "#canvas{position:absolute;inset:0;transform-origin:0 0;will-change:transform;}"
-            "svg{display:block;width:100%;height:100%;}"
+            "svg{display:block;width:100%;height:100%;text-rendering:geometricPrecision;}"
             ".zoom-controls{position:fixed;right:6px;top:6px;display:flex;align-items:center;"
             "gap:2px;z-index:10;background:rgba(255,255,255,.86);border-radius:6px;"
             "padding:2px;box-shadow:0 1px 3px rgba(0,0,0,.18);}"
@@ -576,22 +783,30 @@ class GraphView(Gtk.Box):
             "<style>"
             "html,body{margin:0;padding:0;height:100%;background:transparent;overflow:hidden;"
             "font-family:sans-serif;color:#1b1b1b;}"
-            "svg{display:block;width:100vw;height:100vh;}"
+            "svg{display:block;width:100vw;height:100vh;"
+            "text-rendering:geometricPrecision;shape-rendering:geometricPrecision;}"
             ".edge-line{stroke:#8a8a8a;stroke-width:1.3;fill:none;"
-            "marker-end:url(#arrow);}"
+            "marker-end:url(#arrow);transition:opacity .12s;}"
             ".edge-hit{stroke:transparent;stroke-width:14;fill:none;cursor:pointer;}"
             ".edge.hover .edge-line{stroke:#2170c9;stroke-width:2.4;}"
-            ".node circle{fill:#f5f5f5;stroke:#8d8d8d;stroke-width:1.1;}"
-            ".node{cursor:pointer;}"
+            ".node .ball{fill:#f5f5f5;stroke:#8d8d8d;stroke-width:1.1;}"
+            ".node{cursor:pointer;transition:opacity .12s;}"
             ".node .hit{fill:transparent;stroke:none;}"
             ".node:hover .ball{stroke:#2170c9;stroke-width:2.0;}"
-            ".node.tag circle{fill:#edf7f0;stroke:#5a9a72;}"
-            ".node.center circle.ball{fill:#e4f6e8;stroke:#2f8f4e;stroke-width:1.6;}"
-            ".node.center circle.hit{fill:transparent;stroke:none;}"
-            f".node text{{font-size:{_LABEL_FONT_SIZE:g}px;fill:#444;"
-            "text-anchor:middle;pointer-events:auto;}"
-            f".node.center text{{font-size:{_LABEL_FONT_SIZE:g}px;font-weight:600;"
-            "fill:#1f6b3a;}"
+            ".node.tag .ball{fill:#edf7f0;stroke:#5a9a72;}"
+            ".node.center .ball{fill:#e4f6e8;stroke:#2f8f4e;stroke-width:1.6;}"
+            ".node.center .hit{fill:transparent;stroke:none;}"
+            ".node.dim{opacity:.26;}"
+            ".node.dim text{fill:#9a9a9a;}"
+            ".edge{transition:opacity .12s;}"
+            ".edge.hl{opacity:1;}"
+            "body.has-highlight .edge:not(.hl){opacity:.14;}"
+            "body.has-highlight .edge:not(.hl) .edge-line{stroke:#c9c9c9;}"
+            f".node text{{font-size:{_LABEL_FONT_SIZE:g}px;fill:#333;"
+            "font-family:'Noto Sans','Noto Sans CJK SC',sans-serif;font-weight:500;"
+            "letter-spacing:0;text-anchor:middle;pointer-events:auto;}"
+            f".node.center text{{font-size:{_LABEL_FONT_SIZE:g}px;font-weight:700;"
+            "fill:#1f6b3a;text-rendering:geometricPrecision;}"
             ".empty{display:flex;align-items:center;justify-content:center;"
             "height:100vh;color:#6b6b6b;font-size:12px;padding:8px;box-sizing:border-box;"
             "text-align:center;}"
@@ -602,23 +817,25 @@ class GraphView(Gtk.Box):
             ".node-menu{display:none;position:fixed;z-index:11;background:white;"
             "border:1px solid rgba(0,0,0,.22);border-radius:6px;padding:3px;"
             "box-shadow:0 3px 10px rgba(0,0,0,.22);}"
-            ".node-menu button{border:0;background:transparent;color:#1b1b1b;"
-            "font-size:12px;padding:6px 10px;border-radius:4px;cursor:pointer;"
-            "white-space:nowrap;}"
+            ".node-menu button{display:block;width:100%;border:0;background:transparent;"
+            "color:#1b1b1b;font-size:12px;padding:6px 10px;border-radius:4px;"
+            "cursor:pointer;white-space:nowrap;text-align:left;}"
             ".node-menu button:hover{background:rgba(0,0,0,.08);}"
+            ".node-menu button[data-action=clear]{border-top:1px solid rgba(0,0,0,.12);"
+            "margin-top:2px;}"
             + zoom
             + "</style></head><body>"
             + body
             + "</body></html>"
         )
 
-    def _layout(self) -> dict[str, tuple[float, float, float]]:
+    def _layout(self) -> dict[str, tuple[float, float, float, bool]]:
         center_node = next((node for node in self._nodes if node.key == self._center), None)
         others = [node for node in self._nodes if center_node is None or node.key != center_node.key]
-        circles: dict[str, tuple[float, float, float]] = {}
+        circles: dict[str, tuple[float, float, float, bool]] = {}
         cx, cy = _VIEW_WIDTH / 2, _VIEW_HEIGHT / 2
         if center_node is not None:
-            circles[center_node.key] = (cx, cy, _CENTER_RADIUS)
+            circles[center_node.key] = (cx, cy, _CENTER_RADIUS, center_node.kind == "tag")
         if len(others) <= 10:
             rings = [(_RING_SINGLE if center_node is not None else _RING_OUTER, others)]
         else:
@@ -634,7 +851,7 @@ class GraphView(Gtk.Box):
                     angle += 0.18
                 x = cx + radius * math.cos(angle)
                 y = cy + radius * math.sin(angle)
-                circles[node.key] = (x, y, _NODE_RADIUS)
+                circles[node.key] = (x, y, _NODE_RADIUS, node.kind == "tag")
         return circles
 
     @staticmethod
@@ -654,7 +871,7 @@ class GraphView(Gtk.Box):
     def _edge_geometry(
         self,
         edge: _Edge,
-        circles: dict[str, tuple[float, float, float]],
+        circles: dict[str, tuple[float, float, float, bool]],
         offset: float,
     ) -> tuple[float, float, float, float] | None:
         src = circles.get(edge.src)
@@ -679,11 +896,19 @@ class GraphView(Gtk.Box):
 
     @staticmethod
     def _border_point(
-        circle: tuple[float, float, float], tx: float, ty: float
+        circle: tuple[float, float, float, bool], tx: float, ty: float
     ) -> tuple[float, float]:
-        cx, cy, radius = circle
+        cx, cy, radius, square = circle
         dx, dy = tx - cx, ty - cy
         length = math.hypot(dx, dy)
         if length < 0.001:
             return cx, cy
+        if square:
+            half = _NODE_HALF + 1.2
+            scales = [half / abs(dx)] if abs(dx) > 0.001 else []
+            if abs(dy) > 0.001:
+                scales.append(half / abs(dy))
+            if scales:
+                scale = min(scales)
+                return cx + dx * scale, cy + dy * scale
         return cx + dx / length * (radius + 1.0), cy + dy / length * (radius + 1.0)
