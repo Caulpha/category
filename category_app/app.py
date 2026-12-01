@@ -310,6 +310,7 @@ class Window(
         self._commands.add(Command("new_dir", "新建目录", self._new_dir, detail="在当前目录创建目录"))
         self._commands.add(Command("import_file", "导入文件…", self._import_dialog, detail="PDF 等文档"))
         self._commands.add(Command("open_settings", "打开设置", self._settings, detail="应用设置"))
+        self._commands.add(Command("restore_graph_roots", "恢复已隐藏的图目录根", self._restore_graph_roots, detail="图目录"))
         self._commands.add(Command("focus_search", "聚焦搜索", self._focus_search, detail="切换到搜索页"))
         self._commands.add(Command("toggle_left", "收起/展开左栏", self._toggle_left, "toggle_left", "目录侧栏"))
         self._commands.add(Command("toggle_right", "收起/展开右栏", self._toggle_right_command, "toggle_right", "详情侧栏"))
@@ -840,12 +841,13 @@ class Window(
 
         def apply():
             try:
-                operations.rename_file(file_id, name)
+                new_path = operations.rename_file_on_disk(file_id, name)
             except Exception as exc:
                 self._error(f"重命名失败：{exc}")
                 return
             self.status.set_text(f"文件已重命名为「{name}」")
             self._refresh_tab_titles()
+            self._sync_open_multae_paths(file_id, new_path)
             self._reload_current()
             self._refresh_file_vector(file_id)
 
@@ -858,6 +860,14 @@ class Window(
             apply,
             yes="重命名",
         )
+
+    def _sync_open_multae_paths(self, file_id: int, path: Path) -> None:
+        for tab in list(self.workspace.tabs):
+            page = tab.get("multae")
+            if page is None or page.session.file_id != int(file_id):
+                continue
+            page.set_document_path(path)
+            self._set_multae_tab_path(page, path)
 
     def _submit_tag_rename(self, tag_id: int, entry: Gtk.Entry) -> None:
         name = entry.get_text().strip()

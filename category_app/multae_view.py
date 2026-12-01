@@ -605,6 +605,11 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             self._title_entry.set_text(self.path.stem)
             self._title_entry.set_position(0)
 
+    def set_document_path(self, path: Path | str) -> None:
+        """Follow an external rename without triggering another file move."""
+        self.path = Path(path).expanduser().resolve(strict=False)
+        self._reset_title_entry()
+
     def _title_error(self, message: str) -> None:
         self._reset_title_entry()
         self._set_status(message)

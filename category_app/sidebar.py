@@ -105,9 +105,14 @@ class SidebarMixin:
         self.status.set_text(f"{len(visible_roots)} 个根 · 展开 {expanded} 个目录 · {len(self.workspace.rows)} 行")
 
     def _render_graph_roots(self) -> None:
+        hidden = {int(x) for x in self.config.data.get("graph_hidden_tags", [])}
         try:
             with db.connect() as conn:
-                tags = service.graph_directory_tags(conn)
+                tags = [
+                    tag
+                    for tag in service.graph_directory_tags(conn)
+                    if int(tag["tag_id"]) not in hidden
+                ]
                 trees = service.graph_directories_cached(
                     conn, (int(tag["tag_id"]) for tag in tags)
                 )
@@ -117,6 +122,40 @@ class SidebarMixin:
         for tag in tags:
             tag_id = int(tag["tag_id"])
             self._render_graph_tag(tag_id, 1, trees.get(tag_id))
+
+    def _restore_graph_roots(self) -> None:
+        count = self.config.restore_graph_roots()
+        if not count:
+            self.status.set_text("没有隐藏的图目录根")
+            return
+        try:
+            self.config.save()
+        except Exception as exc:
+            self._error(f"配置保存失败：{exc}")
+            return
+        self.refresh()
+        self.status.set_text(f"已恢复 {count} 个图目录根")
+
+    def _hide_graph_root(self, tag_id: int) -> None:
+        name = f"标签 {tag_id}"
+        try:
+            with db.connect() as conn:
+                tag = service.get_tag(conn, int(tag_id))
+            if tag is not None:
+                name = tag["tag_name"]
+        except Exception:
+            pass
+        if not self.config.hide_graph_root(int(tag_id)):
+            self.status.set_text(f"图根「{name}」已在隐藏列表中")
+            return
+        try:
+            self.config.save()
+        except Exception as exc:
+            self._error(f"配置保存失败：{exc}")
+            return
+        self.workspace.expanded.discard(f"g{int(tag_id)}")
+        self.refresh()
+        self.status.set_text(f"已从图目录移除「{name}」；可用命令面板恢复")
 
     def _render_graph_tag(
         self, tag_id: int, depth: int, data: dict[str, Any] | None = None

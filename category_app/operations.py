@@ -459,6 +459,51 @@ def rename_file(file_id: int, name: str) -> None:
         actions.rename_file_record(conn, int(file_id), clean)
 
 
+def rename_file_on_disk(file_id: int, name: str) -> Path:
+    """Rename one registered file on disk and update its DB path atomically.
+
+    The DB transaction is opened only after the filesystem move succeeds; if
+    the transaction fails, the move is rolled back.  This is the entry point
+    for UI surfaces that do not already perform a filesystem move themselves.
+    """
+
+    clean = name.strip()
+    if not clean or clean in {".", ".."} or any(ch in clean for ch in ("/", "\\", "\x00")):
+        raise actions.ActionError("文件名不合法")
+    with db.connect() as conn:
+        data = service.file_page(conn, int(file_id))
+    if data is None:
+        raise actions.ActionError("文件不存在")
+    root = Path(data["file"]["root_key"]).expanduser().resolve()
+    old_path = (root / data["file"]["rel_path"]).expanduser().resolve()
+    new_path = old_path.with_name(clean)
+    if new_path == old_path:
+        return old_path
+    if new_path.exists():
+        raise actions.ActionError(f"已存在同名文件：{new_path.name}")
+    if not old_path.exists():
+        raise actions.ActionError(f"原文件不存在：{old_path}")
+    try:
+        relative = new_path.relative_to(root)
+    except ValueError as exc:
+        raise actions.ActionError("新文件名不在原根目录下") from exc
+    try:
+        old_path.rename(new_path)
+    except OSError as exc:
+        raise actions.ActionError(f"移动磁盘文件失败：{exc}") from exc
+    try:
+        with writes.transaction() as conn:
+            actions.rename_file_record(conn, int(file_id), clean)
+            actions.update_file_path(conn, int(file_id), root_key=root, rel_path=relative)
+    except Exception:
+        try:
+            new_path.rename(old_path)
+        except OSError:
+            pass
+        raise
+    return new_path
+
+
 def update_tag_info(tag_id: int, info: str | None) -> None:
     with writes.transaction() as conn:
         actions.update_tag_info(conn, int(tag_id), info)

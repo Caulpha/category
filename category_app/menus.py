@@ -43,6 +43,7 @@ class MenusMixin:
             items += [
                 ("查看该标签", lambda: self._open_tag(entry["tag_id"])),
                 ("graph view", lambda: self._open_root_graph(entry["tag_id"], "graph")),
+                ("从列表中移除", lambda: self._hide_graph_root(entry["tag_id"])),
             ]
         elif entry.get("kind") == "gdir":
             items += [

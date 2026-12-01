@@ -621,3 +621,102 @@ def test_create_note_file_skips_copy_when_disabled(monkeypatch):
     )
 
     assert copied == []
+
+
+def test_rename_file_on_disk_moves_file_and_updates_path(monkeypatch, tmp_path):
+    from contextlib import contextmanager
+
+    old = tmp_path / "old.txt"
+    old.write_text("body", encoding="utf-8")
+    calls: dict[str, object] = {}
+
+    @contextmanager
+    def connect():
+        yield object()
+
+    monkeypatch.setattr(operations.db, "connect", connect)
+    monkeypatch.setattr(
+        operations.service,
+        "file_page",
+        lambda _conn, _file_id: {"file": {"root_key": str(tmp_path), "rel_path": "old.txt"}},
+    )
+    recorder = Recorder()
+    monkeypatch.setattr(operations.writes, "transaction", recorder.transaction)
+    monkeypatch.setattr(
+        operations.actions,
+        "rename_file_record",
+        lambda _conn, file_id, name: calls.update(file_id=file_id, name=name),
+    )
+    monkeypatch.setattr(
+        operations.actions,
+        "update_file_path",
+        lambda _conn, file_id, *, root_key, rel_path: calls.update(
+            path_id=file_id, root_key=root_key, rel_path=str(rel_path)
+        ),
+    )
+
+    result = operations.rename_file_on_disk(7, "new.txt")
+
+    assert result == tmp_path / "new.txt"
+    assert not old.exists()
+    assert result.read_text(encoding="utf-8") == "body"
+    assert calls == {
+        "file_id": 7,
+        "name": "new.txt",
+        "path_id": 7,
+        "root_key": tmp_path.resolve(),
+        "rel_path": "new.txt",
+    }
+    assert recorder.entered == recorder.exited == 1
+
+
+def test_rename_file_on_disk_rejects_existing_target(monkeypatch, tmp_path):
+    from contextlib import contextmanager
+
+    (tmp_path / "old.txt").write_text("old", encoding="utf-8")
+    (tmp_path / "new.txt").write_text("new", encoding="utf-8")
+
+    @contextmanager
+    def connect():
+        yield object()
+
+    monkeypatch.setattr(operations.db, "connect", connect)
+    monkeypatch.setattr(
+        operations.service,
+        "file_page",
+        lambda _conn, _file_id: {"file": {"root_key": str(tmp_path), "rel_path": "old.txt"}},
+    )
+
+    with pytest.raises(actions.ActionError, match="已存在同名文件"):
+        operations.rename_file_on_disk(7, "new.txt")
+    assert (tmp_path / "old.txt").exists()
+    assert (tmp_path / "new.txt").read_text(encoding="utf-8") == "new"
+
+
+def test_rename_file_on_disk_rolls_back_when_transaction_fails(monkeypatch, tmp_path):
+    from contextlib import contextmanager
+
+    old = tmp_path / "old.txt"
+    old.write_text("body", encoding="utf-8")
+
+    @contextmanager
+    def connect():
+        yield object()
+
+    @contextmanager
+    def failing_transaction():
+        raise RuntimeError("db down")
+        yield
+
+    monkeypatch.setattr(operations.db, "connect", connect)
+    monkeypatch.setattr(
+        operations.service,
+        "file_page",
+        lambda _conn, _file_id: {"file": {"root_key": str(tmp_path), "rel_path": "old.txt"}},
+    )
+    monkeypatch.setattr(operations.writes, "transaction", failing_transaction)
+
+    with pytest.raises(RuntimeError, match="db down"):
+        operations.rename_file_on_disk(7, "new.txt")
+    assert old.exists()
+    assert not (tmp_path / "new.txt").exists()

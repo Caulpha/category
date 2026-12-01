@@ -119,6 +119,7 @@ def _defaults() -> dict[str, Any]:
         "opener_groups": [],
         "real_roots": [],
         "virtual_roots": [],
+        "graph_hidden_tags": [],
         "search_trees": [],
         "ui": {"width": 1200, "height": 800, "font_size": FONT_SIZE_DEFAULT},
     }
@@ -439,6 +440,13 @@ class Config:
                 seen.add(root)
                 unique.append(root)
         self.data["virtual_roots"] = unique
+
+        hidden = self.data.setdefault("graph_hidden_tags", [])
+        clean_hidden: list[int] = []
+        for tag_id in hidden if isinstance(hidden, list) else []:
+            if isinstance(tag_id, int) and tag_id > 0 and tag_id not in clean_hidden:
+                clean_hidden.append(tag_id)
+        self.data["graph_hidden_tags"] = clean_hidden
 
         if not isinstance(self.data.get("search_trees"), list):
             self.data["search_trees"] = []
@@ -770,3 +778,17 @@ class Config:
             roots.remove(tag_id)
             return True
         return False
+
+    # -- 图目录根 -----------------------------------------------------
+    def hide_graph_root(self, tag_id: int) -> bool:
+        hidden = self.data.setdefault("graph_hidden_tags", [])
+        value = int(tag_id)
+        if value in hidden:
+            return False
+        hidden.append(value)
+        return True
+
+    def restore_graph_roots(self) -> int:
+        hidden = self.data.get("graph_hidden_tags", [])
+        self.data["graph_hidden_tags"] = []
+        return len(hidden)

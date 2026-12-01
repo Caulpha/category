@@ -105,3 +105,20 @@ def test_notes_plugin_settings_round_trip(tmp_path):
     assert cfg.plugin_settings("notes")["enabled"] is False
     assert cfg.plugin_settings("notes")["tag_id"] == 7
     assert Config(tmp_path / "config.json").plugin_settings("notes")["tag_id"] == 7
+
+
+def test_graph_hidden_tags_round_trip_and_restore(tmp_path):
+    from category_app.config import Config
+
+    path = tmp_path / "config.json"
+    cfg = Config(path)
+    assert cfg.data["graph_hidden_tags"] == []
+    assert cfg.hide_graph_root(12) is True
+    assert cfg.hide_graph_root(12) is False
+    cfg.data["graph_hidden_tags"].append("bad")
+    cfg.save()
+    loaded = Config(path)
+    assert loaded.data["graph_hidden_tags"] == [12]
+    assert loaded.restore_graph_roots() == 1
+    loaded.save()
+    assert Config(path).data["graph_hidden_tags"] == []
