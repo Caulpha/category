@@ -76,8 +76,7 @@ class VirtualDirsMixin:
         }
         entry["repeat"] = tag_id in ancestors
         row = self._row(entry, depth, dir_open=path_key in self.workspace.expanded)
-        self.list.append(row)
-        self.workspace.rows.append(row)
+        self._append_row(row)
         if entry["repeat"] or path_key not in self.workspace.expanded:
             return
         for f in data["files"]:
@@ -95,8 +94,7 @@ class VirtualDirsMixin:
                 "tag_count": None,
             }
             frow = self._row(fentry, depth + 1)
-            self.list.append(frow)
-            self.workspace.rows.append(frow)
+            self._append_row(frow)
         for child in data["children"]:
             self._render_virtual(
                 child["tag_id"],

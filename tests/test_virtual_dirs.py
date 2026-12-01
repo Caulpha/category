@@ -85,6 +85,13 @@ class _RenderDummy(virtual_dirs.VirtualDirsMixin):
     def _row(self, entry, _depth=0, **_kwargs):
         return dict(entry)
 
+    def _append_row(self, row):
+        self.list.append(row)
+        self.workspace.rows.append(row)
+
+    def _section_row(self, *_args, **_kwargs):
+        pass
+
 
 def test_render_virtual_reuses_one_connection_for_children(monkeypatch):
     connects = 0

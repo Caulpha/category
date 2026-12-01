@@ -33,7 +33,7 @@ python3 -m category_app.migrate --status
 
 已应用的版本和校验和记录在 `category.schema_migrations`。修改已应用的迁移会被拒绝，新的结构变更请新增一个 `NNN_name.sql`，不要修改旧文件。`schema.sql` 只是首次安装入口；`schema_reset.sql` 会删除整个 schema，**只用于可丢弃的本地库**。
 
-图目录树在进程内按图根缓存；数据库触发器维护每个关系 tag 的 revision，`file_rel`、文件名/路径和标签名变化时让相关缓存失效，左栏重建时只重新查询发生变化的图根。
+图目录树在进程内按图根缓存；数据库触发器维护每个关系 tag 的 revision，`file_rel`、文件名/路径和标签名变化时让相关缓存失效，左栏重建时只重新查询发生变化的图根。左栏刷新按行 key/指纹复用未变化的 GTK 行，只对增删或显示变化的行做增量替换。
 
 ## 语义搜索（可选）
 

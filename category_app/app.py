@@ -562,6 +562,19 @@ class Window(
 
     # -- 标题栏 -------------------------------------------------------
     def _section_row(self, text: str, depth: int, key: str | None = None, on_add=None, on_new=None) -> None:
+        ident = f"section:{key or text}"
+        fingerprint = (
+            text,
+            depth,
+            key,
+            self.workspace.section_open.get(key, True) if key else None,
+            on_new is not None,
+            on_add is not None,
+        )
+        row = self._take_row(ident, fingerprint)
+        if row is not None:
+            self._append_row(row)
+            return
         row = Gtk.ListBoxRow()
         row.set_activatable(False)
         row.set_selectable(False)
@@ -594,8 +607,9 @@ class Window(
             add.connect("clicked", lambda _b, fn=on_add: fn())
             box.append(add)
         row.set_child(box)
-        self.list.append(row)
-        self.workspace.rows.append(row)
+        row._sidebar_key = ident  # type: ignore[attr-defined]
+        row._sidebar_fp = fingerprint  # type: ignore[attr-defined]
+        self._append_row(row)
 
     def _toggle_section(self, key: str) -> None:
         self.workspace.section_open[key] = not self.workspace.section_open.get(key, True)
