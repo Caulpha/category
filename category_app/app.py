@@ -1310,7 +1310,7 @@ class Window(
 
     def _refresh_search_tab(self) -> None:
         if self._search_tab_current():
-            self._do_search()
+            self._do_search(force=True)
 
     def _show_search_tab(self, page: Gtk.Widget, title: str) -> None:
         for index, tab in enumerate(self.workspace.tabs):
@@ -1472,7 +1472,8 @@ class Window(
 
     def _invalidate_search_cache(self) -> None:
         def walk(node: dict[str, Any]) -> None:
-            node.pop("_results", None)
+            for key in ("_results", "_own_results", "_own_key"):
+                node.pop(key, None)
             for child in node.get("children", []):
                 walk(child)
 

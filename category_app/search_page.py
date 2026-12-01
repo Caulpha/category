@@ -668,8 +668,19 @@ class SearchPageMixin:
                 return self._compute_node(node, local)
         q = node.get("query", "").strip()
         positions = set(node.get("positions", []))
-        basic = service.basic_search(conn, q) if q else {"files": [], "tags": []}
-        related = service.relation_search(conn, q, positions) if q and positions else []
+        query_key = (q, tuple(sorted(str(item) for item in positions)))
+        own = node.get("_own_results")
+        if node.get("_own_key") != query_key or own is None:
+            basic = service.basic_search(conn, q) if q else {"files": [], "tags": []}
+            related = service.relation_search(conn, q, positions) if q and positions else []
+            own = {"basic": basic, "related": related}
+            node["_own_results"] = own
+            node["_own_key"] = query_key
+        basic = {
+            "files": list(own["basic"]["files"]),
+            "tags": list(own["basic"]["tags"]),
+        }
+        related = list(own["related"])
         if node.get("parent_node") is not None:
             parent = self._compute_node(node["parent_node"], conn)
             pf = {f["file_id"] for f in parent["basic"]["files"]}
@@ -708,7 +719,9 @@ class SearchPageMixin:
         kinds = {key.split(":", 1)[0] for key in self._position_active}
         return sorted(kinds)
 
-    def _do_search(self) -> None:
+    def _do_search(self, *, force: bool = False) -> None:
+        if force:
+            self._invalidate_search_cache()
         q = self.search_entry.get_text().strip()
         if not q:
             self.status.set_text("搜索内容为空")

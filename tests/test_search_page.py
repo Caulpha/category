@@ -42,3 +42,42 @@ def test_compute_node_reuses_one_connection_for_parent_chain(monkeypatch):
     assert connects == 1
     assert calls == ["x", "x"]
     assert result["basic"]["files"][0]["file_id"] == 1
+
+
+def test_compute_node_memoizes_raw_results_and_parent_filters(monkeypatch):
+    calls: list[tuple[str, str, tuple[str, ...]]] = []
+
+    def fake_basic(_conn, query):
+        calls.append(("basic", query, ()))
+        return {"files": [{"file_id": 1, "name": query}], "tags": []}
+
+    def fake_relation(_conn, query, positions):
+        calls.append(("relation", query, tuple(sorted(positions))))
+        return []
+
+    monkeypatch.setattr(search_page.service, "basic_search", fake_basic)
+    monkeypatch.setattr(search_page.service, "relation_search", fake_relation)
+
+    class Dummy(search_page.SearchPageMixin):
+        pass
+
+    dummy = Dummy()
+    parent = {"query": "x", "positions": []}
+    child = {"query": "y", "positions": [], "parent_node": parent}
+
+    result = dummy._compute_node(child, conn=object())
+    assert result["basic"]["files"][0]["file_id"] == 1
+    assert calls == [("basic", "y", ()), ("basic", "x", ())]
+
+    dummy._compute_node(child, conn=object())
+    assert calls == [("basic", "y", ()), ("basic", "x", ())]
+
+    parent["query"] = "z"
+    dummy._compute_node(child, conn=object())
+    assert calls[-1] == ("basic", "z", ())
+    assert calls.count(("basic", "y", ())) == 1
+
+    child["positions"] = ["tag"]
+    dummy._compute_node(child, conn=object())
+    assert calls.count(("basic", "y", ())) == 2
+    assert ("relation", "y", ("tag",)) in calls
