@@ -121,6 +121,8 @@ create_file(path) / rename_file / move_file
 
 Window 的可变界面状态集中在 `category_app/workspace.py` 的 `WorkspaceState`：标签页列表、当前标签页、侧栏行、当前目录、展开目录与分区开合。标签页生命周期仍由 `tabs.py` 管理，但不再直接维护裸列表；新增 mixin 应通过 `self.workspace` 的方法读写标签状态，而不是各自持有副本。
 
+侧栏一行的复用与挂载收在 `category_app/sidebar_rows.py` 的 `SidebarRowReconciler`：`begin()` 捕获旧行，构建期间只收集新序列，`reconcile()` 再移除/移动/插入变化行；key 与视觉指纹相同时保留原 `Gtk.ListBoxRow`。`SidebarMixin` 只负责构建行和描述视觉状态，不在 Window 上保存 `_reuse_pool`、`_new_rows` 等隐式渲染状态。
+
 单个 `.multae` 文档的磁盘基线集中在 `category_app/multae_session.py` 的 `MultaeSession`：文件 id、正文格式、已保存正文/媒体签名、已加载 mtime、dirty 与错误文本。`MultaeView` 及其 save/history mixin 必须通过 `mark_saved()` / `refresh_dirty()` 更新它，不得再各自维护 `_saved_text`、`_saved_pool_sig`、`_loaded_mtime_ns` 等副本。
 
 预览的 WebKit 生命周期集中在 `category_app/multae_preview.py` 的 `MultaePreview`：WebView 创建与交换、120ms debounce、stale 状态、字号注入和标题滚动。`MultaeView` 仍负责把正文渲染成 HTML（媒体 token、文件引用、KaTeX 判断），但不再持有 `_preview_pending`、`_preview_ready`、`_preview_timer` 等浏览器状态。

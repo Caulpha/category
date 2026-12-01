@@ -15,6 +15,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gtk  # noqa: E402
 
 from . import db, service  # noqa: E402
+from .sidebar_rows import SidebarRowReconciler, entry_row_key  # noqa: E402
 
 
 class SidebarMixin:
@@ -75,79 +76,42 @@ class SidebarMixin:
                 return root
         return service.MANAGED_ROOT.resolve()
 
-    def _entry_row_key(self, entry: dict[str, Any]) -> str:
-        kind = str(entry.get("kind") or "")
-        if not kind:
-            kind = "dir" if entry.get("is_dir") else "file"
-        identity = entry.get("path_key") or entry.get("path") or entry.get("name") or ""
-        return f"{kind}:{identity}"
-
     def _take_row(self, key: str, fingerprint: Any) -> Any | None:
-        """Return a reusable row with the same key and visual fingerprint."""
-        pool = getattr(self, "_reuse_pool", None)
-        candidates = pool.get(key) if pool else None
-        if not candidates:
+        """Take a reusable row from the current render, if one exists."""
+        reconciler = getattr(self, "_row_reconciler", None)
+        if reconciler is None:
             return None
-        for index, candidate in enumerate(candidates):
-            if getattr(candidate, "_sidebar_fp", None) == fingerprint:
-                candidates.pop(index)
-                return candidate
-        return None
+        return reconciler.take(key, fingerprint)
 
     def _append_row(self, row: Any) -> None:
         """Collect a row for the current render; reconcile attaches it once."""
-        if hasattr(self, "_new_rows"):
-            self._new_rows.append(row)
-            self.workspace.rows.append(row)
+        reconciler = getattr(self, "_row_reconciler", None)
+        if reconciler is not None:
+            reconciler.append(row)
         else:
             self.list.append(row)
-            self.workspace.rows.append(row)
-
-    def _list_rows(self) -> list[Any]:
-        rows: list[Any] = []
-        child = self.list.get_first_child()
-        while child is not None:
-            rows.append(child)
-            child = child.get_next_sibling()
-        return rows
-
-    def _reconcile_rows(self) -> None:
-        """Apply a rendered row sequence without rebuilding unchanged rows."""
-        new_rows = getattr(self, "_new_rows", [])
-        current = self._list_rows()
-        if len(current) == len(new_rows) and all(
-            left is right for left, right in zip(current, new_rows)
-        ):
-            return
-        scroller = self.list.get_ancestor(Gtk.ScrolledWindow)
-        adjustment = scroller.get_vadjustment() if scroller is not None else None
-        value = adjustment.get_value() if adjustment is not None else 0.0
-        new_ids = {id(row) for row in new_rows}
-        for row in current:
-            if id(row) not in new_ids:
-                self.list.remove(row)
-        for index, row in enumerate(new_rows):
-            if self.list.get_row_at_index(index) is row:
-                continue
-            if row.get_parent() is self.list:
-                self.list.remove(row)
-            self.list.insert(row, index)
-        if adjustment is not None:
-            adjustment.set_value(value)
+        self.workspace.rows.append(row)
 
     def refresh(self, path: Path | None = None) -> None:
         self._render_tree()
 
     def _render_tree(self) -> None:
+        reconciler = SidebarRowReconciler(self.list)
+        reconciler.begin()
+        self._row_reconciler = reconciler
         self._suppress_select = True
-        current = self._list_rows()
-        self._reuse_pool: dict[str, list[Any]] = {}
-        for row in current:
-            key = getattr(row, "_sidebar_key", None)
-            if key is not None:
-                self._reuse_pool.setdefault(key, []).append(row)
-        self._new_rows: list[Any] = []
         self.workspace.rows = []
+        try:
+            visible_roots = self._render_tree_sections()
+            reconciler.reconcile()
+        finally:
+            self._row_reconciler = None
+            self._suppress_select = False
+        self.crumb.set_text("目录")
+        expanded = len(self.workspace.expanded)
+        self.status.set_text(f"{len(visible_roots)} 个根 · 展开 {expanded} 个目录 · {len(self.workspace.rows)} 行")
+
+    def _render_tree_sections(self) -> list[Path]:
         self._section_row("实目录", 0, "real", self._add_dir, on_new=self._new_managed_dir)
         visible_roots = self._visible_root_paths()
         if self.workspace.section_open["real"]:
@@ -177,11 +141,7 @@ class SidebarMixin:
         self._section_row("图目录", 0, "graph")
         if self.workspace.section_open.get("graph", True):
             self._render_graph_roots()
-        self._reconcile_rows()
-        self._suppress_select = False
-        self.crumb.set_text("目录")
-        expanded = len(self.workspace.expanded)
-        self.status.set_text(f"{len(visible_roots)} 个根 · 展开 {expanded} 个目录 · {len(self.workspace.rows)} 行")
+        return visible_roots
 
     def _render_graph_roots(self) -> None:
         hidden = {int(x) for x in self.config.data.get("graph_hidden_tags", [])}
@@ -410,7 +370,7 @@ class SidebarMixin:
         return icon
 
     def _row(self, entry: dict[str, Any], depth: int = 0, dir_open: bool = False) -> Gtk.ListBoxRow:
-        key = self._entry_row_key(entry)
+        key = entry_row_key(entry)
         fingerprint = (depth, dir_open, dict(entry))
         reused = self._take_row(key, fingerprint)
         if reused is not None:
