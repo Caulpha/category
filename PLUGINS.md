@@ -1,6 +1,6 @@
 # Category 插件 API
 
-Category 的插件接口从 **API_VERSION 1** 开始，当前修订为 **API_REVISION 1.1**；1.1 只增加可选能力和生命周期钩子，不破坏 1.0 插件。目标不是让插件直接操作 GTK 窗口，而是给插件一组稳定的“意图”接口：打开文件、打开标签、刷新、提示。这样主窗口以后继续拆分或改版时，插件不需要跟着重写。
+Category 的插件接口从 **API_VERSION 1** 开始，当前修订为 **API_REVISION 1.2**；1.1 只增加可选能力和生命周期钩子，1.2 增加插件设置、Notes 生成与 `.multae` 工具栏动作，不破坏 1.0/1.1 插件。目标不是让插件直接操作 GTK 窗口，而是给插件一组稳定的“意图”接口：打开文件、打开标签、刷新、提示。这样主窗口以后继续拆分或改版时，插件不需要跟着重写。
 
 ## 插件如何被发现
 
@@ -100,14 +100,36 @@ class PageHost(Protocol):
     def open_multae(self, path: str) -> None: ...
     def refresh(self) -> None: ...
     def notify(self, message: str) -> None: ...
+    def list_tags(self) -> list[dict[str, object]]: ...
+    def plugin_settings(self, name: str) -> dict[str, object]: ...
+    def update_plugin_settings(self, name: str, values: dict[str, object]) -> None: ...
 
 class Host(PageHost, Protocol):
     def open_page(self, page_id: str) -> None: ...
-    def list_tags(self) -> list[dict[str, object]]: ...
     def list_files(self) -> list[dict[str, object]]: ...
+    def create_multae_note(
+        self, path: str, *, copy_tags: bool = True, copy_edges: bool = True,
+        tag_id: int | None = None, file_id: int | None = None,
+    ) -> str: ...
 ```
 
 `list_tags()` / `list_files()` 是只读快照，返回数据库行的普通字典；插件用它发现 `tag_id` / `file_id`，再调用 `open_tag` / `open_file`。不要缓存这些行，数据可能在两次调用之间变化。
+
+### `.multae` 工具栏动作
+
+插件可以为每个 `.multae` 内容页注册一个按钮：
+
+```python
+def activate(context):
+    context.register_multae_action(
+        "generate", "生成note", run_action,
+        enabled=lambda: context.host.plugin_settings("demo").get("enabled", True),
+    )
+```
+
+`run_action` 收到 `MultaeActionContext(plugin_name, path, file_id)`。`enabled` 返回 `False` 时按钮隐藏；插件设置页保存后，已打开的 `.multae` 页会立即刷新按钮可见性。
+
+`plugin_settings(name)` / `update_plugin_settings(name, values)` 读写该插件自己的配置节，值会持久化到应用配置。页面工厂拿到的 `PageHost` 也包含这两个方法和 `list_tags`，因此设置页无需接触窗口或数据库。
 
 约束：
 

@@ -51,6 +51,17 @@ class FakeHost:
     def notify(self, message: str) -> None:
         self.events.append(("notify", message))
 
+    def plugin_settings(self, name: str) -> dict[str, object]:
+        self.events.append(("plugin_settings", name))
+        return {}
+
+    def update_plugin_settings(self, name: str, values: dict[str, object]) -> None:
+        self.events.append(("update_plugin_settings", (name, values)))
+
+    def create_multae_note(self, path: str, **kwargs: object) -> str:
+        self.events.append(("create_multae_note", path))
+        return path
+
 
 class Entry:
     def __init__(self, name: str, target) -> None:

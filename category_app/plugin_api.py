@@ -17,7 +17,7 @@ from typing import Callable, Iterable, Protocol, runtime_checkable
 from .commands import Command, CommandRegistry
 
 API_VERSION = 1
-API_REVISION = "1.1"
+API_REVISION = "1.2"
 
 
 @runtime_checkable
@@ -47,6 +47,18 @@ class PageHost(Protocol):
     def notify(self, message: str) -> None:
         ...
 
+    def list_tags(self) -> list[dict[str, object]]:
+        """Return tag rows (tag_id, tag_name) for plugin pages."""
+        ...
+
+    def plugin_settings(self, name: str) -> dict[str, object]:
+        """Return this plugin's persisted settings."""
+        ...
+
+    def update_plugin_settings(self, name: str, values: dict[str, object]) -> None:
+        """Merge *values* into this plugin's settings and persist them."""
+        ...
+
 
 @runtime_checkable
 class Host(PageHost, Protocol):
@@ -59,12 +71,20 @@ class Host(PageHost, Protocol):
     def open_page(self, page_id: str) -> None:
         ...
 
-    def list_tags(self) -> list[dict[str, object]]:
-        """Return tag rows (tag_id, tag_name, tag_info, is_relation)."""
-        ...
-
     def list_files(self) -> list[dict[str, object]]:
         """Return file rows (file_id, root_key, rel_path, original_name, mime)."""
+        ...
+
+    def create_multae_note(
+        self,
+        path: str,
+        *,
+        copy_tags: bool = True,
+        copy_edges: bool = True,
+        tag_id: int | None = None,
+        file_id: int | None = None,
+    ) -> str:
+        """Create a note document beside *path* and return its path."""
         ...
 
 
@@ -85,6 +105,45 @@ class PageContext:
 
     plugin_name: str
     host: PageHost
+
+
+@dataclass(frozen=True)
+class MultaeActionSpec:
+    """A toolbar action contributed by a plugin for ``.multae`` pages."""
+
+    ident: str
+    plugin_name: str
+    title: str
+    run: Callable[["MultaeActionContext"], None]
+    enabled: Callable[[], bool] | None = None
+
+
+@dataclass(frozen=True)
+class MultaeActionContext:
+    """Data handed to a multae toolbar action when it runs."""
+
+    plugin_name: str
+    path: str
+    file_id: int | None
+
+
+class MultaeActionRegistry:
+    """Registry of multae toolbar actions, separate from pages/commands."""
+
+    def __init__(self) -> None:
+        self._actions: dict[str, MultaeActionSpec] = {}
+
+    def add(self, action: MultaeActionSpec) -> MultaeActionSpec:
+        if action.ident in self._actions:
+            raise ValueError(f"duplicate multae action id: {action.ident}")
+        self._actions[action.ident] = action
+        return action
+
+    def all(self) -> list[MultaeActionSpec]:
+        return list(self._actions.values())
+
+    def ids(self) -> tuple[str, ...]:
+        return tuple(self._actions)
 
 
 class PageRegistry:
@@ -121,6 +180,7 @@ class PluginContext:
     host: Host
     commands: CommandRegistry
     pages: PageRegistry = field(default_factory=PageRegistry)
+    multae_actions: MultaeActionRegistry = field(default_factory=MultaeActionRegistry)
 
     def register(
         self,
@@ -193,9 +253,35 @@ class PluginContext:
             PageSpec(full_id, self.plugin_name, title, factory, on_close)
         )
 
+    def register_multae_action(
+        self,
+        ident: str,
+        title: str,
+        run: Callable[[MultaeActionContext], None],
+        *,
+        enabled: Callable[[], bool] | None = None,
+    ) -> MultaeActionSpec:
+        """Register one button for every ``.multae`` content page."""
+        prefix = self._prefix()
+        full_id = ident if ident.startswith(prefix + ".") else f"{prefix}.{ident}"
+        return self.multae_actions.add(
+            MultaeActionSpec(full_id, self.plugin_name, title, run, enabled)
+        )
+
     def _prefix(self) -> str:
         cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "-", self.plugin_name).strip(".-")
         return cleaned or "plugin"
+
+
+class _BuiltinEntry:
+    """Adapter that lets a module shipped with the app use the plugin loader."""
+
+    def __init__(self, module: object) -> None:
+        self.name = str(getattr(module, "PLUGIN_NAME", getattr(module, "__name__", "builtin")))
+        self._module = module
+
+    def load(self) -> object:
+        return self._module
 
 
 @dataclass(frozen=True)
@@ -203,6 +289,7 @@ class LoadedPlugin:
     name: str
     command_ids: tuple[str, ...]
     page_ids: tuple[str, ...] = ()
+    multae_action_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -222,6 +309,7 @@ class PluginManager:
     ) -> None:
         self.commands = commands
         self.pages = PageRegistry()
+        self.multae_actions = MultaeActionRegistry()
         self.group = group
         self.loaded: list[LoadedPlugin] = []
         self.failures: list[PluginFailure] = []
@@ -256,6 +344,7 @@ class PluginManager:
         host: Host,
         *,
         entries: Iterable[object] | None = None,
+        builtins: Iterable[object] = (),
     ) -> tuple[list[LoadedPlugin], list[PluginFailure]]:
         """Activate every plugin; a broken plugin never stops the others.
 
@@ -267,11 +356,13 @@ class PluginManager:
         self.failures.clear()
         if self._active:
             self.close()
-        source = self.discover() if entries is None else entries
+        source = list(self.discover() if entries is None else entries)
+        source.extend(_BuiltinEntry(module) for module in builtins)
         for entry in source:
             name = str(getattr(entry, "name", entry))
             before = set(self.commands.ids())
             before_pages = set(self.pages.ids())
+            before_actions = set(self.multae_actions.ids())
             try:
                 target = entry.load()  # type: ignore[attr-defined]
                 plugin = target() if isinstance(target, type) else target
@@ -282,16 +373,20 @@ class PluginManager:
                     raise TypeError(
                         "plugin must expose activate(context) or be callable"
                     )
-                context = PluginContext(name, host, self.commands, self.pages)
+                context = PluginContext(
+                    name, host, self.commands, self.pages, self.multae_actions
+                )
                 activate(context)
                 self._active.append((name, plugin))
                 after = set(self.commands.ids())
                 after_pages = set(self.pages.ids())
+                after_actions = set(self.multae_actions.ids())
                 self.loaded.append(
                     LoadedPlugin(
                         name,
                         tuple(sorted(after - before)),
                         tuple(sorted(after_pages - before_pages)),
+                        tuple(sorted(after_actions - before_actions)),
                     )
                 )
             except Exception as exc:

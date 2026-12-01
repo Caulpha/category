@@ -516,3 +516,108 @@ def test_remove_tag_relation_uses_one_transaction(monkeypatch):
 
     assert calls == [(recorder.conn, 2, 5, 9)]
     assert recorder.entered == recorder.exited == 1
+
+
+def test_create_note_file_copies_requested_tags_edges_and_relation(monkeypatch):
+    recorder = Recorder()
+    calls: dict[str, object] = {}
+    monkeypatch.setattr(operations.writes, "transaction", recorder.transaction)
+    monkeypatch.setattr(
+        operations.service,
+        "file_page",
+        lambda _conn, file_id: {"file_id": file_id, "tags": [{"tag_id": 4}]},
+    )
+
+    def fake_create(conn, **kwargs):
+        calls["create"] = (conn, kwargs)
+        return 91
+
+    monkeypatch.setattr(operations.actions, "create_file_record", fake_create)
+    monkeypatch.setattr(
+        operations.actions,
+        "copy_file_relations",
+        lambda conn, source_id, note_id: calls.setdefault(
+            "copy_edges", (conn, source_id, note_id)
+        ),
+    )
+    monkeypatch.setattr(
+        operations.actions,
+        "find_tag_by_name",
+        lambda _conn, name: {"tag_id": 9} if name == "note" else None,
+    )
+    monkeypatch.setattr(
+        operations.actions,
+        "ensure_relation",
+        lambda conn, rel_id: calls.setdefault("ensure_relation", (conn, rel_id)),
+    )
+    monkeypatch.setattr(
+        operations.actions,
+        "add_file_edge",
+        lambda conn, src, dst, rel: calls.setdefault(
+            "add_edge", (conn, src, dst, rel)
+        ),
+    )
+
+    result = operations.create_note_file(
+        7,
+        root_key="/tmp",
+        rel_path="Notes:x.multae",
+        original_name="Notes:x.multae",
+        copy_tags=True,
+        copy_edges=True,
+        tag_id=5,
+    )
+
+    assert result == 91
+    assert recorder.entered == recorder.exited == 1
+    assert calls["create"] == (
+        recorder.conn,
+        {
+            "root_key": "/tmp",
+            "rel_path": "Notes:x.multae",
+            "original_name": "Notes:x.multae",
+            "tag_ids": [4, 5],
+        },
+    )
+    assert calls["copy_edges"] == (recorder.conn, 7, 91)
+    assert calls["ensure_relation"] == (recorder.conn, 9)
+    assert calls["add_edge"] == (recorder.conn, 91, 7, 9)
+
+
+def test_create_note_file_skips_copy_when_disabled(monkeypatch):
+    recorder = Recorder()
+    copied = []
+    monkeypatch.setattr(operations.writes, "transaction", recorder.transaction)
+    monkeypatch.setattr(
+        operations.service,
+        "file_page",
+        lambda _conn, file_id: {"file_id": file_id, "tags": [{"tag_id": 4}]},
+    )
+    monkeypatch.setattr(
+        operations.actions,
+        "create_file_record",
+        lambda conn, **kwargs: 92,
+    )
+    monkeypatch.setattr(
+        operations.actions,
+        "copy_file_relations",
+        lambda *args: copied.append(args),
+    )
+    monkeypatch.setattr(
+        operations.actions,
+        "find_tag_by_name",
+        lambda *_: {"tag_id": 9},
+    )
+    monkeypatch.setattr(operations.actions, "ensure_relation", lambda *_: None)
+    monkeypatch.setattr(operations.actions, "add_file_edge", lambda *_: None)
+
+    operations.create_note_file(
+        7,
+        root_key="/tmp",
+        rel_path="Notes:x.multae",
+        original_name="Notes:x.multae",
+        copy_tags=False,
+        copy_edges=False,
+    )
+
+    assert copied == []

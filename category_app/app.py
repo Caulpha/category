@@ -32,7 +32,8 @@ from gi.repository import Gtk, GLib, Gio, Gdk, GObject, Pango  # noqa: E402
 
 from . import config as cfg  # noqa: E402
 from .import_ui import ImportMixin  # noqa: E402
-from . import actions, backup, db, history, openers, operations, search_results, semantic, service  # noqa: E402
+from . import actions, backup, db, history, notes, openers, operations, search_results, semantic, service  # noqa: E402
+from . import notes_plugin  # noqa: E402
 from .command_palette import CommandPalette  # noqa: E402
 from .commands import Command, CommandRegistry  # noqa: E402
 from .dialogs import DialogsMixin  # noqa: E402
@@ -94,6 +95,34 @@ class WindowHost:
     def list_files(self) -> list[dict[str, object]]:
         with db.connect() as conn:
             return service.list_files(conn)
+
+    def plugin_settings(self, name: str) -> dict[str, object]:
+        return self._window.config.plugin_settings(str(name))
+
+    def update_plugin_settings(self, name: str, values: dict[str, object]) -> None:
+        self._window.config.update_plugin_settings(str(name), dict(values))
+        self._window._refresh_multae_plugin_actions()
+
+    def create_multae_note(
+        self,
+        path: str,
+        *,
+        copy_tags: bool = True,
+        copy_edges: bool = True,
+        tag_id: int | None = None,
+        file_id: int | None = None,
+    ) -> str:
+        if file_id is None:
+            file_id = self._window.file_id_for_path(Path(path))
+        target = notes.create_note(
+            path,
+            file_id=file_id,
+            copy_tags=copy_tags,
+            copy_edges=copy_edges,
+            tag_id=tag_id,
+        )
+        self._window._open_multae(target)
+        return str(target)
 
     def refresh(self) -> None:
         self._window._refresh_current_tab()
@@ -290,7 +319,9 @@ class Window(
         if self._plugins_loaded:
             return
         self._plugins_loaded = True
-        loaded, failures = self._plugin_manager.load(WindowHost(self))
+        loaded, failures = self._plugin_manager.load(
+            WindowHost(self), builtins=[notes_plugin]
+        )
         for spec in self._plugin_manager.pages.all():
             command_id = f"plugin_page:{spec.ident}"
             if self._commands.get(command_id) is None:
@@ -1182,7 +1213,11 @@ class Window(
         try:
             from .multae_view import MultaeView
 
-            page = MultaeView(self, Path(target))
+            page = MultaeView(
+                self,
+                Path(target),
+                plugin_actions=self._plugin_manager.multae_actions.all(),
+            )
         except Exception as exc:
             self._error(f"打开 .multae 失败：{exc}")
             return
@@ -1386,12 +1421,30 @@ class Window(
 
     # -- 目录动作 -----------------------------------------------------
     def _after_write(self, success: str | None = None) -> bool:
-        if success:
-            self.status.set_text(success)
         self._invalidate_search_cache()
         self.refresh()
+        tab = self.workspace.current()
+        history = tab.get("history") if tab else None
+        index = tab.get("hindex", -1) if tab else -1
+        if history and 0 <= index < len(history):
+            spec = history[index]
+            if isinstance(spec, dict) and spec.get("kind") in {"file", "tag"}:
+                self._refresh_spec_tab()
+        self._refresh_right_detail()
         self._schedule_semantic_refresh()
+        if success:
+            self.status.set_text(success)
         return True
+
+    def _refresh_multae_plugin_actions(self) -> None:
+        for tab in self.workspace.tabs:
+            page = tab.get("multae")
+            refresh = getattr(page, "refresh_plugin_actions", None)
+            if callable(refresh):
+                try:
+                    refresh()
+                except Exception:
+                    continue
 
     def _run_operation(self, operation, success: str | None = None) -> bool:
         """Run an operation that owns its transaction; the UI only shows values."""

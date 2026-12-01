@@ -89,3 +89,19 @@ def test_save_strips_runtime_private_fields(tmp_path: Path) -> None:
     config.save()
     raw = json.loads(path.read_text(encoding="utf-8"))
     assert raw["search_trees"] == [{"name": "x"}]
+
+
+def test_notes_plugin_settings_round_trip(tmp_path):
+    from category_app.config import Config
+
+    cfg = Config(tmp_path / "config.json")
+    assert cfg.plugin_settings("notes") == {
+        "enabled": True,
+        "copy_tags": True,
+        "copy_edges": True,
+        "tag_id": None,
+    }
+    cfg.update_plugin_settings("notes", {"enabled": False, "tag_id": 7})
+    assert cfg.plugin_settings("notes")["enabled"] is False
+    assert cfg.plugin_settings("notes")["tag_id"] == 7
+    assert Config(tmp_path / "config.json").plugin_settings("notes")["tag_id"] == 7

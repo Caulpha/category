@@ -14,6 +14,7 @@ from __future__ import annotations
 import html
 import json
 import math
+import os
 import unicodedata
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -353,7 +354,10 @@ class GraphView(Gtk.Box):
             return
 
         circles = self._layout()
-        max_label = max((self._text_width(node.label) for node in self._nodes), default=0.0)
+        max_label = max(
+            (self._text_width(self._display_label(node)) for node in self._nodes),
+            default=0.0,
+        )
         extra = max(60.0, max_label / 2.0 - 48.0)
         view_width = _VIEW_WIDTH + 2 * extra
         view_left = -extra
@@ -404,6 +408,7 @@ class GraphView(Gtk.Box):
                 continue
             x, y, radius = circle
             cls = "node center" if node.center else f"node {node.kind}"
+            display_label = self._display_label(node)
             full = html.escape(node.label, quote=True)
             if y < center_y:
                 label_y = max(10.0, y - radius - 5.0)
@@ -415,7 +420,7 @@ class GraphView(Gtk.Box):
                 f'<circle class="hit" cx="{x:.1f}" cy="{y:.1f}" r="{max(14.0, radius + 8):.1f}"/>'
                 f'<circle class="ball" cx="{x:.1f}" cy="{y:.1f}" r="{radius:.1f}"/>'
                 f'<text class="label" x="{x:.1f}" y="{label_y:.1f}">'
-                f"{html.escape(node.label)}</text>"
+                f"{html.escape(display_label)}</text>"
                 "</g>"
             )
         parts.append("</svg></div></div>")
@@ -631,6 +636,12 @@ class GraphView(Gtk.Box):
                 y = cy + radius * math.sin(angle)
                 circles[node.key] = (x, y, _NODE_RADIUS)
         return circles
+
+    @staticmethod
+    def _display_label(node: "_Node") -> str:
+        if node.kind != "file":
+            return node.label
+        return os.path.splitext(node.label)[0] or node.label
 
     @staticmethod
     def _text_width(label: str) -> float:

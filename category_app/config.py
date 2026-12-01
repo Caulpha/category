@@ -107,6 +107,14 @@ def _defaults() -> dict[str, Any]:
             {"mime": "txt", "builtin": "carpe", "label": "Carpe"},
         ],
         "shortcuts": dict(SHORTCUT_DEFAULTS),
+        "plugins": {
+            "notes": {
+                "enabled": True,
+                "copy_tags": True,
+                "copy_edges": True,
+                "tag_id": None,
+            }
+        },
         "openers": [],
         "opener_groups": [],
         "real_roots": [],
@@ -225,6 +233,23 @@ class Config:
             return [Config._persistable(item) for item in value]
         return value
 
+    def plugin_settings(self, name: str) -> dict[str, Any]:
+        plugins = self.data.get("plugins", {})
+        value = plugins.get(name, {}) if isinstance(plugins, dict) else {}
+        return dict(value) if isinstance(value, dict) else {}
+
+    def update_plugin_settings(self, name: str, values: dict[str, Any]) -> None:
+        plugins = self.data.setdefault("plugins", {})
+        if not isinstance(plugins, dict):
+            plugins = {}
+            self.data["plugins"] = plugins
+        current = plugins.setdefault(name, {})
+        if not isinstance(current, dict):
+            current = {}
+            plugins[name] = current
+        current.update(values)
+        self.save()
+
     def save(self) -> None:
         self._validate()
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -254,6 +279,23 @@ class Config:
             raw_format = NEW_FILE_FORMAT_DEFAULT
         raw_format = raw_format.strip().lower().lstrip(".")
         editor["new_file_format"] = raw_format if _EXT_RE.fullmatch(raw_format) else NEW_FILE_FORMAT_DEFAULT
+
+        plugins = self.data.setdefault("plugins", {})
+        if not isinstance(plugins, dict):
+            plugins = {}
+            self.data["plugins"] = plugins
+        notes = plugins.setdefault("notes", {})
+        if not isinstance(notes, dict):
+            notes = {}
+            plugins["notes"] = notes
+        notes["enabled"] = bool(notes.get("enabled", True))
+        notes["copy_tags"] = bool(notes.get("copy_tags", True))
+        notes["copy_edges"] = bool(notes.get("copy_edges", True))
+        try:
+            raw_tag = notes.get("tag_id")
+            notes["tag_id"] = int(raw_tag) if raw_tag is not None and int(raw_tag) > 0 else None
+        except (TypeError, ValueError):
+            notes["tag_id"] = None
 
         shortcuts = self.data.setdefault("shortcuts", {})
         if not isinstance(shortcuts, dict):

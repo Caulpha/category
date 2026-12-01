@@ -58,11 +58,14 @@ from .multae_media import (
 from .multae_proxy import ProxyMixin  # noqa: E402
 from .multae_save import MultaeSaveMixin  # noqa: E402
 from .multae_session import MultaeSession  # noqa: E402
+from .plugin_api import MultaeActionContext, MultaeActionSpec  # noqa: E402
 from .vim import VimEngine  # noqa: E402
 
 _CSS_INSTALLED = False
 _CSS = """
 .multae-toolbar { border-bottom: 1px solid alpha(currentColor, 0.16); }
+.multae-toolbar button { padding-left: 4px; padding-right: 4px; }
+.multae-toolbar checkbutton { padding-left: 4px; padding-right: 4px; }
 .multae-title { font-weight: 700; font-size: 1.05em; }
 .multae-sub { opacity: 0.65; font-size: 0.9em; }
 .multae-panel { padding: 0; }
@@ -193,6 +196,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         *,
         on_title_changed: Callable[[str], None] | None = None,
         on_path_changed: Callable[[Path], None] | None = None,
+        plugin_actions: tuple[MultaeActionSpec, ...] = (),
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         _install_css()
@@ -200,6 +204,8 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self.path = Path(path)
         self.on_title_changed = on_title_changed
         self.on_path_changed = on_path_changed
+        self._plugin_actions = tuple(plugin_actions)
+        self._plugin_buttons: list[tuple[MultaeActionSpec, Gtk.Button]] = []
         self._title_entry: Gtk.Entry | None = None
         self._renaming_title = False
         file_id: int | None = None
@@ -369,11 +375,25 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
         self._proxy_label.add_css_class("multae-sub")
         self._proxy_label.set_visible(False)
         bar.append(self._proxy_label)
+        for spec in self._plugin_actions:
+            button = Gtk.Button(label=spec.title)
+            button.set_tooltip_text(f"插件 {spec.plugin_name} 提供的操作")
+            button.connect(
+                "clicked",
+                lambda _b, item=spec: self._run_plugin_action(item),
+            )
+            bar.append(button)
+            self._plugin_buttons.append((spec, button))
+            button.set_visible(self._plugin_action_enabled(spec))
+        self._save_button = Gtk.Button(label="保存")
+        self._save_button.add_css_class("suggested-action")
+        self._save_button.connect("clicked", lambda _b: self._save_text())
+        bar.append(self._save_button)
         self._status = Gtk.Label(xalign=1)
         self._status.add_css_class("multae-sub")
-        self._status.set_hexpand(True)
+        self._status.set_hexpand(False)
+        self._status.set_width_chars(2)
         self._status.set_ellipsize(Pango.EllipsizeMode.END)
-        bar.append(self._status)
 
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         actions.set_halign(Gtk.Align.END)
@@ -389,13 +409,37 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
             "clicked", lambda _b: self._toggle_preview_expanded()
         )
         actions.append(self._preview_button)
-        self._save_button = Gtk.Button(label="保存")
-        self._save_button.add_css_class("suggested-action")
-        self._save_button.connect("clicked", lambda _b: self._save_text())
-        actions.append(self._save_button)
         bar.append(actions)
         toolbar.append(bar)
+        self._status.set_halign(Gtk.Align.END)
+        self._status.set_margin_end(8)
+        self._status.set_visible(False)
+        toolbar.append(self._status)
         self._content.append(toolbar)
+
+    def _plugin_action_enabled(self, spec: MultaeActionSpec) -> bool:
+        if spec.enabled is None:
+            return True
+        try:
+            return bool(spec.enabled())
+        except Exception:
+            return False
+
+    def refresh_plugin_actions(self) -> None:
+        for spec, button in self._plugin_buttons:
+            button.set_visible(self._plugin_action_enabled(spec))
+
+    def _run_plugin_action(self, spec: MultaeActionSpec) -> None:
+        try:
+            spec.run(
+                MultaeActionContext(
+                    plugin_name=spec.plugin_name,
+                    path=str(self.path),
+                    file_id=self.session.file_id,
+                )
+            )
+        except Exception as exc:
+            self._set_status(f"插件操作失败（{spec.plugin_name}）：{exc}")
 
     def _build_body(self) -> None:
         paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
@@ -2489,6 +2533,7 @@ class MultaeView(MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
     def _set_status(self, text: str) -> None:
         if self._status is not None:
             self._status.set_text(text)
+            self._status.set_visible(bool(text))
 
     @property
     def dirty(self) -> bool:

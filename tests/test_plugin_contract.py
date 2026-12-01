@@ -33,6 +33,16 @@ class Host:
     def list_files(self) -> list[dict[str, object]]:
         return [{"file_id": 1}]
 
+    def plugin_settings(self, name: str) -> dict[str, object]:
+        return {"enabled": True}
+
+    def update_plugin_settings(self, name: str, values: dict[str, object]) -> None:
+        self.events.append(f"settings:{name}:{values}")
+
+    def create_multae_note(self, path: str, **kwargs: object) -> str:
+        self.events.append(f"note:{path}")
+        return "/tmp/Notes:x.multae"
+
     def refresh(self) -> None:
         self.events.append("refresh")
 
@@ -81,3 +91,19 @@ def test_page_close_and_deactivate_hooks() -> None:
     page.on_close()
     manager.close()
     assert closed == ["page", "deactivate"]
+
+
+def test_multae_action_registry_and_builtin_plugin() -> None:
+    from category_app import notes_plugin
+
+    host = Host()
+    manager = PluginManager(CommandRegistry())
+    loaded, failures = manager.load(host, entries=[], builtins=[notes_plugin])
+    assert not failures
+    assert any(item.name == "notes" for item in loaded)
+    actions = manager.multae_actions.all()
+    assert [item.title for item in actions] == ["生成note"]
+    action = actions[0]
+    assert action.enabled() is True
+    action.run(type("A", (), {"plugin_name": "notes", "path": "/tmp/x.multae", "file_id": 7})())
+    assert host.events[0].startswith("note:/tmp/x.multae")

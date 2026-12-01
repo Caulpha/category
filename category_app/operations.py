@@ -395,6 +395,52 @@ def add_tag_relation(src: int, dst: int, rel: int) -> None:
         actions.add_tag_edge(conn, int(src), int(dst), int(rel))
 
 
+def create_note_file(
+    source_id: int,
+    *,
+    root_key: str,
+    rel_path: str,
+    original_name: str,
+    copy_tags: bool = True,
+    copy_edges: bool = True,
+    tag_id: int | None = None,
+    relation_name: str = "note",
+) -> int:
+    """Register a generated note and optional copied tags/edges.
+
+    The caller writes the document first; this function only owns the DB
+    transaction so a failed registration can be rolled back as a unit.
+    """
+    with writes.transaction() as conn:
+        src = service.file_page(conn, int(source_id))
+        if src is None:
+            raise ValueError("原文件记录已不存在")
+        tag_ids: list[int] = []
+        if copy_tags:
+            tag_ids.extend(int(item["tag_id"]) for item in src["tags"])
+        if tag_id is not None and int(tag_id) not in tag_ids:
+            tag_ids.append(int(tag_id))
+        note_id = actions.create_file_record(
+            conn,
+            root_key=root_key,
+            rel_path=rel_path,
+            original_name=original_name,
+            tag_ids=tag_ids,
+        )
+        if copy_edges:
+            actions.copy_file_relations(conn, int(source_id), note_id)
+        rel = actions.find_tag_by_name(conn, relation_name)
+        if rel is None:
+            rel_id = actions.create_relation_tag(
+                conn, relation_name, info="Notes 插件：note → 原文件"
+            )
+        else:
+            rel_id = int(rel["tag_id"])
+            actions.ensure_relation(conn, rel_id)
+        actions.add_file_edge(conn, note_id, int(source_id), rel_id)
+        return note_id
+
+
 def remove_file_relation(src: int, dst: int, rel: int) -> None:
     with writes.transaction() as conn:
         actions.remove_file_edge(conn, int(src), int(dst), int(rel))
