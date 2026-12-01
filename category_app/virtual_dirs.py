@@ -37,14 +37,23 @@ class VirtualDirsMixin:
         root_id: int,
         node_id: int | None,
         ancestors: frozenset[int] = frozenset(),
+        conn: Any | None = None,
     ) -> None:
+        if conn is None:
+            try:
+                with db.connect() as local:
+                    self._render_virtual(
+                        tag_id, depth, path_key, root_id, node_id, ancestors, local
+                    )
+            except Exception as exc:
+                self._section_row(f"{tag_id}（读取失败：{exc}）", depth)
+            return
         try:
-            with db.connect() as conn:
-                data = (
-                    service.virtual_root(conn, tag_id)
-                    if node_id is None
-                    else service.virtual_node(conn, root_id, tag_id)
-                )
+            data = (
+                service.virtual_root(conn, tag_id)
+                if node_id is None
+                else service.virtual_node(conn, root_id, tag_id)
+            )
         except Exception as exc:
             self._section_row(f"{tag_id}（读取失败：{exc}）", depth)
             return
@@ -96,6 +105,7 @@ class VirtualDirsMixin:
                 root_id,
                 child["tag_id"],
                 ancestors | {tag_id},
+                conn,
             )
 
     def _similar_tags(self, name: str) -> list[dict[str, Any]]:

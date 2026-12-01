@@ -267,3 +267,60 @@ def test_list_dir_batches_registered_file_lookup(tmp_path, monkeypatch):
     assert by_name["a.md"]["file_id"] == 1
     assert by_name["a.md"]["tag_count"] == 2
     assert by_name["b.md"]["registered"] is True
+
+
+def test_tag_rows_fetches_virtual_children_in_one_query(monkeypatch):
+    from category_app import service
+
+    seen = []
+    rows = [
+        {"tag_id": 3, "tag_name": "three", "tag_info": None},
+        {"tag_id": 1, "tag_name": "one", "tag_info": None},
+    ]
+
+    def fake_rows(_conn, _sql, params):
+        seen.append(params)
+        return rows
+
+    monkeypatch.setattr(service.db, "rows", fake_rows)
+
+    result = service._tag_rows(object(), [3, 1, 3])
+
+    assert seen == [([3, 1],)]
+    assert set(result) == {1, 3}
+    assert result[3]["tag_name"] == "three"
+
+
+def test_virtual_root_batches_child_tag_lookup(monkeypatch):
+    from category_app import service
+
+    child_calls: list[list[int]] = []
+    root_calls: list[int] = []
+
+    def fake_tag_row(_conn, tag_id):
+        root_calls.append(tag_id)
+        return {"tag_id": tag_id, "tag_name": "root", "tag_info": None}
+
+    def fake_tag_rows(_conn, tag_ids):
+        child_calls.append(list(tag_ids))
+        return {
+            2: {"tag_id": 2, "tag_name": "two", "tag_info": None},
+            3: {"tag_id": 3, "tag_name": "three", "tag_info": None},
+        }
+
+    monkeypatch.setattr(service, "_tag_row", fake_tag_row)
+    monkeypatch.setattr(service, "_tag_rows", fake_tag_rows)
+    monkeypatch.setattr(service.db, "one", lambda *_a, **_k: {"is_symmetric": False})
+    monkeypatch.setattr(
+        service,
+        "_virtual_edges",
+        lambda *_a, **_k: [{"src": 1, "dst": 2}, {"src": 1, "dst": 3}],
+    )
+    monkeypatch.setattr(service, "_virtual_files", lambda *_a, **_k: [])
+
+    data = service.virtual_root(None, 1)
+
+    assert data is not None
+    assert root_calls == [1]
+    assert child_calls == [[2, 3]]
+    assert [child["tag_name"] for child in data["children"]] == ["two", "three"]

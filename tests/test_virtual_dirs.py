@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -67,3 +68,60 @@ def test_virtual_add_keeps_explicit_suffix(tmp_path: Path, monkeypatch) -> None:
 
     assert (tmp_path / "notes.md").read_text(encoding="utf-8") == ""
     assert calls[0]["original_name"] == "notes.md"
+
+
+class _Rows(list):
+    pass
+
+
+class _RenderDummy(virtual_dirs.VirtualDirsMixin):
+    def __init__(self) -> None:
+        self.list = _Rows()
+        self.workspace = SimpleNamespace(
+            expanded={"v1", "v1/2"},
+            rows=[],
+        )
+
+    def _row(self, entry, _depth=0, **_kwargs):
+        return dict(entry)
+
+
+def test_render_virtual_reuses_one_connection_for_children(monkeypatch):
+    connects = 0
+    seen_connections: list[object] = []
+
+    @contextmanager
+    def fake_connect():
+        nonlocal connects
+        connects += 1
+        conn = object()
+        yield conn
+
+    def fake_root(conn, tag_id):
+        seen_connections.append(conn)
+        assert tag_id == 1
+        return {
+            "tag": {"tag_id": 1, "tag_name": "root"},
+            "files": [],
+            "children": [{"tag_id": 2}],
+        }
+
+    def fake_node(conn, root_id, tag_id):
+        seen_connections.append(conn)
+        assert (root_id, tag_id) == (1, 2)
+        return {
+            "tag": {"tag_id": 2, "tag_name": "child"},
+            "files": [],
+            "children": [],
+        }
+
+    monkeypatch.setattr(virtual_dirs.db, "connect", fake_connect)
+    monkeypatch.setattr(virtual_dirs.service, "virtual_root", fake_root)
+    monkeypatch.setattr(virtual_dirs.service, "virtual_node", fake_node)
+
+    dummy = _RenderDummy()
+    dummy._render_virtual(1, 0, "v1", 1, None)
+
+    assert connects == 1
+    assert seen_connections[0] is seen_connections[1]
+    assert [row["name"] for row in dummy.workspace.rows] == ["root", "child"]

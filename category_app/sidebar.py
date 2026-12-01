@@ -103,9 +103,15 @@ class SidebarMixin:
                     self._render_dir(root, 0)
         vroots = [int(x) for x in self.config.data.get("virtual_roots", [])]
         self._section_row("虚目录", 0, "virtual", self._add_virtual_root)
-        if self.workspace.section_open["virtual"]:
-            for root_id in vroots:
-                self._render_virtual(root_id, 0, f"v{root_id}", root_id, None)
+        if self.workspace.section_open["virtual"] and vroots:
+            try:
+                with db.connect() as conn:
+                    for root_id in vroots:
+                        self._render_virtual(
+                            root_id, 0, f"v{root_id}", root_id, None, conn=conn
+                        )
+            except Exception as exc:
+                self._section_row(f"虚目录（读取失败：{exc}）", 1)
         self._section_row("图目录", 0, "graph")
         if self.workspace.section_open.get("graph", True):
             self._render_graph_roots()

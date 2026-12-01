@@ -930,6 +930,25 @@ def _tag_row(conn: psycopg.Connection[Any], tag_id: int) -> dict[str, Any] | Non
     )
 
 
+def _tag_rows(
+    conn: psycopg.Connection[Any], tag_ids: Iterable[int]
+) -> dict[int, dict[str, Any]]:
+    """Fetch several virtual-child tag rows in one query."""
+    ids = list(dict.fromkeys(int(tag_id) for tag_id in tag_ids))
+    if not ids:
+        return {}
+    rows = db.rows(
+        conn,
+        """
+        select tag_id, tag_name, tag_info
+        from category.tag
+        where tag_id = any(%s)
+        """,
+        (ids,),
+    )
+    return {int(row["tag_id"]): row for row in rows}
+
+
 def _virtual_files(conn: psycopg.Connection[Any], tag_id: int) -> list[dict[str, Any]]:
     return db.rows(
         conn,
@@ -972,7 +991,8 @@ def virtual_root(conn: psycopg.Connection[Any], root_tag_id: int) -> dict[str, A
     for node in direct + sorted(roots):
         if node != root_tag_id and node not in children:
             children.append(node)
-    child_rows = [row for row in (_tag_row(conn, c) for c in children) if row]
+    child_map = _tag_rows(conn, children)
+    child_rows = [child_map[c] for c in children if c in child_map]
     return {
         "tag": tag,
         "symmetric": symmetric,
@@ -1002,7 +1022,8 @@ def virtual_node(
             dst = int(edge["dst"])
             if dst != node_tag_id and dst not in children:
                 children.append(dst)
-    child_rows = [row for row in (_tag_row(conn, c) for c in children) if row]
+    child_map = _tag_rows(conn, children)
+    child_rows = [child_map[c] for c in children if c in child_map]
     return {
         "tag": tag,
         "symmetric": symmetric,
