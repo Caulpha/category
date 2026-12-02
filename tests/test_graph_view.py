@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from category_app.graph_view import GraphView, _Edge, _Node
+from category_app.graph_view import GraphView, _Edge, _Highlight, _Node, _NODE_MENU_ITEMS
 
 
 class _Config:
@@ -56,3 +56,95 @@ def test_layout_marks_tag_nodes_as_squares() -> None:
     layout = view._layout()
     assert layout["t1"][3] is True
     assert layout["f2"][3] is False
+
+
+class _Hint:
+    def __init__(self) -> None:
+        self.text = ""
+
+    def set_text(self, text: str) -> None:
+        self.text = text
+
+
+def _highlight_view() -> GraphView:
+    view = _view()
+    view._highlight_groups = []
+    view._highlight_serial = 0
+    view._hint = _Hint()
+    view._apply_highlights = lambda: None
+    return view
+
+
+def test_highlight_skips_edges_that_are_already_lit() -> None:
+    view = _highlight_view()
+    view._highlight_node("t1", "out")
+    assert [group.edges for group in view._highlight_groups] == [(0,)]
+
+    view._highlight_node("t1", "out")
+    assert [group.edges for group in view._highlight_groups] == [(0,)]
+    assert view._hint.text == "该节点的出边已经全部高亮"
+
+    view._highlight_node("t1", "connected")
+    assert [group.edges for group in view._highlight_groups] == [(0,), (1,)]
+    assert view._highlight_serial == 2
+
+
+def test_add_highlight_never_duplicates_an_edge() -> None:
+    view = _highlight_view()
+    view._highlight_groups = [_Highlight("#a", (0,))]
+    view._highlight_serial = 1
+
+    view._add_highlight([0, 1], "#b")
+    assert [group.edges for group in view._highlight_groups] == [(0,), (1,)]
+    assert view._highlight_serial == 2
+
+    view._add_highlight([1], "#c")
+    assert [group.edges for group in view._highlight_groups] == [(0,), (1,)]
+    assert view._highlight_serial == 2
+
+
+def test_unhighlight_out_and_in_remove_only_their_edges() -> None:
+    view = _highlight_view()
+    view._highlight_groups = [
+        _Highlight("#a", (0, 2)),
+        _Highlight("#b", (1,)),
+    ]
+    view._highlight_serial = 2
+
+    view._highlight_node("f2", "unhighlight-out")
+    assert [group.edges for group in view._highlight_groups] == [(0,), (1,)]
+    assert view._hint.text == "已取消该节点的出边高亮"
+
+    view._highlight_node("f2", "unhighlight-in")
+    assert [group.edges for group in view._highlight_groups] == [(1,)]
+    assert view._hint.text == "已取消该节点的入边高亮"
+
+
+def test_unhighlight_without_lit_edges_reports_it() -> None:
+    view = _highlight_view()
+    view._highlight_node("t1", "unhighlight-out")
+    assert view._hint.text == "该节点的出边没有高亮"
+    assert view._highlight_groups == []
+
+
+def test_removing_the_last_highlight_resets_the_color_serial() -> None:
+    view = _highlight_view()
+    view._highlight_groups = [_Highlight("#a", (0,))]
+    view._highlight_serial = 1
+
+    view._highlight_node("t1", "unhighlight-out")
+    assert view._highlight_groups == []
+    assert view._highlight_serial == 0
+
+
+def test_node_menu_exposes_unhighlight_actions() -> None:
+    actions = [action for action, _label in _NODE_MENU_ITEMS]
+    assert actions == [
+        "open",
+        "out",
+        "in",
+        "connected",
+        "unhighlight-out",
+        "unhighlight-in",
+        "clear",
+    ]

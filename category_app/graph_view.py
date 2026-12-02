@@ -42,6 +42,15 @@ _LABEL_FONT_SIZE = 16.0
 _CHAR_EM = 0.5625
 _WIDE_CHAR_EM = 1.025
 _DEFAULT_HIGHLIGHT_COLOR = "#8b5cf6"
+_NODE_MENU_ITEMS = (
+    ("open", "进入内容页"),
+    ("out", "高亮出边"),
+    ("in", "高亮入边"),
+    ("connected", "高亮相连边"),
+    ("unhighlight-out", "取消出边高亮"),
+    ("unhighlight-in", "取消入边高亮"),
+    ("clear", "清除全部高亮"),
+)
 
 
 @dataclass(frozen=True)
@@ -189,9 +198,29 @@ class GraphView(Gtk.Box):
         if action == "clear":
             self._clear_highlights()
             return
+        if action in {"unhighlight-out", "unhighlight-in"}:
+            direction = "out" if action == "unhighlight-out" else "in"
+            label = "出边" if direction == "out" else "入边"
+            indexes = self._edge_indexes(key, direction)
+            if not indexes:
+                self._hint.set_text(f"该节点没有可取消高亮的{label}")
+                return
+            if self._remove_highlight_edges(indexes):
+                self._hint.set_text(f"已取消该节点的{label}高亮")
+            else:
+                self._hint.set_text(f"该节点的{label}没有高亮")
+            return
         indexes = self._edge_indexes(key, action)
         if not indexes:
             self._hint.set_text("该节点没有可高亮的边")
+            return
+        highlighted = self._highlighted_edge_indexes()
+        indexes = [index for index in indexes if index not in highlighted]
+        if not indexes:
+            label = {"out": "出边", "in": "入边", "connected": "相连边"}.get(
+                action, "边"
+            )
+            self._hint.set_text(f"该节点的{label}已经全部高亮")
             return
         colors = self._highlight_colors()
         if self._highlight_serial < len(colors):
@@ -199,6 +228,32 @@ class GraphView(Gtk.Box):
             self._add_highlight(indexes, color)
             return
         self._choose_highlight_color(indexes, colors)
+
+    def _highlighted_edge_indexes(self) -> set[int]:
+        return {index for group in self._highlight_groups for index in group.edges}
+
+    def _remove_highlight_edges(self, indexes: list[int]) -> bool:
+        """Remove edges from every highlight group, preserving the rest."""
+        target = set(indexes)
+        if not target or not self._highlight_groups:
+            return False
+        groups: list[_Highlight] = []
+        changed = False
+        for group in self._highlight_groups:
+            kept = tuple(index for index in group.edges if index not in target)
+            if len(kept) == len(group.edges):
+                groups.append(group)
+                continue
+            changed = True
+            if kept:
+                groups.append(_Highlight(color=group.color, edges=kept))
+        if not changed:
+            return False
+        self._highlight_groups = groups
+        if not groups:
+            self._highlight_serial = 0
+        self._apply_highlights()
+        return True
 
     def _edge_indexes(self, key: str, action: str) -> list[int]:
         result: list[int] = []
@@ -262,9 +317,11 @@ class GraphView(Gtk.Box):
         self._add_highlight(list(payload), self._rgba_color(rgba))
 
     def _add_highlight(self, indexes: list[int], color: str) -> None:
-        if not indexes:
+        highlighted = self._highlighted_edge_indexes()
+        edges = tuple(index for index in indexes if index not in highlighted)
+        if not edges:
             return
-        self._highlight_groups.append(_Highlight(color=color, edges=tuple(indexes)))
+        self._highlight_groups.append(_Highlight(color=color, edges=edges))
         self._highlight_serial += 1
         self._apply_highlights()
 
@@ -578,12 +635,11 @@ class GraphView(Gtk.Box):
         parts.append(
             '<div id="tip" class="tip"></div>'
             '<div id="node-menu" class="node-menu">'
-            '<button type="button" data-action="open">进入内容页</button>'
-            '<button type="button" data-action="out">高亮出边</button>'
-            '<button type="button" data-action="in">高亮入边</button>'
-            '<button type="button" data-action="connected">高亮相连边</button>'
-            '<button type="button" data-action="clear">清除全部高亮</button>'
-            "</div>"
+            + "".join(
+                f'<button type="button" data-action="{action}">{label}</button>'
+                for action, label in _NODE_MENU_ITEMS
+            )
+            + "</div>"
             '<div class="zoom-controls" aria-label="图谱缩放">'
             '<button type="button" data-zoom="out" title="缩小">−</button>'
             '<span id="zoom-value">100%</span>'
@@ -821,8 +877,9 @@ class GraphView(Gtk.Box):
             "color:#1b1b1b;font-size:12px;padding:6px 10px;border-radius:4px;"
             "cursor:pointer;white-space:nowrap;text-align:left;}"
             ".node-menu button:hover{background:rgba(0,0,0,.08);}"
-            ".node-menu button[data-action=clear]{border-top:1px solid rgba(0,0,0,.12);"
-            "margin-top:2px;}"
+            ".node-menu button[data-action=clear],"
+            ".node-menu button[data-action=unhighlight-out]{"
+            "border-top:1px solid rgba(0,0,0,.12);margin-top:2px;}"
             + zoom
             + "</style></head><body>"
             + body
