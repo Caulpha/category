@@ -21,6 +21,8 @@ from .sidebar_rows import SidebarRowReconciler, entry_row_key  # noqa: E402
 class SidebarMixin:
     """Render the real/virtual directory tree and resolve roots."""
 
+    _row_reconciler: SidebarRowReconciler | None = None
+
     # -- 目录 ---------------------------------------------------------
     def _root_paths(self) -> list[Path]:
         roots = [service.MANAGED_ROOT.resolve()]
@@ -78,14 +80,14 @@ class SidebarMixin:
 
     def _take_row(self, key: str, fingerprint: Any) -> Any | None:
         """Take a reusable row from the current render, if one exists."""
-        reconciler = getattr(self, "_row_reconciler", None)
+        reconciler = self._row_reconciler
         if reconciler is None:
             return None
         return reconciler.take(key, fingerprint)
 
     def _append_row(self, row: Any) -> None:
         """Collect a row for the current render; reconcile attaches it once."""
-        reconciler = getattr(self, "_row_reconciler", None)
+        reconciler = self._row_reconciler
         if reconciler is not None:
             reconciler.append(row)
         else:

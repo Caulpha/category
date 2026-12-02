@@ -120,6 +120,7 @@ class GraphView(Gtk.Box):
         self._syncing_modes = False
         self._highlight_groups: list[_Highlight] = []
         self._highlight_serial = 0
+        self._graph_generation = 0
 
         self.set_margin_start(8)
         self.set_margin_end(8)
@@ -304,7 +305,7 @@ class GraphView(Gtk.Box):
             initial,
             None,
             self._on_highlight_color_chosen,
-            list(indexes),
+            (self._graph_generation, list(indexes)),
         )
 
     def _on_highlight_color_chosen(self, dialog: Gtk.ColorDialog, result: Any, payload: Any) -> None:
@@ -314,7 +315,13 @@ class GraphView(Gtk.Box):
             return
         except Exception:
             return
-        self._add_highlight(list(payload), self._rgba_color(rgba))
+        try:
+            generation, indexes = payload
+        except (TypeError, ValueError):
+            return
+        if generation != self._graph_generation:
+            return
+        self._add_highlight(list(indexes), self._rgba_color(rgba))
 
     def _add_highlight(self, indexes: list[int], color: str) -> None:
         highlighted = self._highlighted_edge_indexes()
@@ -382,6 +389,7 @@ class GraphView(Gtk.Box):
 
     def clear(self, message: str = "当前页面没有关系图") -> None:
         """Show a neutral empty state."""
+        self._graph_generation += 1
         self._kind = None
         self._entity_id = None
         self._root_source = None
@@ -407,6 +415,7 @@ class GraphView(Gtk.Box):
     def _load(self) -> None:
         if self._kind is None or self._entity_id is None:
             return
+        self._graph_generation += 1
         try:
             with db.connect() as conn:
                 if self._kind == "root":

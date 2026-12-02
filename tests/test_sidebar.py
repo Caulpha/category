@@ -117,3 +117,8 @@ def test_row_does_not_reuse_a_different_fingerprint():
 
     assert owner._take_row(key, (0, False, dict(entry))) is None
     assert owner._take_row(key, (1, True, dict(entry))) is old
+
+
+def test_mixin_declares_reconciler_state():
+    assert sidebar.SidebarMixin._row_reconciler is None
+    assert sidebar.SidebarMixin()._row_reconciler is None

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+from category_app import graph_view as graph_view_module
 from category_app.graph_view import GraphView, _Edge, _Highlight, _Node, _NODE_MENU_ITEMS
 
 
@@ -148,3 +151,45 @@ def test_node_menu_exposes_unhighlight_actions() -> None:
         "unhighlight-in",
         "clear",
     ]
+
+
+class _ChooserDialog:
+    last_payload = None
+
+    def __init__(self, *, title: str, with_alpha: bool) -> None:
+        self.payload = None
+
+    def choose_rgba(self, _parent, _initial, _cancel, _callback, payload) -> None:
+        self.payload = payload
+        type(self).last_payload = payload
+
+
+class _FinishedDialog:
+    def __init__(self, rgba) -> None:
+        self._rgba = rgba
+
+    def choose_rgba_finish(self, _result):
+        return self._rgba
+
+
+def test_color_choice_payload_carries_graph_generation(monkeypatch) -> None:
+    view = _highlight_view()
+    view._graph_generation = 7
+    view.get_root = lambda: object()
+    monkeypatch.setattr(graph_view_module.Gtk, "ColorDialog", _ChooserDialog)
+
+    view._choose_highlight_color([0, 2], ["#8b5cf6"])
+
+    assert _ChooserDialog.last_payload == (7, [0, 2])
+
+
+def test_stale_color_choice_does_not_touch_the_new_graph() -> None:
+    view = _highlight_view()
+    view._graph_generation = 5
+    rgba = SimpleNamespace(red=1.0, green=0.0, blue=0.0)
+
+    view._on_highlight_color_chosen(_FinishedDialog(rgba), None, (4, [0]))
+    assert view._highlight_groups == []
+
+    view._on_highlight_color_chosen(_FinishedDialog(rgba), None, (5, [0]))
+    assert [group.edges for group in view._highlight_groups] == [(0,)]

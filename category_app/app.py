@@ -164,6 +164,7 @@ class Window(
         self._tag_note_editors: list[weakref.ReferenceType[Any]] = []
         self._page_seq = 0
         self._suppress_select = False
+        self._row_reconciler: Any = None
         self._commands = CommandRegistry()
         self._command_palette: CommandPalette | None = None
         self._plugin_manager = PluginManager(self._commands)
