@@ -90,6 +90,11 @@ class MultaeHistoryMixin:
             or self._busy
         ):
             return
+        if self._tree_view is not None:
+            errors = self._tree_view.save_pending_edit()
+            if errors:
+                self._set_status("保存已取消：块内容有误")
+                return
         # A large file can legitimately shrink, but an empty or near-empty
         # rewrite is much more often an accidental Ctrl+S on a blank buffer.
         # Ask before replacing a substantial file with <10% of its bytes.

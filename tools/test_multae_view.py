@@ -105,6 +105,8 @@ def main() -> int:
     )
     category_ref_file = root / "category-ref.multae"
     write_v1_document(category_ref_file, "see {{category:101}}\n", [])
+    tree_save_file = root / "tree-save.multae"
+    write_v1_document(tree_save_file, "# Original\n\nbody\n", [])
     category_carpe_file = root / "category-ref.md"
     category_carpe_file.write_text("see {{category:101}}\n", encoding="utf-8")
     os.environ["CATEGORY_CONFIG"] = str(root / "config.json")
@@ -1097,6 +1099,50 @@ def main() -> int:
                   "outline mode keeps the block list available")
             window._close_tab_now(window.tabs.index(tab))
             check(not window.tabs, "tab closed")
+
+            window._open_multae(tree_save_file)
+            tree_save_tab = next(
+                t for t in window.tabs
+                if t.get("multae_path") == str(tree_save_file.resolve())
+            )
+            tree_save_view = tree_save_tab["multae"]
+            tree_save_view._tree_button.set_active(True)
+            tree_save_tree = tree_save_view._tree_view
+            check(tree_save_tree is not None,
+                  "tree save fixture opens in tree mode")
+            if tree_save_tree is not None:
+                tree_save_block = tree_save_tree._blocks()[0]
+                tree_save_tree._begin_edit(tree_save_block)
+                tree_save_editor = tree_save_tree._editor
+                check(isinstance(tree_save_editor, _BlockEditor),
+                      "tree save fixture opens its block editor")
+                if isinstance(tree_save_editor, _BlockEditor):
+                    tree_save_editor._title.set_text("Saved from toolbar")
+                    tree_save_editor._body.get_buffer().set_text("saved body\n")
+                    before_save = tree_save_file.read_bytes()
+                    tree_save_view._save_text()
+                    check(tree_save_file.read_bytes() != before_save,
+                          "save writes an unapplied tree block to disk")
+                    check(tree_save_tree._editing_path == tree_save_block.path,
+                          "save keeps the tree block editor open")
+                    check(tree_save_tree._editor is tree_save_editor,
+                          "save keeps the same tree editor instance")
+                    with MultaeReader(tree_save_file) as reader:
+                        saved_tree_text = reader._v1_text
+                    check("# Saved from toolbar" in saved_tree_text
+                          and "saved body" in saved_tree_text,
+                          "saved tree block reaches the multae body")
+                    before_invalid = tree_save_file.read_bytes()
+                    tree_save_editor._body.get_buffer().set_text("## conflict\n")
+                    tree_save_view._save_text()
+                    check(tree_save_file.read_bytes() == before_invalid,
+                          "invalid pending tree block cancels the save")
+                    check(tree_save_editor._error.get_visible(),
+                          "invalid pending tree block shows its error")
+                    check(tree_save_tree._editing_path == tree_save_block.path,
+                          "invalid save keeps the tree editor open")
+            window._close_tab_now(window.tabs.index(tree_save_tab))
+            check(not window.tabs, "tree save tab closed")
 
             busy_path = root / "busy.multae"
             busy_path.write_bytes(b"")

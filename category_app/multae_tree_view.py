@@ -371,7 +371,8 @@ class _BlockEditor(Gtk.Box):
         buttons.append(cancel)
         apply_button = Gtk.Button(label="应用")
         apply_button.add_css_class("suggested-action")
-        apply_button.connect("clicked", lambda _button: self._apply())
+        apply_button.set_tooltip_text("先写回正文缓冲区；工具栏的保存会直接写盘")
+        apply_button.connect("clicked", lambda _button: self.apply())
         buttons.append(apply_button)
         self.append(buttons)
 
@@ -425,11 +426,24 @@ class _BlockEditor(Gtk.Box):
             self._error.set_visible(True)
         self._color_invalid()
 
-    def _apply(self) -> None:
-        errors = self._on_apply(self._title.get_text(), self._body_text())
+    def values(self) -> tuple[str, str]:
+        return self._title.get_text(), self._body_text()
+
+    @property
+    def block(self) -> Block:
+        return self._block
+
+    def show_errors(self, errors: list[str]) -> None:
         if errors:
             self._error.set_text("\n".join(errors))
             self._error.set_visible(True)
+        else:
+            self._error.set_visible(False)
+
+    def apply(self) -> list[str]:
+        errors = self._on_apply(*self.values())
+        self.show_errors(errors)
+        return errors
 
 
 class _BlockCard(Gtk.Box):
@@ -595,6 +609,7 @@ class MultaeTreeView(Gtk.Box):
         self._split_positions: list[int] = []
         self._card_widgets: dict[tuple[int, ...], _BlockCard] = {}
         self._undo_stack: list[str] = []
+        self._editor: _BlockEditor | None = None
 
         self._list = _BlockList(
             on_select=self._select_tree,
@@ -688,6 +703,21 @@ class MultaeTreeView(Gtk.Box):
             return None
         return self._document.find_by_path(self._selected_path)
 
+    def save_pending_edit(self) -> list[str]:
+        """Sync the active block editor into the document, without closing it."""
+
+        editor = self._editor
+        if self._editing_path is None or editor is None:
+            return []
+        title, body = editor.values()
+        if title == editor.block.title and body == editor.block.body:
+            return []
+        errors = self._apply_block(
+            editor.block, title, body, keep_editing=True
+        )
+        editor.show_errors(errors)
+        return errors
+
     def _status(self, message: str) -> None:
         if self._status_callback is not None:
             self._status_callback(message)
@@ -777,7 +807,14 @@ class MultaeTreeView(Gtk.Box):
         self._editing_path = None
         self._render_cards()
 
-    def _apply_block(self, block: Block, title: str, body: str) -> list[str]:
+    def _apply_block(
+        self,
+        block: Block,
+        title: str,
+        body: str,
+        *,
+        keep_editing: bool = False,
+    ) -> list[str]:
         document = self._document
         if document is None:
             return ["文档尚未载入"]
@@ -797,12 +834,19 @@ class MultaeTreeView(Gtk.Box):
             document.dirty = old_dirty
             return errors
         rendered = document.render()
-        if self._on_apply is not None:
+        changed = rendered != before
+        if changed and self._on_apply is not None:
             try:
                 self._on_apply(rendered)
             except Exception as exc:
                 return [f"应用失败：{exc}"]
-        self._remember_undo(before)
+        if changed:
+            self._remember_undo(before)
+        if keep_editing:
+            self._list.set_document(document)
+            if changed:
+                self._status("块修改已同步到正文；保存会写入磁盘")
+            return []
         self._editing_path = None
         self.set_text(rendered)
         self._status("块已应用到正文，保存后写入文件")
@@ -1006,11 +1050,13 @@ class MultaeTreeView(Gtk.Box):
     def _build_card(self, block: Block) -> Gtk.Widget:
         current = block.path == self._selected_path
         if current and block.path == self._editing_path:
-            return _BlockEditor(
+            editor = _BlockEditor(
                 block,
                 on_apply=lambda title, body, b=block: self._apply_block(b, title, body),
                 on_cancel=self._cancel_edit,
             )
+            self._editor = editor
+            return editor
         editable = self._on_apply is not None
         card = _BlockCard(
             block,
@@ -1025,6 +1071,7 @@ class MultaeTreeView(Gtk.Box):
         return card
 
     def _render_cards(self) -> None:
+        self._editor = None
         if self._cards.get_first_child() is not None:
             old_positions = self._collect_split_positions(self._cards.get_first_child())
             if old_positions:
