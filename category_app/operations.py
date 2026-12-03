@@ -654,3 +654,230 @@ def clear_library(
                 f"数据库已清空，但清理文件目录失败：{exc}", result=result
             ) from exc
         return result
+
+
+@dataclass(frozen=True)
+class RenumberResult:
+    """How many rows were compacted by :func:`renumber_ids`."""
+
+    files: int
+    tags: int
+
+
+_RENUMBER_LOCK = threading.Lock()
+
+
+def _reset_identity(conn, table: str, column: str) -> None:
+    sequence = db.scalar(
+        conn,
+        "select pg_get_serial_sequence(%s, %s)",
+        (table, column),
+    )
+    if not sequence:
+        return
+    maximum = db.scalar(
+        conn,
+        f"select coalesce(max({column}), 0) from {table}",
+    )
+    maximum = int(maximum or 0)
+    conn.execute(
+        "select setval(%s::regclass, %s, %s)",
+        (sequence, max(maximum, 1), maximum > 0),
+    )
+
+
+# Two-phase updates keep every foreign key valid after each statement.  The
+# first phase moves ids beyond the current range; the second renumbers them by
+# their old order.  All tables that reference a file/tag id are updated in the
+# same statement as the identity column, so PostgreSQL's immediate FK checks
+# only see the final mapping.
+_FILE_TEMP_SQL = """
+WITH mapping AS (
+    SELECT file_id AS old_id, file_id + %s AS temp_id
+    FROM category.file
+),
+u_file AS (
+    UPDATE category.file f
+    SET file_id = m.temp_id
+    FROM mapping m
+    WHERE f.file_id = m.old_id
+),
+u_file_tag AS (
+    UPDATE category.file_tag x
+    SET file_id = m.temp_id
+    FROM mapping m
+    WHERE x.file_id = m.old_id
+),
+u_file_rel AS (
+    UPDATE category.file_rel x
+    SET src = ms.temp_id, dst = md.temp_id
+    FROM mapping ms, mapping md
+    WHERE x.src = ms.old_id AND x.dst = md.old_id
+),
+u_file_map AS (
+    UPDATE category.file_map x
+    SET file_id = m.temp_id
+    FROM mapping m
+    WHERE x.file_id = m.old_id
+)
+SELECT 1
+"""
+
+_FILE_COMPACT_SQL = """
+WITH mapping AS (
+    SELECT file_id AS temp_id,
+           row_number() OVER (ORDER BY file_id) AS new_id
+    FROM category.file
+),
+u_file AS (
+    UPDATE category.file f
+    SET file_id = m.new_id
+    FROM mapping m
+    WHERE f.file_id = m.temp_id
+),
+u_file_tag AS (
+    UPDATE category.file_tag x
+    SET file_id = m.new_id
+    FROM mapping m
+    WHERE x.file_id = m.temp_id
+),
+u_file_rel AS (
+    UPDATE category.file_rel x
+    SET src = ms.new_id, dst = md.new_id
+    FROM mapping ms, mapping md
+    WHERE x.src = ms.temp_id AND x.dst = md.temp_id
+),
+u_file_map AS (
+    UPDATE category.file_map x
+    SET file_id = m.new_id
+    FROM mapping m
+    WHERE x.file_id = m.temp_id
+)
+SELECT 1
+"""
+
+_TAG_TEMP_SQL = """
+WITH mapping AS (
+    SELECT tag_id AS old_id, tag_id + %s AS temp_id
+    FROM category.tag
+),
+u_tag AS (
+    UPDATE category.tag t
+    SET tag_id = m.temp_id
+    FROM mapping m
+    WHERE t.tag_id = m.old_id
+),
+u_relation AS (
+    UPDATE category.relation x
+    SET tag_id = m.temp_id
+    FROM mapping m
+    WHERE x.tag_id = m.old_id
+),
+u_file_tag AS (
+    UPDATE category.file_tag x
+    SET tag_id = m.temp_id
+    FROM mapping m
+    WHERE x.tag_id = m.old_id
+),
+u_tag_rel AS (
+    UPDATE category.tag_rel x
+    SET src = ms.temp_id, dst = md.temp_id, rel = mr.temp_id
+    FROM mapping ms, mapping md, mapping mr
+    WHERE x.src = ms.old_id AND x.dst = md.old_id AND x.rel = mr.old_id
+),
+u_file_rel AS (
+    UPDATE category.file_rel x
+    SET rel = m.temp_id
+    FROM mapping m
+    WHERE x.rel = m.old_id
+),
+u_tag_map AS (
+    UPDATE category.tag_map x
+    SET tag_id = m.temp_id
+    FROM mapping m
+    WHERE x.tag_id = m.old_id
+)
+SELECT 1
+"""
+
+_TAG_COMPACT_SQL = """
+WITH mapping AS (
+    SELECT tag_id AS temp_id,
+           row_number() OVER (ORDER BY tag_id) AS new_id
+    FROM category.tag
+),
+u_tag AS (
+    UPDATE category.tag t
+    SET tag_id = m.new_id
+    FROM mapping m
+    WHERE t.tag_id = m.temp_id
+),
+u_relation AS (
+    UPDATE category.relation x
+    SET tag_id = m.new_id
+    FROM mapping m
+    WHERE x.tag_id = m.temp_id
+),
+u_file_tag AS (
+    UPDATE category.file_tag x
+    SET tag_id = m.new_id
+    FROM mapping m
+    WHERE x.tag_id = m.temp_id
+),
+u_tag_rel AS (
+    UPDATE category.tag_rel x
+    SET src = ms.new_id, dst = md.new_id, rel = mr.new_id
+    FROM mapping ms, mapping md, mapping mr
+    WHERE x.src = ms.temp_id AND x.dst = md.temp_id AND x.rel = mr.temp_id
+),
+u_file_rel AS (
+    UPDATE category.file_rel x
+    SET rel = m.new_id
+    FROM mapping m
+    WHERE x.rel = m.temp_id
+),
+u_tag_map AS (
+    UPDATE category.tag_map x
+    SET tag_id = m.new_id
+    FROM mapping m
+    WHERE x.tag_id = m.temp_id
+)
+SELECT 1
+"""
+
+
+def renumber_ids() -> RenumberResult:
+    """Compact file and tag ids to consecutive values starting at 1.
+
+    This intentionally invalidates ``{{category:<id>}}`` references: ids are
+    the persisted identity those references point at.
+    """
+    with _RENUMBER_LOCK:
+        with writes.transaction() as conn:
+            file_counts = db.one(
+                conn,
+                "select count(*)::int as n, coalesce(max(file_id), 0) as maximum "
+                "from category.file",
+            ) or {"n": 0, "maximum": 0}
+            tag_counts = db.one(
+                conn,
+                "select count(*)::int as n, coalesce(max(tag_id), 0) as maximum "
+                "from category.tag",
+            ) or {"n": 0, "maximum": 0}
+            files = int(file_counts["n"])
+            tags = int(tag_counts["n"])
+            maximum = max(int(file_counts["maximum"]), int(tag_counts["maximum"]))
+            if maximum:
+                offset = maximum + 1000
+                if files:
+                    conn.execute(_FILE_TEMP_SQL, (offset,))
+                    conn.execute(_FILE_COMPACT_SQL)
+                if tags:
+                    conn.execute(_TAG_TEMP_SQL, (offset,))
+                    conn.execute(_TAG_COMPACT_SQL)
+                # graph_revision is a cache; clear it after renaming so stale
+                # ids cannot collide with the new compact ids.
+                conn.execute("delete from category.graph_revision")
+            _reset_identity(conn, "category.file", "file_id")
+            _reset_identity(conn, "category.tag", "tag_id")
+            return RenumberResult(files=files, tags=tags)

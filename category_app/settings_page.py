@@ -1091,6 +1091,33 @@ class SettingsPageMixin:
         box.append(button)
         self._clear_library_button = button
 
+        renumber_hint = Gtk.Label(
+            label=(
+                "重编号会把文件和标签的编号压缩为从 1 开始的连续整数。"
+                "原文件中的 {{category:<id>}} 引用会全部失效，已打开的"
+                "文件/标签页也会关闭；执行前请先确认没有依赖旧编号的外部内容。"
+            ),
+            xalign=0,
+        )
+        renumber_hint.add_css_class("dim-label")
+        renumber_hint.set_wrap(True)
+        box.append(renumber_hint)
+        renumber = Gtk.Button(label="重编号…")
+        renumber.add_css_class("destructive-action")
+        renumber.set_halign(Gtk.Align.START)
+        renumber.connect("clicked", lambda _b: self._confirm_renumber())
+        box.append(renumber)
+        self._renumber_button = renumber
+
+        renumber_status = Gtk.Label(xalign=0)
+        renumber_status.add_css_class("dim-label")
+        renumber_status.set_wrap(True)
+        renumber_status.set_selectable(True)
+        if getattr(self, "_renumber_status_text", ""):
+            renumber_status.set_text(self._renumber_status_text)
+        box.append(renumber_status)
+        self._renumber_status = renumber_status
+
         status = Gtk.Label(xalign=0)
         status.add_css_class("dim-label")
         status.set_wrap(True)
@@ -1201,6 +1228,94 @@ class SettingsPageMixin:
         confirm.connect("clicked", lambda _b: submit())
         dialog.present()
         entry.grab_focus()
+
+    def _confirm_renumber(self) -> None:
+        if getattr(self, "_renumber_running", False):
+            return
+        if getattr(self, "_clear_running", False) or getattr(self, "_backup_running", False):
+            self._error("清空或备份正在进行，请结束后再重编号。")
+            return
+        if getattr(self, "semantic_runner", None) is not None:
+            if self.semantic_runner.state.backfill_running:
+                self._error("语义索引正在重建，请等它结束后再重编号。")
+                return
+        self._confirm(
+            "重编号",
+            (
+                "这会把所有文件和标签的编号压缩为连续值。\n\n"
+                "警告：所有旧的 {{category:<id>}} 引用会失效；"
+                "已打开的文件/标签页会关闭，未保存的修改会丢失。\n\n"
+                "建议先创建本地备份。确定继续吗？"
+            ),
+            self._start_renumber,
+            yes="确认重编号",
+        )
+
+    def _start_renumber(self) -> None:
+        if getattr(self, "_renumber_running", False):
+            return
+        self._renumber_running = True
+        if getattr(self, "_renumber_button", None) is not None:
+            self._renumber_button.set_sensitive(False)
+        message = "正在重编号…"
+        self._renumber_status_text = message
+        if getattr(self, "_renumber_status", None) is not None:
+            self._renumber_status.set_text(message)
+        self.status.set_text(message)
+        threading.Thread(target=self._run_renumber, daemon=True).start()
+
+    def _run_renumber(self) -> None:
+        try:
+            result = operations.renumber_ids()
+        except Exception as exc:
+            GLib.idle_add(self._on_renumber_finished, None, str(exc))
+        else:
+            GLib.idle_add(self._on_renumber_finished, result, "")
+
+    def _on_renumber_finished(self, result, error: str) -> bool:
+        self._renumber_running = False
+        if getattr(self, "_renumber_button", None) is not None:
+            self._renumber_button.set_sensitive(True)
+        if error:
+            message = f"重编号失败：{error}"
+            self._renumber_status_text = message
+            if getattr(self, "_renumber_status", None) is not None:
+                self._renumber_status.set_text(message)
+            self.status.set_text(message)
+            self._error(message)
+            return False
+        try:
+            service.clear_graph_directory_cache()
+        except Exception:
+            pass
+        # Old ids are gone.  Close content tabs so a stale tab cannot act on a
+        # different object; settings itself stays open.
+        while True:
+            index = next(
+                (
+                    i
+                    for i, tab in enumerate(self.workspace.tabs)
+                    if tab["key"] != "settings"
+                ),
+                None,
+            )
+            if index is None:
+                break
+            self._close_tab_now(index)
+        try:
+            semantic.prune(self.config, [], [])
+        except Exception:
+            pass
+        self._invalidate_search_cache()
+        self.refresh()
+        self._refresh_clear_counts()
+        message = f"已重编号：文件 {result.files} 个，标签 {result.tags} 个。"
+        self._renumber_status_text = message
+        if getattr(self, "_renumber_status", None) is not None:
+            self._renumber_status.set_text(message)
+        self.status.set_text(message)
+        self._semantic_backfill(force=True)
+        return False
 
     def _start_clear_library(self) -> None:
         if getattr(self, "_clear_running", False):

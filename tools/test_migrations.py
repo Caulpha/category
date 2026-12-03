@@ -40,9 +40,9 @@ dsn = os.environ.get(
 with db.connect(dsn) as conn:
     applied = migrate.apply_migrations(conn)
     # Earlier migrations may already be applied on a developer database.
-    assert not set(applied) - {"001", "002"}, applied
+    assert not set(applied) - {"001", "002", "003"}, applied
     state = migrate.status(conn)
-    assert {"001", "002"} <= set(state["applied"]), state
+    assert {"001", "002", "003"} <= set(state["applied"]), state
     assert not state["pending"], state
     assert migrate.apply_migrations(conn) == []
 

@@ -8,7 +8,8 @@ from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parents[1] / "category_app"
 OWNERS = {"writes.py", "migrate.py"}
-WRITE_SQL_OWNERS = {"actions.py", "service.py", "migrate.py", "writes.py"}
+# operations.py owns multi-table maintenance (clear/renumber) in one transaction.
+WRITE_SQL_OWNERS = {"actions.py", "service.py", "migrate.py", "writes.py", "operations.py"}
 WRITE_SQL = re.compile(
     r"\b(insert\s+into|update\s+category\.|delete\s+from|truncate\s+category\.)",
     re.IGNORECASE,
