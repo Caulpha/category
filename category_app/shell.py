@@ -17,10 +17,33 @@ from .graph_view import GraphView  # noqa: E402
 from .page_side import PageSide  # noqa: E402
 
 
-WINDOW_MIN_WIDTH = 1100
+WINDOW_MIN_WIDTH = 1200
 WINDOW_MIN_HEIGHT = 680
 CENTER_MIN_WIDTH = 560
 CENTER_MIN_HEIGHT = 480
+LEFT_DEFAULT_WIDTH = 320
+RIGHT_DEFAULT_WIDTH = 380
+RIGHT_MIN_WIDTH = 300
+
+
+def preferred_right_width(inner_width: int, desired: int) -> int:
+    """Keep the center column usable while honoring a user-selected width."""
+    if inner_width <= 0:
+        return max(RIGHT_MIN_WIDTH, desired)
+    if inner_width <= CENTER_MIN_WIDTH:
+        return inner_width
+    return max(RIGHT_MIN_WIDTH, min(desired, inner_width - CENTER_MIN_WIDTH))
+
+
+def preferred_left_width(outer_width: int, desired: int) -> int:
+    """Leave room for the center and right panes when the window shrinks."""
+    if outer_width <= 0:
+        return max(LEFT_DEFAULT_WIDTH, desired)
+    limit = max(
+        LEFT_DEFAULT_WIDTH,
+        outer_width - CENTER_MIN_WIDTH - RIGHT_MIN_WIDTH,
+    )
+    return min(max(LEFT_DEFAULT_WIDTH, desired), limit)
 
 
 class ShellMixin:
@@ -179,24 +202,23 @@ class ShellMixin:
     # -- 布局 ---------------------------------------------------------
     def _build_body(self) -> None:
         outer = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        outer.set_position(300)
+        outer.set_position(LEFT_DEFAULT_WIDTH)
         outer.set_shrink_start_child(False)
         outer.set_resize_start_child(False)
         self.outer = outer
-        self.left_ratio = 300 / 1040
-        # Give the graph/detail side enough room by default; the middle
-        # content column yields instead of forcing the right pane into
-        # its 300px minimum.
-        self.right_ratio = 0.36
+        # Side panes keep their width while the center column absorbs window
+        # growth.  Ratios made both sidebars grow together on a resize, which
+        # squeezed the content column into an unusably narrow strip.
+        self.left_width = LEFT_DEFAULT_WIDTH
+        self.right_width = RIGHT_DEFAULT_WIDTH
         self._syncing_panes = False
-        self._pane_cooldown = 0.0
         self._last_width = 0
         outer.connect("notify::position", self._left_dragged)
         self._syncing_pos = False
         self.tb_bar.connect("notify::position", self._title_bar_dragged)
 
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        left.set_size_request(240, -1)
+        left.set_size_request(LEFT_DEFAULT_WIDTH, -1)
 
 
         sw = Gtk.ScrolledWindow()
@@ -249,7 +271,8 @@ class ShellMixin:
         inner = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         inner.set_position(1200)
         inner.set_shrink_start_child(False)
-        inner.set_resize_start_child(False)
+        inner.set_resize_start_child(True)
+        inner.set_resize_end_child(False)
         self.inner = inner
         inner.connect("notify::position", self._right_dragged)
 
@@ -265,7 +288,7 @@ class ShellMixin:
         GLib.idle_add(self._sync_title_sections)
 
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        right.set_size_request(300, -1)
+        right.set_size_request(RIGHT_MIN_WIDTH, -1)
         right.set_visible(False)
         right_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         right_head.set_margin_top(6)
@@ -323,9 +346,6 @@ class ShellMixin:
         if pos != self.outer.get_position():
             self.outer.set_position(pos)
 
-    def _pane_now(self) -> float:
-        return GLib.get_monotonic_time() / 1_000_000
-
     def _pane_pointer_event(self, _controller, event) -> bool:
         if event is None:
             return False
@@ -345,11 +365,12 @@ class ShellMixin:
         width = self.outer.get_width()
         if width > 0 and width != self._last_width:
             self._last_width = width
-            GLib.idle_add(self._apply_left_ratio)
+            GLib.idle_add(self._apply_left_width)
             self._sync_title_sections()
             return
         if width > 0 and self.outer.get_start_child().get_visible():
-            self.left_ratio = self.outer.get_position() / width
+            self.left_width = preferred_left_width(width, self.outer.get_position())
+            GLib.idle_add(self._apply_left_width)
         self._sync_title_sections()
 
     def _right_dragged(self, *_args) -> None:
@@ -358,34 +379,33 @@ class ShellMixin:
             return
         if not self._pointer_down:
             return
-        width = self.get_width()
-        if width > 0:
-            inner = self.inner.get_width()
-            self.right_ratio = max(0.0, (inner - self.inner.get_position()) / width)
+        inner = self.inner.get_width()
+        if inner <= 0:
+            return
+        self.right_width = preferred_right_width(
+            inner, inner - self.inner.get_position()
+        )
 
-    def _apply_left_ratio(self) -> None:
+    def _apply_left_width(self) -> None:
         width = self.outer.get_width()
         if width <= 0 or not self.outer.get_start_child().get_visible():
             return
-        position = max(240, round(width * self.left_ratio))
-        self._pane_cooldown = self._pane_now() + 0.4
+        position = preferred_left_width(width, self.left_width)
         self._syncing_panes = True
         try:
             self.outer.set_position(position)
         finally:
             self._syncing_panes = False
         self._sync_title_sections()
-        GLib.idle_add(self._apply_right_ratio)
+        self._apply_right_width()
 
-    def _apply_right_ratio(self) -> bool:
+    def _apply_right_width(self) -> bool:
         if not hasattr(self, "right_pane") or not self.right_pane.get_visible():
             return False
         width = self.inner.get_width()
-        total = self.get_width()
-        if width > 0 and total > 0:
-            right = max(240, round(total * self.right_ratio))
-            position = max(360, width - right)
-            self._pane_cooldown = self._pane_now() + 0.4
+        if width > 0:
+            right = preferred_right_width(width, self.right_width)
+            position = max(0, width - right)
             self._syncing_panes = True
             try:
                 self.inner.set_position(position)
@@ -398,21 +418,25 @@ class ShellMixin:
         if width and abs(width - self._last_width) > 2:
             self._last_width = width
             if not self._syncing_panes:
-                self._apply_left_ratio()
+                self._apply_left_width()
         return True
 
     def _show_left(self, show: bool) -> None:
         self.outer.get_start_child().set_visible(show)
         if show:
             width = self.outer.get_width()
-            position = max(240, round(width * self.left_ratio)) if width else 300
+            position = (
+                preferred_left_width(width, self.left_width)
+                if width
+                else LEFT_DEFAULT_WIDTH
+            )
             self._syncing_panes = True
             try:
                 self.outer.set_position(position)
             finally:
                 self._syncing_panes = False
             self._sync_title_sections()
-            GLib.idle_add(self._apply_right_ratio)
+            GLib.idle_add(self._apply_right_width)
         else:
             self.outer.set_position(0)
             self._sync_title_sections()
@@ -436,12 +460,12 @@ class ShellMixin:
     def _toggle_right(self, show: bool) -> None:
         self.right_pane.set_visible(show)
         if show:
-            GLib.idle_add(self._apply_right_ratio)
+            GLib.idle_add(self._apply_right_width)
         else:
             self.inner.set_position(self.inner.get_width())
 
     def _place_right(self) -> bool:
-        return self._apply_right_ratio()
+        return self._apply_right_width()
 
     def _set_right_mode(self, mode: str) -> None:
         self.right_mode = mode

@@ -71,6 +71,8 @@ class SearchPageMixin:
         hint = Gtk.Label(label="关系类型", xalign=0)
         box.append(hint)
         sub = Gtk.Label(label="（可多选，结果取或）", xalign=0)
+        sub.set_wrap(True)
+        sub.set_max_width_chars(20)
         sub.add_css_class("caption")
         sub.add_css_class("dim-label")
         box.append(sub)
@@ -592,28 +594,48 @@ class SearchPageMixin:
             buttons[key] = btn
             return btn
 
-        binary = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        def flow(children: list[Gtk.Widget], max_per_line: int) -> Gtk.FlowBox:
+            """Lay out compact controls that can wrap inside a narrow pane."""
+            row = Gtk.FlowBox()
+            row.set_selection_mode(Gtk.SelectionMode.NONE)
+            row.set_column_spacing(4)
+            row.set_row_spacing(2)
+            row.set_max_children_per_line(max_per_line)
+            row.set_min_children_per_line(1)
+            row.set_homogeneous(False)
+            row.set_halign(Gtk.Align.START)
+            for child in children:
+                row.append(child)
+            return row
+
+        binary = flow(
+            [
+                comp_button("file_tag", "file", "file"),
+                Gtk.Label(label=","),
+                comp_button("file_tag", "tag", "tag"),
+            ],
+            3,
+        )
         binary.set_margin_bottom(2)
-        binary.append(comp_button("file_tag", "file", "file"))
-        comma = Gtk.Label(label=",")
-        binary.append(comma)
-        binary.append(comp_button("file_tag", "tag", "tag"))
         box.append(binary)
         for kind, source_label, destination_label in (
-            ("file_file_tag", "source file", "destination file"),
-            ("tag_tag_tag", "source tag", "destination tag"),
+            ("file_file_tag", "src file", "dst file"),
+            ("tag_tag_tag", "src tag", "dst tag"),
         ):
-            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-            line.set_margin_top(2)
-            line.set_halign(Gtk.Align.START)
-            line.append(comp_button(kind, "rel", "rel:", compact=True))
-            line.append(comp_button(kind, "src", source_label, compact=True))
             arrow = Gtk.Label(label="→")
             arrow.add_css_class("position-sep")
-            line.append(arrow)
-            line.append(comp_button(kind, "dst", destination_label, compact=True))
+            line = flow(
+                [
+                    comp_button(kind, "rel", "rel:", compact=True),
+                    comp_button(kind, "src", source_label, compact=True),
+                    arrow,
+                    comp_button(kind, "dst", destination_label, compact=True),
+                ],
+                4,
+            )
+            line.set_margin_top(2)
             box.append(line)
-        quick = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        quick_buttons: list[Gtk.Widget] = []
         for label, kinds in (
             ("文件", ("file_tag", "file_file_tag")),
             ("标签", ("file_tag", "tag_tag_tag")),
@@ -625,8 +647,8 @@ class SearchPageMixin:
                     if key.split(":", 1)[0] in ks:
                         button.set_active(True)
             btn.connect("clicked", activate)
-            quick.append(btn)
-        box.append(quick)
+            quick_buttons.append(btn)
+        box.append(flow(quick_buttons, 2))
         return box
 
     def _node_settings(self, node: dict[str, Any], anchor: Gtk.Widget | None = None) -> None:

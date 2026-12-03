@@ -199,8 +199,8 @@ class AppSelfTestMixin:
         w._apply_positions(["file_file_tag"])
         assert w._selected_positions() == ["file_file_tag"]
         assert w.position_buttons["file_file_tag:rel"].get_active()
-        assert w.position_buttons["file_file_tag:src"].get_label() == "source file"
-        assert w.position_buttons["tag_tag_tag:dst"].get_label() == "destination tag"
+        assert w.position_buttons["file_file_tag:src"].get_label() == "src file"
+        assert w.position_buttons["tag_tag_tag:dst"].get_label() == "dst tag"
         w._apply_positions([])
         field = w._candidate_entry("tag")
         assert field._scroller is not None and field._entry is not None

@@ -86,7 +86,7 @@ class Window(
 ):
     def __init__(self, app: Gtk.Application) -> None:
         super().__init__(application=app, title="category")
-        self.set_default_size(1100, 700)
+        self.set_default_size(1280, 800)
         self.set_size_request(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
         self.config = cfg.Config()
         self.history = history.HistoryStore()
