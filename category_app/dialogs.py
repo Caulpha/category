@@ -66,6 +66,8 @@ class DialogsMixin:
         return getattr(field, "_entry", field)
 
     def _select_candidate(self, field, ident: int, name: str) -> None:
+        if self._candidate_is_excluded(field, ident):
+            return
         entry = self._entry_of(field)
         entry._suppress = True
         entry.set_text(name)
@@ -76,6 +78,66 @@ class DialogsMixin:
         scroller = getattr(field, "_scroller", None)
         if scroller is not None:
             scroller.set_visible(False)
+        hook = getattr(field, "_on_change", None)
+        if hook is not None:
+            hook()
+
+    @staticmethod
+    def _candidate_is_excluded(field, ident: int) -> bool:
+        excluded = getattr(field, "_excluded_id", None)
+        return excluded is not None and int(ident) == int(excluded)
+
+    def _exclude_candidate(self, field, ident: int | None) -> None:
+        """Hide one entity from a candidate field (``None`` clears it)."""
+        value = None if ident is None else int(ident)
+        if getattr(field, "_excluded_id", None) == value:
+            return
+        field._excluded_id = value
+        entry = self._entry_of(field)
+        selected = getattr(entry, "_sel", None)
+        if value is not None and selected is not None and int(selected[0]) == value:
+            entry._suppress = True
+            entry.set_text("")
+            entry._suppress = False
+            entry._sel = None
+            if hasattr(field, "_sel"):
+                field._sel = None
+        render = getattr(field, "_render", None)
+        if render is not None:
+            render()
+        hook = getattr(field, "_on_change", None)
+        if hook is not None:
+            hook()
+
+    def _link_relation_fields(self, first, second) -> None:
+        """Make two source/target fields exclude each other's selection."""
+        guard = {"busy": False}
+
+        def sync(source, target) -> None:
+            if guard["busy"]:
+                return
+            guard["busy"] = True
+            try:
+                selected = getattr(self._entry_of(source), "_sel", None)
+                self._exclude_candidate(
+                    target, int(selected[0]) if selected is not None else None
+                )
+            finally:
+                guard["busy"] = False
+
+        first._on_change = lambda: sync(first, second)
+        second._on_change = lambda: sync(second, first)
+
+    @staticmethod
+    def _visible_candidates(field, items: dict[Any, Any]):
+        excluded = getattr(field, "_excluded_id", None)
+        if excluded is None:
+            return list(items.items())
+        return [
+            (key, item)
+            for key, item in items.items()
+            if int(key[1]) != int(excluded)
+        ]
 
     def _candidate_entry(self, kind: str, placeholder: str = "", on_pick=None):
         field = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -87,6 +149,8 @@ class DialogsMixin:
         entry._suppress = False
         field._entry = entry
         field._sel = None
+        field._excluded_id = None
+        field._on_change = None
 
         listbox = Gtk.ListBox()
         listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
@@ -144,11 +208,12 @@ class DialogsMixin:
 
         def render() -> None:
             listbox.remove_all()
-            expand_btn.set_sensitive(bool(state["items"]))
-            if not state["items"]:
+            visible = self._visible_candidates(field, state["items"])
+            expand_btn.set_sensitive(bool(visible))
+            if not visible:
                 scroller.set_visible(False)
                 return
-            for (_item_kind, ident), item in state["items"].items():
+            for (_item_kind, ident), item in visible:
                 row = Gtk.ListBoxRow()
                 row._ident = ident
                 row._name = item["name"]
@@ -166,6 +231,8 @@ class DialogsMixin:
                 row.set_child(hbox)
                 listbox.append(row)
             scroller.set_visible(True)
+
+        field._render = render
 
         def on_selected(_listbox, row) -> None:
             if row is not None:
@@ -194,7 +261,7 @@ class DialogsMixin:
             flow.set_margin_bottom(8)
             flow.set_margin_start(8)
             flow.set_margin_end(8)
-            for (_item_kind, ident), item in state["items"].items():
+            for (_item_kind, ident), item in self._visible_candidates(field, state["items"]):
                 chip = Gtk.Button()
                 chip.add_css_class("chip")
                 chip.add_css_class("candidate-chip")
@@ -324,7 +391,7 @@ class DialogsMixin:
                         f"名称：{row['tag_name']}\n备注：{info}",
                     )
             render()
-            expand_btn.set_sensitive(bool(state["items"]))
+            expand_btn.set_sensitive(bool(self._visible_candidates(field, state["items"])))
             if semantic_star.get_active():
                 semantic_fill(text, seq)
 
@@ -335,6 +402,9 @@ class DialogsMixin:
             if entry._sel is not None and text != entry._sel[1]:
                 entry._sel = None
                 field._sel = None
+            hook = getattr(field, "_on_change", None)
+            if hook is not None:
+                hook()
             state["seq"] += 1
             seq = state["seq"]
             if not text:
@@ -358,6 +428,8 @@ class DialogsMixin:
         sel = getattr(entry, "_sel", None)
         if sel is None or entry.get_text().strip() != sel[1]:
             raise actions.ActionError("请先从候选中选择文件")
+        if self._candidate_is_excluded(field, int(sel[0])):
+            raise actions.ActionError("源和目标不能是同一个文件")
         return int(sel[0])
 
     def _pick_tag(self, field) -> int:
@@ -365,6 +437,8 @@ class DialogsMixin:
         sel = getattr(entry, "_sel", None)
         if sel is None or entry.get_text().strip() != sel[1]:
             raise actions.ActionError("请先从候选中选择标签")
+        if self._candidate_is_excluded(field, int(sel[0])):
+            raise actions.ActionError("源和目标不能是同一个标签")
         return int(sel[0])
 
     def _tag_or_prompt(self, field) -> int | None:
@@ -551,6 +625,8 @@ class DialogsMixin:
         tt_page.append(tt_arrow)
         tt_page.append(tt_dst)
         forms.add_titled(tt_page, "tag_tag_tag", "标签 → 标签 · 标签")
+        self._link_relation_fields(ff_src, ff_dst)
+        self._link_relation_fields(tt_src, tt_dst)
 
         # 简化：直接监听 changed 更新箭头
         def arrow_updater(tag_entry: Gtk.Entry, arrow: Gtk.Label):
@@ -573,6 +649,12 @@ class DialogsMixin:
 
         rel_page.append(modes)
         rel_page.append(forms)
+        relation_hint = Gtk.Label(
+            label="文件 → 文件、标签 → 标签的源和目标不能相同；候选不会列出已选的一端。",
+            xalign=0,
+        )
+        relation_hint.add_css_class("dim-label")
+        rel_page.append(relation_hint)
         rel_btn = Gtk.Button(label="添加关系")
         rel_btn.add_css_class("suggested-action")
         rel_btn.set_halign(Gtk.Align.END)
@@ -671,7 +753,9 @@ class DialogsMixin:
         }
         return win
 
-    def _new_relation_target(self, kind: str, field, self_id: int) -> None:
+    def _new_relation_target(
+        self, kind: str, field, self_id: int, *, source_kind: str | None = None
+    ) -> None:
         """Create a tag/file without leaving the quick relation dialog."""
         if kind == "tag":
             self._tag_create_dialog(
@@ -681,14 +765,15 @@ class DialogsMixin:
             )
             return
         base = service.DEFAULT_DIR
-        try:
-            with db.connect() as conn:
-                data = service.file_page(conn, int(self_id))
-            if data is not None:
-                file_row = data["file"]
-                base = (Path(file_row["root_key"]) / file_row["rel_path"]).parent
-        except Exception:
-            pass
+        if source_kind == "file":
+            try:
+                with db.connect() as conn:
+                    data = service.file_page(conn, int(self_id))
+                if data is not None:
+                    file_row = data["file"]
+                    base = (Path(file_row["root_key"]) / file_row["rel_path"]).parent
+            except Exception:
+                pass
         self._form(
             "新建文件",
             [("文件名", "")],
@@ -702,7 +787,12 @@ class DialogsMixin:
         )
 
     def _quick_relation_dialog(
-        self, kind: str, self_id: int, *, outgoing: bool
+        self,
+        kind: str,
+        self_id: int,
+        *,
+        outgoing: bool,
+        source_kind: str | None = None,
     ) -> None:
         noun = "文件" if kind == "file" else "标签"
         direction = "出边" if outgoing else "入边"
@@ -719,6 +809,9 @@ class DialogsMixin:
         )
         rel = self._candidate_entry("tag", "关系标签")
         target = self._candidate_entry(kind, f"目标{noun}")
+        source_kind = source_kind or kind
+        if source_kind == kind:
+            self._exclude_candidate(target, self_id)
         box.append(Gtk.Label(label="关系标签", xalign=0))
         box.append(rel)
         box.append(Gtk.Label(label=f"目标{noun}", xalign=0))
@@ -727,15 +820,19 @@ class DialogsMixin:
         new_target = Gtk.Button(label=f"新建{noun}")
         new_target.set_tooltip_text(f"新建{noun}并作为本次关系的目标")
         new_target.connect(
-            "clicked", lambda _b: self._new_relation_target(kind, target, self_id)
+            "clicked",
+            lambda _b: self._new_relation_target(
+                kind, target, self_id, source_kind=source_kind
+            ),
         )
         target_row.append(target)
         target_row.append(new_target)
         box.append(target_row)
+        self_exclusion = "；目标不能与当前实体相同" if source_kind == kind else ""
         hint = Gtk.Label(
             label=(
                 f"关系标签可输入新名称；目标必须从{noun}候选中选择，"
-                f"也可点「新建{noun}」直接创建。"
+                f"也可点「新建{noun}」直接创建{self_exclusion}。"
             ),
             xalign=0,
         )
@@ -809,7 +906,8 @@ class DialogsMixin:
         box.append(Gtk.Label(label="→", xalign=0))
         dst_field = self._candidate_entry(kind, f"目标{noun}")
         box.append(dst_field)
-        hint = Gtk.Label(label=f"源和目标都必须从{noun}候选中选择。", xalign=0)
+        self._link_relation_fields(src_field, dst_field)
+        hint = Gtk.Label(label=f"源和目标都必须从{noun}候选中选择，且不能相同。", xalign=0)
         hint.add_css_class("dim-label")
         box.append(hint)
         buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)

@@ -394,14 +394,14 @@ class PagesMixin:
             self_id=file_id,
             self_name=self_name,
             outgoing=True,
-            on_add=lambda: self._quick_relation_dialog("file", file_id, outgoing=True),
+            on_add=lambda: self._quick_relation_dialog("file", file_id, outgoing=True, source_kind="file"),
         )
         self._append_edges(
             box, "入边", data["edges_in"], kind="file",
             self_id=file_id,
             self_name=self_name,
             outgoing=False,
-            on_add=lambda: self._quick_relation_dialog("file", file_id, outgoing=False),
+            on_add=lambda: self._quick_relation_dialog("file", file_id, outgoing=False, source_kind="file"),
         )
 
     def _tag_side(self, data: dict[str, Any]) -> Gtk.Widget:
@@ -420,12 +420,12 @@ class PagesMixin:
         self._append_edges(
             box, "出边", data["edges_out"], kind="tag",
             self_id=tag_id, self_name=t["tag_name"], outgoing=True,
-            on_add=lambda: self._quick_relation_dialog("tag", tag_id, outgoing=True),
+            on_add=lambda: self._quick_relation_dialog("tag", tag_id, outgoing=True, source_kind="tag"),
         )
         self._append_edges(
             box, "入边", data["edges_in"], kind="tag",
             self_id=tag_id, self_name=t["tag_name"], outgoing=False,
-            on_add=lambda: self._quick_relation_dialog("tag", tag_id, outgoing=False),
+            on_add=lambda: self._quick_relation_dialog("tag", tag_id, outgoing=False, source_kind="tag"),
         )
         self._relation_type_section(
             box, "作为关系：标签 → 标签", data.get("rel_tag_edges", []), "tag",
