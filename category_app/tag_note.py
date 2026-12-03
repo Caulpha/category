@@ -25,6 +25,7 @@ gi.require_version("WebKit", "6.0")
 from gi.repository import Gdk, GLib, Gtk, WebKit  # noqa: E402
 
 from . import markdown_render  # noqa: E402
+from . import diagnostics
 
 CSS = """
 .tag-note-frame { border: 1px solid alpha(currentColor, 0.18); border-radius: 7px; }
@@ -220,8 +221,10 @@ class TagNoteEditor(Gtk.Box):
             self.preview.evaluate_javascript(
                 script, -1, None, None, None, None, None
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            diagnostics.report_exception(
+                "TagNoteEditor.apply_preview_font_size", exc, level="debug"
+            )
 
     def _on_preview_loaded(self, _view, event) -> None:
         if event == WebKit.LoadEvent.FINISHED:
@@ -250,8 +253,8 @@ class TagNoteEditor(Gtk.Box):
         )
         try:
             self.preview.evaluate_javascript(script, -1, None, None, None, None, None)
-        except Exception:
-            pass
+        except Exception as exc:
+            diagnostics.report_exception("TagNoteEditor._measure_preview", exc, level="debug")
         return False
 
     def _on_note_height(self, _manager, value) -> None:

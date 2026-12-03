@@ -22,6 +22,7 @@ from .multae_media import (  # noqa: E402
     _human_size,
     _kind_label,
 )
+from . import diagnostics
 
 
 class MultaePoolMixin:
@@ -581,8 +582,8 @@ class MultaePoolMixin:
                 picture.set_size_request(86, 58)
                 picture.set_can_shrink(True)
                 return picture
-            except Exception:
-                pass
+            except Exception as exc:
+                diagnostics.report_exception("MultaePoolMixin._pool_preview", exc, level="debug")
         icon = {"video": "video-x-generic-symbolic", "audio": "audio-x-generic-symbolic"}.get(
             item.kind, "text-x-generic-symbolic"
         )

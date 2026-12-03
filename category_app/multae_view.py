@@ -62,6 +62,7 @@ from .multae_save import MultaeSaveMixin  # noqa: E402
 from .multae_session import MultaeSession  # noqa: E402
 from .plugin_api import MultaeActionContext, MultaeActionSpec  # noqa: E402
 from .vim import VimEngine  # noqa: E402
+from . import diagnostics
 
 _CSS_INSTALLED = False
 _CSS = """
@@ -259,8 +260,8 @@ class MultaeView(
             self._auto_preview = bool(
                 self.app.config.data.get("multae", {}).get("auto_preview", False)
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            diagnostics.report_exception("MultaeView.__init__", exc, level="warning")
         self._preview_controller: MultaePreview | None = None
         self._body_cache = BodyCache()
         self._web_context = WebKit.WebContext()
@@ -296,8 +297,8 @@ class MultaeView(
                 0, min(50, int(recent.get("recent_highlight_count", 5)))
             )
             self._recent_persistent = recent.get("recent_highlight_mode") == "persistent"
-        except Exception:
-            pass
+        except Exception as exc:
+            diagnostics.report_exception("MultaeView.__init__", exc, level="warning")
         self._vim: VimEngine | None = None
         self._vim_status: Gtk.Label | None = None
         self._monitor: Gio.FileMonitor | None = None
@@ -323,8 +324,8 @@ class MultaeView(
         if self.path.is_file() and self.path.stat().st_size == 0:
             try:
                 multae.write_v1_document(self.path, "", [], allow_empty=True)
-            except Exception:
-                pass
+            except Exception as exc:
+                diagnostics.report_exception("MultaeView.__init__", exc, level="warning")
 
         self._content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self._content.set_hexpand(True)
@@ -1114,8 +1115,8 @@ class MultaeView(
                     picture.set_size_request(180, 120)
                     picture.set_can_shrink(True)
                     box.append(picture)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    diagnostics.report_exception("MultaeView._on_query_tooltip", exc, level="debug")
             elif item.kind == "video":
                 box.append(self._dim("视频将在预览中内嵌播放"))
         else:
@@ -1602,8 +1603,8 @@ class MultaeView(
                 decision.ignore()
                 try:
                     Gio.AppInfo.launch_default_for_uri(uri, None)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    diagnostics.report_exception("MultaeView._on_decide_policy", exc, level="debug")
                 return True
         return False
 
@@ -1659,8 +1660,10 @@ class MultaeView(
                 try:
                     httpd.shutdown()
                     httpd.server_close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    diagnostics.report_exception(
+                        "MultaeView._on_destroy.stop_server", exc, level="debug"
+                    )
             threading.Thread(target=stop_server, daemon=True).start()
         self._dispose_pool()
         if self.reader is not None:
@@ -1670,5 +1673,5 @@ class MultaeView(
             for child in self._tmpdir.iterdir():
                 child.unlink(missing_ok=True)
             self._tmpdir.rmdir()
-        except Exception:
-            pass
+        except Exception as exc:
+            diagnostics.report_exception("MultaeView._on_destroy", exc, level="warning")

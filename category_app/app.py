@@ -29,6 +29,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib, Gio, Gdk, GObject, Pango  # noqa: E402
 
 from . import config as cfg  # noqa: E402
+from . import diagnostics  # noqa: E402
 from .app_selftest import AppSelfTestMixin  # noqa: E402
 from .app_commands import CommandsMixin  # noqa: E402
 from .app_content import ContentActionsMixin  # noqa: E402
@@ -694,6 +695,8 @@ class App(AppSelfTestMixin, Gtk.Application):
         return False
 
 def main() -> int:
+    diagnostics.configure_logging()
+    diagnostics.logger.info("category starting")
     service.ensure_managed_dirs()
     app = App()
     return app.run([sys.argv[0]])

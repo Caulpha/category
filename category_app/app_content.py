@@ -14,6 +14,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gio, Gtk  # noqa: E402
 
 from . import db, operations, semantic, service  # noqa: E402
+from . import diagnostics
 
 
 class ContentActionsMixin:
@@ -208,8 +209,10 @@ class ContentActionsMixin:
                     tag = service.get_tag(conn, tag_id)
                 if tag is not None:
                     semantic.update_tag(self.config, tag)
-            except Exception:
-                pass
+            except Exception as exc:
+                diagnostics.report_exception(
+                    "ContentActionsMixin._refresh_tag_vector.work", exc, level="warning"
+                )
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -224,8 +227,10 @@ class ContentActionsMixin:
                     data = service.file_page(conn, file_id)
                 if data is not None:
                     semantic.update_file(self.config, data["file"])
-            except Exception:
-                pass
+            except Exception as exc:
+                diagnostics.report_exception(
+                    "ContentActionsMixin._refresh_file_vector.work", exc, level="warning"
+                )
 
         threading.Thread(target=work, daemon=True).start()
 

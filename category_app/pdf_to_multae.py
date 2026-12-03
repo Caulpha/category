@@ -46,6 +46,7 @@ from category_app.multae import (  # noqa: E402
     token_for_index,
     write_v1_document,
 )
+from . import diagnostics
 
 _ARXIV_RE = re.compile(r"^\s*arXiv:\s*\d{4}\.\d{4,5}v\d+\b.*$", re.IGNORECASE)
 _PAGE_NUMBER_RE = re.compile(r"^\s*\d{1,3}\s*$")
@@ -498,8 +499,8 @@ def _metadata(pdf: Path) -> tuple[str, str]:
             title = _normalize_text(raw_title)
         if isinstance(raw_author, str) and raw_author.strip():
             author = _normalize_text(raw_author)
-    except Exception:
-        pass
+    except Exception as exc:
+        diagnostics.report_exception("_metadata", exc, level="debug")
     return title, author
 
 

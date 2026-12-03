@@ -19,6 +19,7 @@ from gi.repository import GLib, Gtk  # noqa: E402
 from . import actions, db, operations, search_results, search_semantic, semantic, service  # noqa: E402
 from .search_result_page import SearchResultView  # noqa: E402
 from .search_model import BatchSelection, SearchTree, SemanticState  # noqa: E402
+from . import diagnostics
 
 
 class SearchPageMixin:
@@ -889,8 +890,10 @@ class SearchPageMixin:
         try:
             if pop.get_visible():
                 pop.popdown()
-        except Exception:
-            pass
+        except Exception as exc:
+            diagnostics.report_exception(
+                "SearchPageMixin._forget_search_result_popover", exc, level="warning"
+            )
         parent = pop.get_parent()
         if parent is not None:
             pop.unparent()
@@ -1059,8 +1062,10 @@ class SearchPageMixin:
             self.config.remove_virtual_root(tag_id)
             try:
                 self.config.save()
-            except Exception:
-                pass
+            except Exception as exc:
+                diagnostics.report_exception(
+                    "SearchPageMixin._do_delete_search_tag", exc, level="warning"
+                )
         self._invalidate_search_cache()
         self.refresh()
         self.status.set_text(f"已删除标签：{name}")
@@ -1299,8 +1304,10 @@ class SearchPageMixin:
         self.config.data.setdefault("semantic", {})["indexed"] = True
         try:
             self.config.save()
-        except Exception:
-            pass
+        except Exception as exc:
+            diagnostics.report_exception(
+                "SearchPageMixin._semantic_backfill_done", exc, level="warning"
+            )
         self.status.set_text(f"语义索引已回填：{tag_count} 个标签 · {file_count} 个文件")
         app = self.get_application()
         pending = getattr(app, "_pending_search", "")

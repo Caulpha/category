@@ -13,6 +13,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gtk  # noqa: E402
+from . import diagnostics
 
 
 class MenusMixin:
@@ -26,8 +27,8 @@ class MenusMixin:
         if previous is not None:
             try:
                 previous.popdown()
-            except Exception:
-                pass
+            except Exception as exc:
+                diagnostics.report_exception("MenusMixin._context_menu", exc, level="debug")
         pop = Gtk.Popover()
         pop.add_css_class("app-menu")
         pop.set_parent(row)

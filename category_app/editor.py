@@ -23,6 +23,7 @@ gi.require_version("WebKit", "6.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource, WebKit  # noqa: E402
 
 from . import markdown_render, vim  # noqa: E402
+from . import diagnostics
 
 CSS = """
 .editor-toolbar { background: alpha(currentColor, 0.04); border-bottom: 1px solid alpha(currentColor, 0.14); }
@@ -437,8 +438,8 @@ class CarpeEditor(Gtk.Box):
             self.preview.evaluate_javascript(
                 script, -1, None, None, None, None, None
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            diagnostics.report_exception("CarpeEditor.apply_preview_font_size", exc, level="debug")
 
     def _on_open_file(self, _manager, value) -> None:
         try:
@@ -456,8 +457,8 @@ class CarpeEditor(Gtk.Box):
             return False
         try:
             self.app.history.save_draft(self.path, self._text())
-        except Exception:
-            pass
+        except Exception as exc:
+            diagnostics.report_exception("CarpeEditor._save_draft", exc, level="warning")
         return False
 
     def _restore_draft(self) -> None:
@@ -474,8 +475,8 @@ class CarpeEditor(Gtk.Box):
     def _discard_draft(self) -> None:
         try:
             self.app.history.clear_draft(self.path)
-        except Exception:
-            pass
+        except Exception as exc:
+            diagnostics.report_exception("CarpeEditor._discard_draft", exc, level="warning")
         self._draft_text = ""
         self.banner.set_visible(False)
 
@@ -517,8 +518,8 @@ class CarpeEditor(Gtk.Box):
             self._draft_timer = None
         try:
             self.app.history.clear_draft(self.path)
-        except Exception:
-            pass
+        except Exception as exc:
+            diagnostics.report_exception("CarpeEditor.save", exc, level="warning")
         self._draft_text = ""
         self._update_title()
         self._update_status()
@@ -574,8 +575,8 @@ class CarpeEditor(Gtk.Box):
         self.banner.set_visible(False)
         try:
             self.app.history.clear_draft(self.path)
-        except Exception:
-            pass
+        except Exception as exc:
+            diagnostics.report_exception("CarpeEditor.reload", exc, level="warning")
         self._update_preview()
         self._update_title()
         self._update_status()
@@ -612,8 +613,10 @@ class CarpeEditor(Gtk.Box):
                 decision.ignore()
                 try:
                     Gio.AppInfo.launch_default_for_uri(uri, None)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    diagnostics.report_exception(
+                        "CarpeEditor._on_decide_policy", exc, level="debug"
+                    )
                 return True
         return False
 

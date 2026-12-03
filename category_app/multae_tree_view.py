@@ -24,6 +24,7 @@ from .multae_blocks import (
     parse_blocks,
 )
 from .multae_outline import MAX_LEVEL
+from . import diagnostics
 
 MAX_COMPARE_BLOCKS = 3
 
@@ -226,8 +227,8 @@ class _BlockList(Gtk.Box):
         if previous is not None:
             try:
                 previous.popdown()
-            except Exception:
-                pass
+            except Exception as exc:
+                diagnostics.report_exception("_BlockList._show_context", exc, level="debug")
         popover = Gtk.Popover()
         popover.set_parent(row)
         # Keep a strong reference; the Python wrapper would otherwise be

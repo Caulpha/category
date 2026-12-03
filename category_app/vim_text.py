@@ -14,6 +14,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 from .vim_constants import INSERT, NORMAL, VISUAL, VLINE  # noqa: E402
+from . import diagnostics
 
 
 class VimTextMixin:
@@ -417,8 +418,8 @@ class VimTextMixin:
             display = Gdk.Display.get_default()
             if display is not None:
                 display.get_clipboard().set(text)
-        except Exception:
-            pass
+        except Exception as exc:
+            diagnostics.report_exception("VimTextMixin._set_register", exc, level="debug")
 
     def _yank(self, start: Gtk.TextIter, end: Gtk.TextIter, *, linewise: bool) -> None:
         self._set_register(self.buffer.get_text(start, end, True), linewise)

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterable, Protocol, runtime_checkable
 
 from .commands import Command, CommandRegistry
+from . import diagnostics
 
 API_VERSION = 1
 API_REVISION = "1.2"
@@ -204,13 +205,20 @@ class PluginContext:
             try:
                 run()
             except Exception as exc:
+                diagnostics.report_exception(
+                    "PluginContext.register.guarded", exc, level="warning"
+                )
                 try:
                     self.host.notify(
                         f"插件命令失败（{self.plugin_name}）："
                         f"{type(exc).__name__}: {exc}"
                     )
-                except Exception:
-                    pass
+                except Exception as notify_exc:
+                    diagnostics.report_exception(
+                        "PluginContext.register.guarded.notify",
+                        notify_exc,
+                        level="debug",
+                    )
 
         if enabled is None:
             guarded_enabled = None
@@ -219,13 +227,20 @@ class PluginContext:
                 try:
                     return bool(enabled())
                 except Exception as exc:
+                    diagnostics.report_exception(
+                        "PluginContext.register.guarded_enabled", exc, level="warning"
+                    )
                     try:
                         self.host.notify(
                             f"插件命令状态检查失败（{self.plugin_name}）："
                             f"{type(exc).__name__}: {exc}"
                         )
-                    except Exception:
-                        pass
+                    except Exception as notify_exc:
+                        diagnostics.report_exception(
+                            "PluginContext.register.guarded_enabled.notify",
+                            notify_exc,
+                            level="debug",
+                        )
                     return False
 
         command = Command(

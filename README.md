@@ -169,6 +169,10 @@ python3 -m category_app.app --multae book.multae
 CATEGORY_DSN=postgresql://.../cat_test python3 tools/test_renumber.py
 ```
 
+## 诊断日志
+
+不改变流程、需要记录的 UI/后台边界异常会写入 `$XDG_STATE_HOME/category/category.log`（1 MB 轮转，保留 3 份），包含操作上下文和 traceback；可用 `CATEGORY_LOG_PATH` 指定其他路径。正常关闭窗口、WebKit 尚未加载时的求值失败等预期情况只记 debug，不打扰界面。
+
 ## 验收
 
 ```bash

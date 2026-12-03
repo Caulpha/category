@@ -18,6 +18,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk, Pango  # noqa: E402
 
 from . import actions, db, operations, semantic, service  # noqa: E402
+from . import diagnostics
 
 
 class DialogsMixin:
@@ -772,8 +773,10 @@ class DialogsMixin:
                 if data is not None:
                     file_row = data["file"]
                     base = (Path(file_row["root_key"]) / file_row["rel_path"]).parent
-            except Exception:
-                pass
+            except Exception as exc:
+                diagnostics.report_exception(
+                    "DialogsMixin._new_relation_target", exc, level="warning"
+                )
         self._form(
             "新建文件",
             [("文件名", "")],
@@ -892,8 +895,10 @@ class DialogsMixin:
                 )
             if row is not None:
                 rel_name = row["tag_name"]
-        except Exception:
-            pass
+        except Exception as exc:
+            diagnostics.report_exception(
+                "DialogsMixin._relation_instance_dialog", exc, level="warning"
+            )
         win = Gtk.Window(transient_for=self, modal=True, title="添加关系")
         win.set_default_size(500, -1)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)

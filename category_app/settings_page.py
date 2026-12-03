@@ -27,6 +27,7 @@ from . import (  # noqa: E402
     service,
 )
 from .search_model import SearchTree  # noqa: E402
+from . import diagnostics
 
 _DEFAULT_GRAPH_HIGHLIGHT = "#8b5cf6"
 _GRAPH_COLOR_PALETTE = ("#8b5cf6", "#0891b2", "#ea580c", "#16a34a", "#db2777")
@@ -1286,8 +1287,10 @@ class SettingsPageMixin:
             return False
         try:
             service.clear_graph_directory_cache()
-        except Exception:
-            pass
+        except Exception as exc:
+            diagnostics.report_exception(
+                "SettingsPageMixin._on_renumber_finished", exc, level="warning"
+            )
         # Old ids are gone.  Close content tabs so a stale tab cannot act on a
         # different object; settings itself stays open.
         while True:
@@ -1304,8 +1307,10 @@ class SettingsPageMixin:
             self._close_tab_now(index)
         try:
             semantic.prune(self.config, [], [])
-        except Exception:
-            pass
+        except Exception as exc:
+            diagnostics.report_exception(
+                "SettingsPageMixin._on_renumber_finished", exc, level="warning"
+            )
         self._invalidate_search_cache()
         self.refresh()
         self._refresh_clear_counts()

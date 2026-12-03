@@ -169,3 +169,13 @@ GUI 大模块按职责分层，新增功能不要重新堆回入口文件：
 ## 文件历史
 
 文件历史使用应用私有快照，不使用 git。每次成功保存前，把即将被覆盖的旧内容写入内容寻址快照；内容与最新一份相同时不重复记录。保留规则为“在最近 N 个版本内且年龄不超过 D 天”，但始终保留最新一份。快照目录权限 0700、文件权限 0600，清理时回收无引用 blob；未保存草稿单独存放，正常保存或关闭后删除。
+
+## 异常边界
+
+面向用户的操作允许在 UI 边界捕获 `Exception`，但静默 `pass` 不允许。UI、后台线程和插件调用的宽捕获必须：
+
+- 向用户展示可行动的错误，或
+- 调用 `category_app.diagnostics.report_exception(context, exc)` 留下带 traceback 的日志，或
+- 清理资源后重新抛出。
+
+`except Exception: pass` 只适用于明确的探测/关闭路径，并且必须改为显式窄异常；新增静默宽捕获会被 `tests/test_diagnostics.py` 拦截。日志写到 `$XDG_STATE_HOME/category/category.log`（1 MB，保留 3 份），可用 `CATEGORY_LOG_PATH` 覆盖。

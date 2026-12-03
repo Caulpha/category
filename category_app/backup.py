@@ -25,7 +25,7 @@ from typing import Callable, Sequence
 
 from psycopg.conninfo import conninfo_to_dict
 
-from . import db, history, semantic, service
+from . import db, diagnostics, history, semantic, service
 
 FORMAT_VERSION = 1
 MANIFEST_NAME = "manifest.json"
@@ -100,7 +100,8 @@ def _schema_versions() -> tuple[str, ...]:
                 conn,
                 "select version from category.schema_migrations order by version",
             )
-    except Exception:
+    except Exception as exc:
+        diagnostics.report_exception("backup._schema_versions", exc, level="warning")
         return ()
     return tuple(str(row.get("version", "")) for row in rows if row.get("version"))
 

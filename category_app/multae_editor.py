@@ -12,6 +12,7 @@ from gi.repository import Gdk, Gtk, GtkSource, Pango  # noqa: E402
 
 from .multae_preview import MultaePreview  # noqa: E402
 from .vim import VimEngine  # noqa: E402
+from . import diagnostics
 
 
 class MultaeEditorMixin:
@@ -323,8 +324,10 @@ class MultaeEditorMixin:
             config = self.app.config.data.setdefault("multae", {})
             config["auto_preview"] = self._auto_preview
             self.app.config.save()
-        except Exception:
-            pass
+        except Exception as exc:
+            diagnostics.report_exception(
+                "MultaeEditorMixin._on_auto_preview_toggled", exc, level="warning"
+            )
         controller = self._preview_controller
         if controller is None:
             return

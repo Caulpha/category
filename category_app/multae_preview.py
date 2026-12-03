@@ -18,6 +18,7 @@ gi.require_version("WebKit", "6.0")
 from gi.repository import GLib, Gtk, WebKit  # noqa: E402
 
 from .markdown_render import has_math, preview_font_px  # noqa: E402
+from . import diagnostics
 
 
 class MultaePreview:
@@ -177,8 +178,8 @@ class MultaePreview:
                 webview.evaluate_javascript(
                     script, -1, None, None, None, None, None
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                diagnostics.report_exception("MultaePreview.apply_font_size", exc, level="debug")
 
     def jump_to_heading(self, index: int, title: str) -> bool:
         if not self.ready or self.webview is None:

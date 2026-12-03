@@ -16,6 +16,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
 from . import actions, db, multae, operations, semantic, service  # noqa: E402
+from . import diagnostics
 
 
 def _with_default_format(raw: str, default_format: str) -> str:
@@ -144,8 +145,8 @@ class VirtualDirsMixin:
                     if item["score"] is None:
                         item["score"] = hit["score"]
                         item["why"] = "语义相似"
-            except Exception:
-                pass
+            except Exception as exc:
+                diagnostics.report_exception("VirtualDirsMixin._similar_tags", exc, level="warning")
         return sorted(found.values(), key=lambda item: (-(item["score"] or 0), item["tag_id"]))
 
     def _confirm_similar(
@@ -481,8 +482,10 @@ class VirtualDirsMixin:
             self.config.data["virtual_roots"] = roots
             try:
                 self.config.save()
-            except Exception:
-                pass
+            except Exception as exc:
+                diagnostics.report_exception(
+                    "VirtualDirsMixin._do_delete_virtual_tag", exc, level="warning"
+                )
         self._invalidate_search_cache()
         self.refresh()
         self.status.set_text(f"已删除标签：{entry['name']}")

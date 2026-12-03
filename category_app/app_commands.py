@@ -13,6 +13,7 @@ from gi.repository import Gdk, Gtk  # noqa: E402
 from . import config as cfg  # noqa: E402
 from .command_palette import CommandPalette  # noqa: E402
 from .commands import Command  # noqa: E402
+from . import diagnostics
 
 
 class CommandsMixin:
@@ -204,8 +205,10 @@ class CommandsMixin:
                 if callable(apply_size):
                     try:
                         apply_size(size)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        diagnostics.report_exception(
+                            "CommandsMixin._sync_preview_font_size", exc, level="debug"
+                        )
         alive: list[weakref.ReferenceType[Any]] = []
         for ref in getattr(self, "_tag_note_editors", ()):
             widget = ref()
@@ -216,8 +219,10 @@ class CommandsMixin:
             if callable(apply_size):
                 try:
                     apply_size(size)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    diagnostics.report_exception(
+                        "CommandsMixin._sync_preview_font_size", exc, level="debug"
+                    )
         self._tag_note_editors = alive
 
 

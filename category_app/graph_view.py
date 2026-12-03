@@ -27,6 +27,7 @@ gi.require_version("WebKit", "6.0")
 from gi.repository import Gdk, GLib, Gtk, Pango, WebKit  # noqa: E402
 
 from . import db, service  # noqa: E402
+from . import diagnostics
 
 _MAX_NODES = 24
 _MAX_EDGES = 60
@@ -351,8 +352,8 @@ class GraphView(Gtk.Box):
         )
         try:
             self._webview.evaluate_javascript(script, -1, None, None, None, None, None)
-        except Exception:
-            pass
+        except Exception as exc:
+            diagnostics.report_exception("GraphView._apply_highlights", exc, level="debug")
 
     def set_context(self, kind: str, entity_id: int) -> None:
         """Point the graph at a file or tag page."""

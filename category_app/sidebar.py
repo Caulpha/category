@@ -16,6 +16,7 @@ from gi.repository import Gdk, Gtk  # noqa: E402
 
 from . import db, service  # noqa: E402
 from .sidebar_rows import SidebarRowReconciler, entry_row_key  # noqa: E402
+from . import diagnostics
 
 
 class SidebarMixin:
@@ -184,8 +185,8 @@ class SidebarMixin:
                 tag = service.get_tag(conn, int(tag_id))
             if tag is not None:
                 name = tag["tag_name"]
-        except Exception:
-            pass
+        except Exception as exc:
+            diagnostics.report_exception("SidebarMixin._hide_graph_root", exc, level="warning")
         if not self.config.hide_graph_root(int(tag_id)):
             self.status.set_text(f"图根「{name}」已在隐藏列表中")
             return
