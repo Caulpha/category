@@ -9,6 +9,7 @@ from category_app.app import App, Window, WindowHost
 from category_app.app_detail import DetailSectionsMixin
 from category_app.app_host import WindowHost as HostModuleClass
 from category_app.app_selftest import AppSelfTestMixin
+from category_app.multae_editor import MultaeEditorMixin
 from category_app.multae_pool import MultaePoolMixin
 from category_app.multae_view import MultaeView
 from category_app.vim import INSERT, NORMAL, VISUAL, VimEngine
@@ -29,6 +30,7 @@ def test_extracted_mixins_are_in_the_mro() -> None:
     assert VimEngine._offset is VimTextMixin._offset
     assert issubclass(MultaeView, MultaePoolMixin)
     assert MultaeView._build_pool_card is MultaePoolMixin._build_pool_card
+    assert MultaeView._commit_title is MultaeEditorMixin._commit_title
     assert issubclass(App, AppSelfTestMixin)
     assert App._selftest is AppSelfTestMixin._selftest
     assert issubclass(Window, DetailSectionsMixin)
@@ -48,13 +50,14 @@ def test_large_modules_no_longer_own_extracted_responsibilities() -> None:
     assert "_selftest" not in _methods("category_app/app.py", "App")
     assert "_relation_type_section" not in _methods("category_app/app.py", "Window")
     assert "_build_pool_card" not in _methods("category_app/multae_view.py", "MultaeView")
+    assert "_commit_title" not in _methods("category_app/multae_view.py", "MultaeView")
     assert "_offset" not in _methods("category_app/vim.py", "VimEngine")
 
 
 def test_split_modules_stay_within_their_layer_budget() -> None:
     limits = {
         "category_app/app.py": 1500,
-        "category_app/multae_view.py": 2050,
+        "category_app/multae_view.py": 1750,
         "category_app/vim.py": 1150,
     }
     for path, limit in limits.items():

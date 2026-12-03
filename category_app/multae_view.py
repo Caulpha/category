@@ -55,6 +55,7 @@ from .multae_media import (
     _human_size,
     _kind_label,
 )  # noqa: E402
+from .multae_editor import MultaeEditorMixin  # noqa: E402
 from .multae_pool import MultaePoolMixin  # noqa: E402
 from .multae_proxy import ProxyMixin  # noqa: E402
 from .multae_save import MultaeSaveMixin  # noqa: E402
@@ -187,7 +188,14 @@ def _options_meta(options: dict[str, str]) -> str:
     return "|".join(f"{key}={value}" for key, value in options.items() if value)
 
 
-class MultaeView(MultaePoolMixin, MultaeHistoryMixin, MultaeSaveMixin, ProxyMixin, Gtk.Box):
+class MultaeView(
+    MultaeEditorMixin,
+    MultaePoolMixin,
+    MultaeHistoryMixin,
+    MultaeSaveMixin,
+    ProxyMixin,
+    Gtk.Box,
+):
     """One ``.multae`` document: one body editor plus its media pool."""
 
     def __init__(
@@ -496,291 +504,11 @@ class MultaeView(MultaePoolMixin, MultaeHistoryMixin, MultaeSaveMixin, ProxyMixi
         self._update_vim_status()
         self._apply_view_mode(self._view_mode)
 
-    def _build_editor_panel(self) -> Gtk.Widget:
-        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        panel.add_css_class("multae-panel")
-        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
-        head.add_css_class("multae-editor-head")
-        self._title_entry = Gtk.Entry()
-        self._title_entry.set_text(self.path.stem)
-        self._title_entry.set_position(0)
-        self._title_entry.set_placeholder_text("文档标题")
-        self._title_entry.set_hexpand(True)
-        self._title_entry.set_width_chars(10)
-        self._title_entry.add_css_class("multae-title-entry")
-        self._title_entry.set_tooltip_text(
-            "编辑文档标题；按 Enter 或离开输入框后重命名 .multae 文件"
-        )
-        self._title_entry.connect("activate", self._commit_title)
-        title_focus = Gtk.EventControllerFocus()
-        title_focus.connect("leave", self._commit_title)
-        self._title_entry.add_controller(title_focus)
-        head.append(self._title_entry)
-        suffix = Gtk.Label(label=self.path.suffix or ".multae", xalign=0)
-        suffix.add_css_class("multae-title-suffix")
-        head.append(suffix)
-        panel.append(head)
-
-        info = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        info.set_margin_start(10)
-        info.set_margin_end(10)
-        info.set_margin_bottom(4)
-        hint = Gtk.Label(
-            label="Ctrl+S 保存；在正文中输入 {{multae:N}}，或点击下方资源池插入",
-            xalign=0,
-        )
-        hint.add_css_class("multae-hint")
-        hint.set_hexpand(True)
-        hint.set_ellipsize(Pango.EllipsizeMode.END)
-        info.append(hint)
-        self._format_label = Gtk.Label(xalign=1)
-        self._format_label.add_css_class("multae-sub")
-        self._format_label.set_halign(Gtk.Align.END)
-        info.append(self._format_label)
-        panel.append(info)
-
-        buffer = GtkSource.Buffer()
-        language = GtkSource.LanguageManager.get_default().get_language("markdown")
-        if language is not None:
-            buffer.set_language(language)
-            buffer.set_highlight_syntax(True)
-        self._recent_tag = buffer.create_tag("multae-recent")
-        self._recent_tag.set_property("background", "rgba(126,190,255,0.30)")
-        valid = buffer.create_tag("multae-token-valid")
-        valid.set_property("foreground", "#176b32")
-        valid.set_property("weight", Pango.Weight.BOLD)
-        invalid = buffer.create_tag("multae-token-invalid")
-        invalid.set_property("foreground", "#b3261e")
-        invalid.set_property("weight", Pango.Weight.BOLD)
-        try:
-            invalid.set_property("underline", Pango.Underline.ERROR)
-        except Exception:
-            invalid.set_property("underline", Pango.Underline.SINGLE)
-
-        view = GtkSource.View(buffer=buffer)
-        view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        view.set_show_line_numbers(True)
-        view.set_left_margin(8)
-        view.set_right_margin(12)
-        view.set_top_margin(6)
-        view.set_bottom_margin(8)
-        view.set_hexpand(True)
-        view.set_vexpand(True)
-        view.set_has_tooltip(True)
-        view.connect("query-tooltip", self._on_query_tooltip)
-        self._text_view = view
-        self._source_buffer = buffer
-        scroller = Gtk.ScrolledWindow()
-        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        scroller.set_child(view)
-        scroller.set_vexpand(True)
-        scroller.set_min_content_width(360)
-        panel.append(scroller)
-
-        buffer.connect("changed", self._on_body_changed)
-        buffer.connect("notify::cursor-position", self._on_cursor_moved)
-        buffer.connect("insert-text", self._on_insert_text)
-        key = Gtk.EventControllerKey()
-        key.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        key.connect("key-pressed", self._on_key)
-        view.add_controller(key)
-        target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
-        target.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        target.connect("drop", self._on_drop_files)
-        view.add_controller(target)
-        if getattr(self.app.config, "vim_mode", False):
-            self._vim = VimEngine(
-                view,
-                on_status=self._update_vim_status,
-                on_save=self._save_text,
-                on_quit=self._request_close,
-                on_force_quit=self._force_close,
-                on_reload=lambda force=False: self.reload_if_changed(force=force),
-                clipboard=bool(getattr(self.app.config, "vim_clipboard", False)),
-            )
-            self._update_vim_status()
-        return panel
-
-    def _reset_title_entry(self) -> None:
-        if self._title_entry is not None:
-            self._title_entry.set_text(self.path.stem)
-            self._title_entry.set_position(0)
 
     def set_document_path(self, path: Path | str) -> None:
         """Follow an external rename without triggering another file move."""
         self.path = Path(path).expanduser().resolve(strict=False)
         self._reset_title_entry()
-
-    def _title_error(self, message: str) -> None:
-        self._reset_title_entry()
-        self._set_status(message)
-
-    def _commit_title(self, *_args) -> None:
-        """Rename the .multae file when the inline title entry changes."""
-        if self._renaming_title or self._title_entry is None:
-            return
-        raw = self._title_entry.get_text().strip()
-        suffix = self.path.suffix or ".multae"
-        if suffix and raw.endswith(suffix):
-            raw = raw[: -len(suffix)].rstrip()
-        if not raw:
-            self._title_error("标题不能为空")
-            return
-        if raw in {".", ".."} or any(char in raw for char in ("/", "\\", "\x00")):
-            self._title_error("标题不能包含路径分隔符")
-            return
-        if raw == self.path.stem:
-            self._reset_title_entry()
-            return
-        old_path = self.path
-        new_path = old_path.with_name(raw + suffix)
-        if new_path.exists() and new_path != old_path:
-            self._title_error(f"已存在同名文件：{new_path.name}")
-            return
-        if not old_path.exists():
-            self._title_error(f"文件不存在：{old_path}")
-            return
-        self._renaming_title = True
-        try:
-            try:
-                old_path.rename(new_path)
-            except OSError as exc:
-                self._title_error(f"重命名失败：{exc}")
-                return
-            if self.session.file_id is not None:
-                try:
-                    from . import operations
-
-                    targets = self.app._registration_targets(new_path)
-                    if targets:
-                        root, rel_path = targets[0]
-                        operations.move_file(
-                            self.session.file_id,
-                            new_name=new_path.name,
-                            root_key=root,
-                            rel_path=rel_path,
-                        )
-                except Exception as exc:
-                    try:
-                        new_path.rename(old_path)
-                    except OSError:
-                        pass
-                    self._title_error(f"重命名失败：{exc}")
-                    return
-            self.path = new_path
-            if self.on_path_changed is not None:
-                self.on_path_changed(new_path)
-            if self.on_title_changed is not None:
-                self.on_title_changed(self.tab_title())
-            self._reset_title_entry()
-            self._set_status(f"已重命名为「{new_path.name}」")
-        finally:
-            self._renaming_title = False
-
-    def _toggle_editor_expanded(self) -> None:
-        """Show the editor beside the preview, or fold it away."""
-        if self._paned is None or self._editor_panel is None:
-            return
-        expanded = not self._editor_expanded
-        if not expanded:
-            self._remember_split()
-        if not expanded and not self._preview_expanded:
-            self._preview_expanded = True
-        self._editor_expanded = expanded
-        self._apply_pane_state(focus_editor=expanded)
-
-    def _toggle_preview_expanded(self) -> None:
-        """Show the preview beside the editor, or fold it away."""
-        if self._paned is None or self._preview_panel is None:
-            return
-        expanded = not self._preview_expanded
-        if not expanded:
-            self._remember_split()
-        focus_editor = False
-        if not expanded and not self._editor_expanded:
-            self._editor_expanded = True
-            focus_editor = True
-        self._preview_expanded = expanded
-        self._apply_pane_state(focus_editor=focus_editor)
-
-    def _remember_split(self) -> None:
-        if self._paned is None or not self._editor_expanded or not self._preview_expanded:
-            return
-        position = self._paned.get_position()
-        if position > 0:
-            self._split_position = position
-
-    def _apply_pane_state(self, *, focus_editor: bool = False) -> None:
-        if (
-            self._paned is None
-            or self._editor_panel is None
-            or self._preview_panel is None
-        ):
-            return
-        if self._editor_expanded and self._preview_expanded:
-            if self._split_position > 0:
-                self._paned.set_position(self._split_position)
-        self._editor_panel.set_visible(self._editor_expanded)
-        self._preview_panel.set_visible(self._preview_expanded)
-        if self._expand_button is not None:
-            self._expand_button.set_label(
-                "收起编辑" if self._editor_expanded else "展开编辑"
-            )
-            self._expand_button.set_tooltip_text(
-                "隐藏正文编辑区" if self._editor_expanded else "显示正文编辑区"
-            )
-        if self._preview_button is not None:
-            self._preview_button.set_label(
-                "收起预览" if self._preview_expanded else "展开预览"
-            )
-            self._preview_button.set_tooltip_text(
-                "隐藏预览区" if self._preview_expanded else "显示预览区"
-            )
-        if getattr(self.app.config, "vim_mode", False):
-            self._vim_status.set_visible(self._editor_expanded)
-        if focus_editor and self._text_view is not None:
-            self._text_view.grab_focus()
-
-    def _build_preview_panel(self) -> Gtk.Widget:
-        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        panel.add_css_class("multae-panel")
-        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        head.add_css_class("multae-editor-head")
-        title = Gtk.Label(label="预览", xalign=0)
-        title.add_css_class("multae-title")
-        head.append(title)
-        self._preview_hint = Gtk.Label(xalign=1)
-        self._preview_hint.add_css_class("multae-sub")
-        self._preview_hint.set_hexpand(True)
-        head.append(self._preview_hint)
-        panel.append(head)
-        self._preview_container = Gtk.Overlay()
-        self._preview_container.set_hexpand(True)
-        self._preview_container.set_vexpand(True)
-        base = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        base.set_hexpand(True)
-        base.set_vexpand(True)
-        self._preview_container.set_child(base)
-        self._preview_controller = MultaePreview(
-            self._preview_container,
-            make_webview=self._make_preview,
-            current_text=self._buffer_text,
-            render_page=self._render_text,
-            render_body=self._render_body_text,
-            font_size=lambda: self.app.config.font_size,
-            auto_preview=lambda: self._auto_preview,
-            on_state_changed=self._update_preview_controls,
-            on_ready=self._apply_pending_outline_jump,
-        )
-        self._preview_controller.attach()
-        scroller = Gtk.ScrolledWindow()
-        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        scroller.set_child(self._preview_container)
-        scroller.set_hexpand(True)
-        scroller.set_vexpand(True)
-        scroller.set_min_content_width(320)
-        panel.append(scroller)
-        return panel
 
 
     @staticmethod
@@ -1725,45 +1453,6 @@ class MultaeView(MultaePoolMixin, MultaeHistoryMixin, MultaeSaveMixin, ProxyMixi
         if self._preview_controller is not None:
             self._preview_controller.refresh()
 
-    def apply_preview_font_size(self, font_size: int | None = None) -> None:
-        """Update the rendered Markdown without reloading the whole document."""
-        if font_size is None:
-            font_size = self.app.config.font_size
-        if self._tree_view is not None:
-            self._tree_view.set_font_size(font_size)
-        if self._preview_controller is not None:
-            self._preview_controller.apply_font_size(font_size)
-
-    def _on_auto_preview_toggled(self, button) -> None:
-        self._auto_preview = bool(button.get_active())
-        try:
-            config = self.app.config.data.setdefault("multae", {})
-            config["auto_preview"] = self._auto_preview
-            self.app.config.save()
-        except Exception:
-            pass
-        controller = self._preview_controller
-        if controller is None:
-            return
-        if self._auto_preview:
-            controller.refresh()
-        else:
-            controller.cancel()
-            text = self._buffer_text() if self._source_buffer is not None else ""
-            controller.set_stale(text != controller.text)
-
-    def _update_preview_controls(self) -> None:
-        stale = bool(self._preview_controller and self._preview_controller.stale)
-        if self._refresh_button is not None:
-            self._refresh_button.set_sensitive(stale)
-            if stale:
-                self._refresh_button.add_css_class("suggested-action")
-            else:
-                self._refresh_button.remove_css_class("suggested-action")
-        if self._preview_hint is not None:
-            self._preview_hint.set_text(
-                "内容已变更，点击刷新" if stale else "已同步"
-            )
 
     # -- embed interactions -------------------------------------------
     def _update_embed_metadata(
