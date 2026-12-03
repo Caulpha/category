@@ -13,7 +13,6 @@ from pathlib import Path
 import gi
 
 gi.require_version("Gtk", "4.0")
-gi.require_version("GtkSource", "5")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 from . import actions, config as cfg, db, search_results, service  # noqa: E402

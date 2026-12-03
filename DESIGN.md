@@ -143,6 +143,14 @@ Window 的可变界面状态集中在 `category_app/workspace.py` 的 `Workspace
 
 整页结果布局收在 `category_app/search_result_page.py` 的 `SearchResultView.render(host, ...)`：它只依赖页面传下来的快照、回调和 `host` 动作，负责批量栏、文件/标签区、关系区和状态行。`SearchPageMixin._render_search_results()` 只剩一行委托。
 
+
+GUI 大模块按职责分层，新增功能不要重新堆回入口文件：
+
+- `category_app/vim.py` 只保留模式状态机、搜索/命令处理和 visual 交互；`vim_text.py` 的 `VimTextMixin` 负责 buffer 原语、移动和操作符。模式常量在 `vim_constants.py`，`vim.py` 继续 re-export。
+- `category_app/multae_view.py` 只保留文档/编辑器/预览编排；`multae_pool.py` 的 `MultaePoolMixin` 负责资源池、media/category token 和池卡片。保存、历史、代理仍分别由 `multae_save.py`、`multae_history.py`、`multae_proxy.py` 承担。
+- `category_app/app.py` 只保留 `Window` 与 `App` 的启动/窗口编排；插件窄适配器在 `app_host.py`，`--selftest` 编排在 `app_selftest.py` 的 `AppSelfTestMixin`。插件 API 不得直接依赖 GTK Window。
+- `tests/test_module_layers.py` 固定这些继承边界和文件行数预算；改动分层时同步更新该测试，而不是把职责重新塞回巨型类。
+
 ## 7. 页面与状态（清单）
 
 | 页面 | 状态 |
