@@ -6,7 +6,9 @@ import ast
 from pathlib import Path
 
 from category_app.app import App, Window, WindowHost
+from category_app.app_commands import CommandsMixin
 from category_app.app_detail import DetailSectionsMixin
+from category_app.app_plugins import PluginPagesMixin
 from category_app.app_host import WindowHost as HostModuleClass
 from category_app.app_selftest import AppSelfTestMixin
 from category_app.multae_editor import MultaeEditorMixin
@@ -34,6 +36,10 @@ def test_extracted_mixins_are_in_the_mro() -> None:
     assert issubclass(App, AppSelfTestMixin)
     assert App._selftest is AppSelfTestMixin._selftest
     assert issubclass(Window, DetailSectionsMixin)
+    assert issubclass(Window, CommandsMixin)
+    assert issubclass(Window, PluginPagesMixin)
+    assert Window._register_commands is CommandsMixin._register_commands
+    assert Window._open_plugin_page is PluginPagesMixin._open_plugin_page
     assert Window._relation_type_section is DetailSectionsMixin._relation_type_section
 
 
@@ -49,6 +55,8 @@ def test_large_modules_no_longer_own_extracted_responsibilities() -> None:
     assert "class WindowHost" not in (ROOT / "category_app/app.py").read_text(encoding="utf-8")
     assert "_selftest" not in _methods("category_app/app.py", "App")
     assert "_relation_type_section" not in _methods("category_app/app.py", "Window")
+    assert "_register_commands" not in _methods("category_app/app.py", "Window")
+    assert "_open_plugin_page" not in _methods("category_app/app.py", "Window")
     assert "_build_pool_card" not in _methods("category_app/multae_view.py", "MultaeView")
     assert "_commit_title" not in _methods("category_app/multae_view.py", "MultaeView")
     assert "_offset" not in _methods("category_app/vim.py", "VimEngine")
@@ -56,7 +64,7 @@ def test_large_modules_no_longer_own_extracted_responsibilities() -> None:
 
 def test_split_modules_stay_within_their_layer_budget() -> None:
     limits = {
-        "category_app/app.py": 1500,
+        "category_app/app.py": 1150,
         "category_app/multae_view.py": 1750,
         "category_app/vim.py": 1150,
     }

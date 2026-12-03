@@ -16,7 +16,7 @@ import threading
 import time
 import weakref
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 _TYPELIB_DIR = Path(__file__).resolve().parent / "vendor" / "girepository-1.0"
 if _TYPELIB_DIR.is_dir():
@@ -31,14 +31,15 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib, Gio, Gdk, GObject, Pango  # noqa: E402
 
 from . import config as cfg  # noqa: E402
-from .app_host import WindowHost  # noqa: E402
 from .app_selftest import AppSelfTestMixin  # noqa: E402
+from .app_commands import CommandsMixin  # noqa: E402
+from .app_host import WindowHost  # noqa: E402,F401
 from .app_detail import DetailSectionsMixin  # noqa: E402
+from .app_plugins import PluginPagesMixin  # noqa: E402
 from .import_ui import ImportMixin  # noqa: E402
 from . import actions, backup, db, history, notes, openers, operations, search_results, semantic, service  # noqa: E402
-from . import notes_plugin  # noqa: E402
 from .command_palette import CommandPalette  # noqa: E402
-from .commands import Command, CommandRegistry  # noqa: E402
+from .commands import CommandRegistry  # noqa: E402
 from .dialogs import DialogsMixin  # noqa: E402
 from .menus import MenusMixin  # noqa: E402
 from .migrate import apply_migrations  # noqa: E402
@@ -56,7 +57,7 @@ from .workspace import WorkspaceState  # noqa: E402
 from .sidebar import SidebarMixin  # noqa: E402
 from .tabs import TabsMixin  # noqa: E402
 from .virtual_dirs import VirtualDirsMixin  # noqa: E402
-from .plugin_api import PageContext, PageSpec, PluginManager  # noqa: E402
+from .plugin_api import PluginManager  # noqa: E402
 from .settings_page import SettingsPageMixin  # noqa: E402
 
 GLib.set_prgname("category")
@@ -65,6 +66,8 @@ APP_ID = os.environ.get("CATEGORY_GUI_APP_ID", "local.category.dev")
 
 
 class Window(
+    CommandsMixin,
+    PluginPagesMixin,
     DetailSectionsMixin,
     ShellMixin,
     VirtualDirsMixin,
@@ -175,321 +178,7 @@ class Window(
         self.workspace.current_tab = value
 
     # -- 应用快捷键 ---------------------------------------------------
-    def _shortcut_matches(self, action: str, keyval: int, state: int) -> bool:
-        shortcuts = self.config.data.get("shortcuts", {})
-        raw = shortcuts.get(action) if isinstance(shortcuts, dict) else None
-        if not isinstance(raw, str) or not raw.strip():
-            return False
-        valid, key, mods = Gtk.accelerator_parse(raw.strip())
-        if not valid or key == 0:
-            return False
-        return key == keyval and mods == (state & Gtk.accelerator_get_default_mod_mask())
 
-    def _register_commands(self) -> None:
-        self._commands.add(
-            Command(
-                "command_palette",
-                "打开命令面板",
-                self._toggle_command_palette,
-                "command_palette",
-                "搜索并执行应用命令",
-            )
-        )
-        self._commands.add(
-            Command(
-                "font_increase",
-                "增大字体",
-                lambda: self._adjust_font_size(1),
-                None,
-                "快捷键 Ctrl++ / Ctrl+=",
-            )
-        )
-        self._commands.add(
-            Command(
-                "font_decrease",
-                "缩小字体",
-                lambda: self._adjust_font_size(-1),
-                None,
-                "快捷键 Ctrl+-",
-            )
-        )
-        self._commands.add(
-            Command(
-                "refresh_page",
-                "刷新当前标签页",
-                self._refresh_current_tab,
-                "refresh_page",
-                "重新读取当前页面",
-            )
-        )
-        self._commands.add(
-            Command(
-                "toggle_editor",
-                "收起/展开编辑页",
-                self._toggle_current_editor,
-                "toggle_editor",
-                "切换当前文档的编辑区",
-            )
-        )
-        self._commands.add(
-            Command(
-                "toggle_preview",
-                "收起/展开预览",
-                self._toggle_current_preview,
-                "toggle_preview",
-                "切换当前文档的预览区",
-            )
-        )
-        self._commands.add(Command("save_current", "保存当前文档", self._save_current, detail="保存当前编辑器或 .multae"))
-        self._commands.add(Command("new_file", "新建文件", self._new_file, detail="在当前目录创建文件"))
-        self._commands.add(Command("add_file", "加入文件…", self._add_file_from_disk, detail="复制到默认文件库并登记"))
-        self._commands.add(Command("new_dir", "新建目录", self._new_dir, detail="在当前目录创建目录"))
-        self._commands.add(Command("import_file", "导入文件…", self._import_dialog, detail="PDF 等文档"))
-        self._commands.add(Command("open_settings", "打开设置", self._settings, detail="应用设置"))
-        self._commands.add(Command("restore_graph_roots", "恢复已隐藏的图目录根", self._restore_graph_roots, detail="图目录"))
-        self._commands.add(Command("focus_search", "聚焦搜索", self._focus_search, detail="切换到搜索页"))
-        self._commands.add(Command("toggle_left", "收起/展开左栏", self._toggle_left, "toggle_left", "目录侧栏"))
-        self._commands.add(Command("toggle_right", "收起/展开右栏", self._toggle_right_command, "toggle_right", "详情侧栏"))
-
-    def load_plugins(self) -> None:
-        """Activate installed plugins once, after the window exists."""
-        if self._plugins_loaded:
-            return
-        self._plugins_loaded = True
-        loaded, failures = self._plugin_manager.load(
-            WindowHost(self), builtins=[notes_plugin]
-        )
-        for spec in self._plugin_manager.pages.all():
-            command_id = f"plugin_page:{spec.ident}"
-            if self._commands.get(command_id) is None:
-                self._commands.add(
-                    Command(
-                        command_id,
-                        f"打开插件页面：{spec.title}",
-                        lambda sid=spec.ident: self._open_plugin_page(sid),
-                        detail="插件页面",
-                    )
-                )
-        if failures:
-            detail = "；".join(f"{item.name}: {item.error}" for item in failures)
-            self.status.set_text(f"插件加载失败（{len(failures)}）：{detail}")
-        elif loaded:
-            self.status.set_text(f"已加载 {len(loaded)} 个插件")
-        self.refresh_plugin_pages()
-
-    def _build_plugin_page(
-        self, page_id: str
-    ) -> tuple[PageSpec, Gtk.Widget, Callable[[], Gtk.Widget] | None] | None:
-        spec = self._plugin_manager.pages.get(str(page_id))
-        if spec is None:
-            self.status.set_text(f"插件页面不存在：{page_id}")
-            return None
-        try:
-            result = spec.factory(PageContext(spec.plugin_name, WindowHost(self)))
-        except Exception as exc:
-            self._error(f"打开插件页面失败：{exc}")
-            return None
-        side = None
-        page = result
-        if isinstance(result, tuple) and len(result) == 2:
-            page, side = result
-        if not isinstance(page, Gtk.Widget):
-            self._error("插件页面工厂必须返回 Gtk.Widget 或 (Gtk.Widget, side_factory)")
-            return None
-        return spec, page, side
-
-    def _plugin_refresh(self, page_id: str):
-        return lambda: self._refresh_plugin_page(page_id)
-
-    def _open_plugin_page(self, page_id: str) -> bool:
-        built = self._build_plugin_page(page_id)
-        if built is None:
-            return False
-        spec, page, side = built
-        self._new_tab(
-            spec.title,
-            f"plugin:{spec.ident}",
-            page,
-            side=side,
-            on_refresh=self._plugin_refresh(spec.ident),
-            on_close=spec.on_close,
-            plugin_page=spec.ident,
-        )
-        return True
-
-    def _refresh_plugin_page(self, page_id: str) -> bool:
-        built = self._build_plugin_page(page_id)
-        if built is None:
-            return False
-        spec, page, side = built
-        self._replace_current(
-            spec.title,
-            f"plugin:{spec.ident}",
-            page,
-            record=False,
-            side=side,
-            on_refresh=self._plugin_refresh(spec.ident),
-            on_close=spec.on_close,
-            plugin_page=spec.ident,
-        )
-        self.status.set_text("已刷新插件页面")
-        return True
-
-    def _execute_command(self, ident: str) -> bool:
-        command = self._commands.get(ident)
-        if command is None:
-            return False
-        if not command.is_enabled():
-            self.status.set_text(f"命令不可用：{command.title}")
-            return True
-        command.run()
-        return True
-
-    def _toggle_command_palette(self) -> None:
-        if self._command_palette is not None:
-            palette = self._command_palette
-            self._command_palette = None
-            palette.destroy()
-            return
-        shortcuts = self.config.data.get("shortcuts", {})
-        palette = CommandPalette(
-            self,
-            [command for command in self._commands.all() if command.is_enabled()],
-            shortcuts if isinstance(shortcuts, dict) else {},
-        )
-        self._command_palette = palette
-        palette.connect(
-            "destroy",
-            lambda p: setattr(self, "_command_palette", None)
-            if self._command_palette is p
-            else None,
-        )
-        palette.present()
-
-    def _toggle_current_editor(self) -> None:
-        tab = self.workspace.current()
-        if tab is None:
-            self.status.set_text("当前没有可折叠的编辑页")
-            return
-        editor = tab.get("editor")
-        if editor is not None:
-            editor._toggle_source()
-        elif tab.get("multae") is not None:
-            tab["multae"]._toggle_editor_expanded()
-        else:
-            self.status.set_text("当前标签页没有可折叠的编辑页")
-
-    def _toggle_current_preview(self) -> None:
-        tab = self.workspace.current()
-        if tab is None:
-            self.status.set_text("当前没有可折叠的预览页")
-            return
-        editor = tab.get("editor")
-        if editor is not None:
-            editor._toggle_preview()
-            return
-        multae_view = tab.get("multae")
-        if multae_view is not None:
-            if getattr(multae_view, "_view_mode", "") == "tree":
-                self.status.set_text("Tree 模式没有可收起的预览")
-                return
-            multae_view._toggle_preview_expanded()
-            return
-        self.status.set_text("当前标签页没有可折叠的预览页")
-
-    def _save_current(self) -> None:
-        tab = self.workspace.current()
-        if tab is None:
-            self.status.set_text("当前没有可保存的文档")
-            return
-        editor = tab.get("editor")
-        if editor is not None:
-            editor.save()
-            return
-        multae_view = tab.get("multae")
-        if multae_view is not None:
-            multae_view._save_text()
-            return
-        self.status.set_text("当前标签页没有可保存的文档")
-
-    def _focus_search(self) -> None:
-        self._switch_left("search")
-        self.search_entry.grab_focus()
-
-    def _toggle_right_command(self) -> None:
-        self.btn_right.set_active(not self.btn_right.get_active())
-
-    def _apply_font_size(self) -> None:
-        provider = getattr(self, "_font_provider", None)
-        if provider is None:
-            return
-        provider.load_from_string(f"* {{ font-size: {self.config.font_size}pt; }}")
-        self._sync_preview_font_size()
-
-    def _sync_preview_font_size(self) -> None:
-        """Keep rendered Markdown previews in step with the UI setting."""
-        size = self.config.font_size
-        for tab in getattr(self, "tabs", ()):
-            for key in ("multae", "editor"):
-                view = tab.get(key)
-                apply_size = getattr(view, "apply_preview_font_size", None)
-                if callable(apply_size):
-                    try:
-                        apply_size(size)
-                    except Exception:
-                        pass
-        alive: list[weakref.ReferenceType[Any]] = []
-        for ref in getattr(self, "_tag_note_editors", ()):
-            widget = ref()
-            if widget is None:
-                continue
-            alive.append(ref)
-            apply_size = getattr(widget, "apply_preview_font_size", None)
-            if callable(apply_size):
-                try:
-                    apply_size(size)
-                except Exception:
-                    pass
-        self._tag_note_editors = alive
-
-    def _adjust_font_size(self, delta: int) -> None:
-        current = self.config.font_size
-        size = max(cfg.FONT_SIZE_MIN, min(cfg.FONT_SIZE_MAX, current + delta))
-        if size == current:
-            self.status.set_text(f"字体大小已到边界：{size}")
-            return
-        self.config.font_size = size
-        self._apply_font_size()
-        try:
-            self.config.save()
-        except Exception as exc:
-            self.status.set_text(f"字体已调整，但保存配置失败：{exc}")
-            return
-        self.status.set_text(f"字体大小：{size}")
-
-    def _on_app_shortcut(self, _controller, keyval: int, _keycode: int, state: int) -> bool:
-        if keyval == Gdk.KEY_Escape and self.result_batch.mode:
-            self._exit_result_batch_mode()
-            return True
-        if keyval == Gdk.KEY_Escape and self.tree_batch.mode:
-            self._exit_tree_batch_mode()
-            return True
-        if state & Gdk.ModifierType.CONTROL_MASK:
-            if keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
-                self._adjust_font_size(1)
-                return True
-            if keyval in (Gdk.KEY_minus, Gdk.KEY_underscore, Gdk.KEY_KP_Subtract):
-                self._adjust_font_size(-1)
-                return True
-        for command in self._commands.with_shortcuts():
-            if command.shortcut_key and self._shortcut_matches(command.shortcut_key, keyval, state):
-                self._execute_command(command.ident)
-                return True
-        return False
-
-    def _run_shortcut(self, action: str) -> None:
-        """Compatibility wrapper for callers that still use action ids."""
-        self._execute_command(action)
 
     # -- 标题栏 -------------------------------------------------------
     def _section_row(self, text: str, depth: int, key: str | None = None, on_add=None, on_new=None) -> None:
