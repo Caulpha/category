@@ -148,7 +148,7 @@ GUI 大模块按职责分层，新增功能不要重新堆回入口文件：
 
 - `category_app/vim.py` 只保留模式状态机、搜索/命令处理和 visual 交互；`vim_text.py` 的 `VimTextMixin` 负责 buffer 原语、移动和操作符。模式常量在 `vim_constants.py`，`vim.py` 继续 re-export。
 - `category_app/multae_view.py` 只保留文档/编辑器/预览编排；`multae_pool.py` 的 `MultaePoolMixin` 负责资源池、media/category token 和池卡片。保存、历史、代理仍分别由 `multae_save.py`、`multae_history.py`、`multae_proxy.py` 承担。
-- `category_app/app.py` 只保留 `Window` 与 `App` 的启动/窗口编排；命令/快捷键/字体在 `app_commands.py` 的 `CommandsMixin`，插件页面在 `app_plugins.py` 的 `PluginPagesMixin`，右栏详情构造在 `app_detail.py` 的 `DetailSectionsMixin`，插件窄适配器在 `app_host.py`，`--selftest` 编排在 `app_selftest.py` 的 `AppSelfTestMixin`。插件 API 不得直接依赖 GTK Window。
+- `category_app/app.py` 只保留 `Window` 与 `App` 的启动/窗口编排；内容页构造、重命名与引用扫描在 `app_content.py` 的 `ContentActionsMixin`，命令/快捷键/字体在 `app_commands.py` 的 `CommandsMixin`，插件页面在 `app_plugins.py` 的 `PluginPagesMixin`，右栏详情构造在 `app_detail.py` 的 `DetailSectionsMixin`，插件窄适配器在 `app_host.py`，`--selftest` 编排在 `app_selftest.py` 的 `AppSelfTestMixin`。插件 API 不得直接依赖 GTK Window。
 - `tests/test_module_layers.py` 固定这些继承边界和文件行数预算；改动分层时同步更新该测试，而不是把职责重新塞回巨型类。
 
 ## 7. 页面与状态（清单）

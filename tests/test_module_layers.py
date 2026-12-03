@@ -7,6 +7,7 @@ from pathlib import Path
 
 from category_app.app import App, Window, WindowHost
 from category_app.app_commands import CommandsMixin
+from category_app.app_content import ContentActionsMixin
 from category_app.app_detail import DetailSectionsMixin
 from category_app.app_plugins import PluginPagesMixin
 from category_app.app_host import WindowHost as HostModuleClass
@@ -37,8 +38,10 @@ def test_extracted_mixins_are_in_the_mro() -> None:
     assert App._selftest is AppSelfTestMixin._selftest
     assert issubclass(Window, DetailSectionsMixin)
     assert issubclass(Window, CommandsMixin)
+    assert issubclass(Window, ContentActionsMixin)
     assert issubclass(Window, PluginPagesMixin)
     assert Window._register_commands is CommandsMixin._register_commands
+    assert Window._refresh_tab_titles is ContentActionsMixin._refresh_tab_titles
     assert Window._open_plugin_page is PluginPagesMixin._open_plugin_page
     assert Window._relation_type_section is DetailSectionsMixin._relation_type_section
 
@@ -56,6 +59,7 @@ def test_large_modules_no_longer_own_extracted_responsibilities() -> None:
     assert "_selftest" not in _methods("category_app/app.py", "App")
     assert "_relation_type_section" not in _methods("category_app/app.py", "Window")
     assert "_register_commands" not in _methods("category_app/app.py", "Window")
+    assert "_refresh_tab_titles" not in _methods("category_app/app.py", "Window")
     assert "_open_plugin_page" not in _methods("category_app/app.py", "Window")
     assert "_build_pool_card" not in _methods("category_app/multae_view.py", "MultaeView")
     assert "_commit_title" not in _methods("category_app/multae_view.py", "MultaeView")
@@ -64,7 +68,7 @@ def test_large_modules_no_longer_own_extracted_responsibilities() -> None:
 
 def test_split_modules_stay_within_their_layer_budget() -> None:
     limits = {
-        "category_app/app.py": 1150,
+        "category_app/app.py": 800,
         "category_app/multae_view.py": 1750,
         "category_app/vim.py": 1150,
     }
