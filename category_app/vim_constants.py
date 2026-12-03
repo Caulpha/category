@@ -1,0 +1,7 @@
+"""Vim 模式常量，供引擎与底层操作层共享。"""
+
+NORMAL = "NORMAL"
+INSERT = "INSERT"
+VISUAL = "VISUAL"
+VLINE = "VLINE"
+COMMAND = "COMMAND"
