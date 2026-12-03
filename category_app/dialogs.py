@@ -9,6 +9,7 @@ page's widgets.
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 from typing import Any, Callable
 
 import gi
@@ -670,6 +671,36 @@ class DialogsMixin:
         }
         return win
 
+    def _new_relation_target(self, kind: str, field, self_id: int) -> None:
+        """Create a tag/file without leaving the quick relation dialog."""
+        if kind == "tag":
+            self._tag_create_dialog(
+                on_created=lambda tag_id, name: self._select_candidate(
+                    field, tag_id, name
+                ),
+            )
+            return
+        base = service.DEFAULT_DIR
+        try:
+            with db.connect() as conn:
+                data = service.file_page(conn, int(self_id))
+            if data is not None:
+                file_row = data["file"]
+                base = (Path(file_row["root_key"]) / file_row["rel_path"]).parent
+        except Exception:
+            pass
+        self._form(
+            "新建文件",
+            [("文件名", "")],
+            lambda values: self._create_file(
+                base,
+                values["文件名"],
+                on_created=lambda file_id, name: self._select_candidate(
+                    field, file_id, name
+                ),
+            ),
+        )
+
     def _quick_relation_dialog(
         self, kind: str, self_id: int, *, outgoing: bool
     ) -> None:
@@ -691,10 +722,20 @@ class DialogsMixin:
         box.append(Gtk.Label(label="关系标签", xalign=0))
         box.append(rel)
         box.append(Gtk.Label(label=f"目标{noun}", xalign=0))
-        box.append(target)
+        target_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        target.set_hexpand(True)
+        new_target = Gtk.Button(label=f"新建{noun}")
+        new_target.set_tooltip_text(f"新建{noun}并作为本次关系的目标")
+        new_target.connect(
+            "clicked", lambda _b: self._new_relation_target(kind, target, self_id)
+        )
+        target_row.append(target)
+        target_row.append(new_target)
+        box.append(target_row)
         hint = Gtk.Label(
             label=(
-                "关系标签可输入新名称；目标必须从候选中选择。"
+                f"关系标签可输入新名称；目标必须从{noun}候选中选择，"
+                f"也可点「新建{noun}」直接创建。"
             ),
             xalign=0,
         )

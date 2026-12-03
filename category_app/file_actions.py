@@ -38,7 +38,13 @@ class FileActionsMixin:
         base = directory or self._target_dir()
         self._form("新建文件", [("文件名", "")], lambda values: self._create_file(base, values["文件名"]))
 
-    def _create_file(self, base: Path, name: str) -> None:
+    def _create_file(
+        self,
+        base: Path,
+        name: str,
+        *,
+        on_created: Callable[[int, str], None] | None = None,
+    ) -> None:
         name = name.strip()
         if not name:
             return
@@ -64,12 +70,17 @@ class FileActionsMixin:
             return
         root = self._root_for(path)
         rel = path.relative_to(root)
-        self._run_operation(
-            lambda: operations.register_file(
+        created_id: int | None = None
+
+        def operation() -> None:
+            nonlocal created_id
+            created_id = operations.register_file(
                 root_key=root, rel_path=rel, original_name=name
-            ),
-            success=f"已创建并登记：{name}",
-        )
+            )
+
+        if self._run_operation(operation, success=f"已创建并登记：{name}"):
+            if created_id is not None and on_created is not None:
+                on_created(created_id, name)
 
     _TEXT_SUFFIXES = {
         ".md", ".markdown", ".txt", ".text", ".org", ".rst", ".json",
