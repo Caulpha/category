@@ -2,9 +2,9 @@
 
 It implements the safe core workflow first: browse managed and real roots,
 open a UTF-8 text file, edit/save atomically, manage tags, file relations and
-search registered files, render a lightweight Markdown preview, and show the
-current file's one-hop relation graph.  The .multae and plugin views remain in
-the GTK application until ported behind a neutral boundary.
+search registered files, render a lightweight Markdown preview, show the
+current file's one-hop relation graph, and open .multae containers read-only.
+Media rendering and plugin views remain in the GTK application.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from .model import (
     root_paths,
     scan_dir,
 )
+from .multae_preview import MultaePreview, read_multae_preview
 
 
 tk = None
@@ -80,6 +81,7 @@ class TkApp:
         self.conn: psycopg.Connection[Any] | None = None
         self.current_path: Path | None = None
         self.current_file_id: int | None = None
+        self.multae_preview: MultaePreview | None = None
         self.dirty = False
         if not offline:
             self._connect()
@@ -386,11 +388,16 @@ class TkApp:
     def open_file(self, path: Path) -> None:
         if not self._confirm_discard():
             return
+        if path.suffix.lower() == ".multae":
+            self._open_multae(path)
+            return
         try:
             text = decode_text(path.read_bytes())
         except (OSError, PreviewError) as exc:
             messagebox.showerror("打开失败", str(exc), parent=self.root)
             return
+        self.multae_preview = None
+        self.text.configure(state="normal")
         self.text.delete("1.0", "end")
         self.text.insert("1.0", text)
         self.text.edit_modified(False)
@@ -400,12 +407,51 @@ class TkApp:
         self.current_file_id = self._lookup_file_id(path)
         self.path_label.configure(text=str(path))
         self._update_title()
+        self.editor_tabs.select(0)
         self._refresh_current_tags()
         self._refresh_relations()
         self._refresh_preview()
         self._set_status(f"已打开 {path.name}")
 
+    def _open_multae(self, path: Path) -> None:
+        """Open a container as a read-only Markdown preview.
+
+        Multae is a packet container, not a text file.  Rewriting it from the
+        plain editor would discard its media and metadata, so this frontend
+        deliberately never enables Save for it.
+        """
+        try:
+            preview = read_multae_preview(path)
+        except Exception as exc:
+            messagebox.showerror("打开 .multae 失败", str(exc), parent=self.root)
+            return
+        self.multae_preview = preview
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.insert("1.0", preview.text)
+        self.text.edit_modified(False)
+        self.text.edit_reset()
+        self.text.configure(state="disabled")
+        self.dirty = False
+        self.current_path = path
+        file_id = self._lookup_file_id(path)
+        if file_id is None and self.conn is not None:
+            file_id = self._ensure_registered(path)
+        self.current_file_id = file_id
+        self.path_label.configure(text=str(path))
+        self._update_title()
+        self.editor_tabs.select(1)
+        self._refresh_current_tags()
+        self._refresh_relations()
+        self._refresh_preview()
+        self._set_status(
+            f"只读预览 {path.name}（{len(preview.media)} 个媒体，不能保存）"
+        )
+
     def save(self) -> bool:
+        if self.multae_preview is not None:
+            self._set_status(".multae 在当前前端仅支持只读预览，不能保存", error=True)
+            return False
         if self.current_path is None:
             return self._new_file()
         try:
@@ -511,12 +557,16 @@ class TkApp:
         self.preview.configure(state="disabled")
 
     def _on_modified(self, _event=None) -> None:
+        if self.multae_preview is not None:
+            return
         if self.text.edit_modified():
             self.dirty = True
             self._update_title()
 
     def _update_title(self) -> None:
         name = self.current_path.name if self.current_path else "未打开文件"
+        if self.multae_preview is not None:
+            name = f"{name}（只读）"
         mark = " *" if self.dirty else ""
         mode = "离线" if self.conn is None else "已连接"
         self.root.title(f"{name}{mark} — Category（{mode}）")
