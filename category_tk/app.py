@@ -3,15 +3,19 @@
 It implements the safe core workflow first: browse managed and real roots,
 open a UTF-8 text file, edit/save atomically, manage tags, file relations and
 search registered files, render a lightweight Markdown preview, show the
-current file's one-hop relation graph, and open .multae containers read-only.
-Media rendering and plugin views remain in the GTK application.
+current file's one-hop relation graph, and open .multae containers read-only, and show their media as thumbnails or
+system-opened files.  Rich container editing and plugin views remain in the
+GTK application.
 """
 
 from __future__ import annotations
 
 import argparse
+import io
+import mimetypes
 import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +23,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from category_app import actions, config as config_module
-from category_app import db, migrate, service
+from category_app import db, migrate, openers, service
 from category_app.paths import SOURCE_ROOT
 
 from .content_search import ContentHit, search_contents
@@ -35,7 +39,7 @@ from .model import (
     root_paths,
     scan_dir,
 )
-from .multae_preview import MultaePreview, read_multae_preview
+from .multae_preview import MultaePreview, read_multae_media, read_multae_preview
 
 
 tk = None
@@ -254,15 +258,23 @@ class TkApp:
 
         preview_tab = ttk.Frame(self.editor_tabs)
         self.editor_tabs.add(preview_tab, text="预览")
+        preview_tab.grid_rowconfigure(0, weight=1)
+        preview_tab.grid_columnconfigure(0, weight=1)
+        preview_body = ttk.Frame(preview_tab)
+        preview_body.grid(row=0, column=0, sticky="nsew")
         self.preview = tk.Text(
-            preview_tab, wrap="word", undo=False, state="disabled", padx=8, pady=6
+            preview_body, wrap="word", undo=False, state="disabled", padx=8, pady=6
         )
         preview_scroll = ttk.Scrollbar(
-            preview_tab, orient="vertical", command=self.preview.yview
+            preview_body, orient="vertical", command=self.preview.yview
         )
         self.preview.configure(yscrollcommand=preview_scroll.set)
         self.preview.pack(side="left", fill="both", expand=True)
         preview_scroll.pack(side="right", fill="y")
+        self.media_frame = ttk.LabelFrame(preview_tab, text="媒体（只读）", padding=4)
+        self.media_frame.grid(row=1, column=0, sticky="ew")
+        self.media_frame.grid_remove()
+        self._media_thumbs: list[Any] = []
         self._configure_preview_tags()
         self.editor_tabs.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
@@ -402,6 +414,7 @@ class TkApp:
             messagebox.showerror("打开失败", str(exc), parent=self.root)
             return
         self.multae_preview = None
+        self._clear_multae_media()
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
         self.text.insert("1.0", text)
@@ -449,6 +462,7 @@ class TkApp:
         self._refresh_current_tags()
         self._refresh_relations()
         self._refresh_preview()
+        self._render_multae_media()
         self._set_status(
             f"只读预览 {path.name}（{len(preview.media)} 个媒体，不能保存）"
         )
@@ -588,6 +602,72 @@ class TkApp:
         for tags, text in segments:
             self.preview.insert("end", text, tags)
         self.preview.configure(state="disabled")
+
+    def _clear_multae_media(self) -> None:
+        if not hasattr(self, "media_frame"):
+            return
+        for child in self.media_frame.winfo_children():
+            child.destroy()
+        self.media_frame.grid_remove()
+        self._media_thumbs.clear()
+
+    def _media_thumbnail(self, media: Any) -> Any:
+        if not str(media.mime).startswith("image/"):
+            return None
+        try:
+            data = read_multae_media(self.current_path, media.packet_id)  # type: ignore[arg-type]
+            from PIL import Image, ImageTk
+
+            image = Image.open(io.BytesIO(data))
+            image.thumbnail((180, 120))
+            photo = ImageTk.PhotoImage(image)
+            self._media_thumbs.append(photo)
+            return photo
+        except Exception:
+            return None
+
+    def _render_multae_media(self) -> None:
+        if not hasattr(self, "media_frame"):
+            return
+        self._clear_multae_media()
+        if self.multae_preview is None or not self.multae_preview.media:
+            return
+        for media in self.multae_preview.media[:8]:
+            card = ttk.Frame(self.media_frame, padding=4, relief="groove")
+            card.pack(side="left", padx=(0, 6), fill="y")
+            photo = self._media_thumbnail(media)
+            if photo is not None:
+                ttk.Label(card, image=photo).pack(anchor="center")
+            role = media.role or "media"
+            ttk.Label(card, text=f"#{media.packet_id} {role}\n{media.mime}").pack(anchor="w")
+            ttk.Button(
+                card,
+                text="打开",
+                command=lambda item=media: self._open_multae_media(item),
+            ).pack(fill="x", pady=(4, 0))
+        if len(self.multae_preview.media) > 8:
+            ttk.Label(
+                self.media_frame,
+                text=f"另有 {len(self.multae_preview.media) - 8} 个媒体未显示",
+            ).pack(side="left", padx=4)
+        self.media_frame.grid()
+
+    def _open_multae_media(self, media: Any) -> None:
+        if self.current_path is None or self.multae_preview is None:
+            return
+        try:
+            data = read_multae_media(self.current_path, media.packet_id)
+        except Exception as exc:
+            messagebox.showerror("读取媒体失败", str(exc), parent=self.root)
+            return
+        suffix = mimetypes.guess_extension(str(media.mime)) or ".bin"
+        try:
+            handle, raw_path = tempfile.mkstemp(prefix="category-media-", suffix=suffix)
+            with os.fdopen(handle, "wb") as stream:
+                stream.write(data)
+            openers.system_open(Path(raw_path))
+        except Exception as exc:
+            messagebox.showerror("打开媒体失败", str(exc), parent=self.root)
 
     def _on_modified(self, _event=None) -> None:
         if self.multae_preview is not None:

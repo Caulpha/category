@@ -127,3 +127,12 @@ def read_multae_preview(path: str | Path) -> MultaePreview:
             return MultaePreview(text=text, media=media, version=reader.version)
     except (OSError, MultaeError, UnicodeDecodeError) as exc:
         raise MultaePreviewError(f"无法读取 {source.name}：{exc}") from exc
+
+
+def read_multae_media(path: Path, packet_id: int) -> bytes:
+    """Read one media packet without exposing the rest of the container."""
+    with MultaeReader(Path(path)) as reader:
+        for packet in reader.packets:
+            if packet.packet_id == packet_id:
+                return reader.read_packet(packet_id)
+    raise MultaePreviewError(f"媒体 {packet_id} 不存在")

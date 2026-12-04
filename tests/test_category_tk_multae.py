@@ -6,7 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from category_tk.multae_preview import MultaePreviewError, read_multae_preview
+from category_tk.multae_preview import (
+    MultaePreviewError,
+    read_multae_media,
+    read_multae_preview,
+)
 from multae import MediaItem, NewPacket, token_for_index, write_multae, write_v1_document
 
 
@@ -136,3 +140,18 @@ def test_open_multae_enters_read_only_mode(tmp_path: Path) -> None:
     assert "只读预览" in app.status
     assert app.save() is False
     assert "不能保存" in app.status
+
+
+
+def test_read_multae_media_returns_packet_bytes(tmp_path: Path) -> None:
+    path = tmp_path / "book.multae"
+    write_v1_document(
+        path,
+        "# Book\n\n" + token_for_index(0) + "\n",
+        [MediaItem(data=b"image-bytes", mime="image/png", title="cover", role="cover")],
+    )
+
+    assert read_multae_media(path, 2) == b"image-bytes"
+
+    with pytest.raises(MultaePreviewError):
+        read_multae_media(path, 99)

@@ -69,7 +69,7 @@ category-tk
 
 Tk 前端目前覆盖文件树、文本编辑/原子保存、导入外部文件、文件重命名（磁盘与数据库同步）、标签查看与增删、文件/标签/正文搜索、文件
 关系与反向链接、轻量 Markdown 预览（标题/列表/代码/引用）、文件关系图，以及
-`.multae` 的只读 Markdown 预览；`.multae` 媒体显示/编辑与插件页面仍只在 GTK 版。Windows 打包
+`.multae` 的只读 Markdown 预览与媒体缩略图/打开；`.multae` 的内嵌媒体编辑与插件页面仍只在 GTK 版。Windows 打包
 脚本和限制见
 [packaging/windows/README.md](packaging/windows/README.md)。如需不安装 Python 的
 one-folder 发行版，按该文档运行 `build.ps1` 生成 `dist\category-tk`，整目录复制使用。
