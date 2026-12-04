@@ -213,3 +213,10 @@ def test_pg_restore_command_keeps_password_out_of_argv(tmp_path):
     assert "--dbname" in command and "notes" in command
     assert "--file" not in command
     assert "--single-transaction" in command
+    assert command[-1] == str(tmp_path / "dump")
+
+
+def test_restore_request_creates_missing_config_directory(tmp_path):
+    config_file = tmp_path / "missing" / "nested" / "config.json"
+    backup.write_restore_request(config_file, tmp_path / "snap")
+    assert backup.read_restore_request(config_file) == (tmp_path / "snap").resolve()

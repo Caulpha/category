@@ -305,7 +305,6 @@ def _pg_restore_command(
         "--single-transaction",
         "--dbname",
         str(info.get("dbname") or ""),
-        str(source),
     ]
     for key, flag in (
         ("host", "--host"),
@@ -315,6 +314,7 @@ def _pg_restore_command(
         value = info.get(key)
         if value:
             command.extend([flag, str(value)])
+    command.append(str(source))
     env = os.environ.copy()
     password = info.get("password")
     if password:
@@ -416,6 +416,7 @@ def restore_request_path(config_file: str | Path) -> Path:
 
 def write_restore_request(config_file: str | Path, backup_dir: str | Path) -> Path:
     path = restore_request_path(config_file)
+    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "backup": str(Path(backup_dir).expanduser().resolve()),
         "created_at": datetime.now(timezone.utc).isoformat(),
