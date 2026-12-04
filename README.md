@@ -22,6 +22,35 @@
 | 应用状态 | `~/.config/category/config.json`，`CATEGORY_CONFIG` 可覆盖 |
 | 语义向量 | LanceDB（可选依赖，未安装时自动降级） |
 
+## 安装
+
+PyGObject/GTK/WebKit 由系统包提供（Linux 桌面）；Python 包声明 psycopg、
+markdown-it-py 和 Pillow。因此先装系统依赖，再用 `--system-site-packages` 的虚拟环境安装：
+
+```bash
+sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 \
+  gir1.2-webkit-6.0 libgtksourceview-5-0 postgresql-client ffmpeg poppler-utils
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install .
+.venv/bin/category --doctor
+.venv/bin/category
+```
+
+`category --doctor` 会检查 Python 3.12、GTK 4、WebKit 6、GtkSource 5、`pg_dump`、
+数据库连接和迁移状态；任何必需项失败都会返回非零。`category --version` 输出版本。
+不安装也可继续用 `python3 -m category_app.app` 运行源码树。
+
+`pip install .` 会安装 `category` 命令、桌面入口、图标和迁移 SQL。源码树运行时
+受管文件仍在仓库根 `file/`（保持旧行为）；安装后使用
+`$XDG_DATA_HOME/category/file`（默认 `~/.local/share/category/file`），可用
+`CATEGORY_DATA_DIR` 覆盖。桌面入口的 `Exec=category`，不再依赖仓库绝对路径。
+
+开发时可用：
+
+```bash
+python3 -m pip install -e '.[dev]'
+```
+
 ## 数据库迁移
 
 启动时会自动应用 `migrations/` 下的迁移；也可以手动运行：
@@ -177,6 +206,7 @@ CATEGORY_DSN=postgresql://.../cat_test python3 tools/test_renumber.py
 ## 验收
 
 ```bash
+.venv/bin/category --doctor                                          # 环境/数据库/迁移/备份工具自检
 CATEGORY_CONFIG=/tmp/c.json python3 -m category_app.app --selftest   # 构建/页面/搜索/标签页断言
 CATEGORY_DSN=... PYTHONPATH=. python3 tools/acceptance.py            # 外键不变量、各页面读取、搜索冒烟
 xvfb-run -a python3 tools/test_vim.py                                # Vim 引擎断言

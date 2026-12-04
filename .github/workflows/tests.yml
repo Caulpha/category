@@ -65,6 +65,8 @@ jobs:
         run: |
           psql -h 127.0.0.1 -U caulpha -d category -v ON_ERROR_STOP=1 \
             -c 'create database cat_test'
+      - name: Environment doctor
+        run: python3 -m category_app --doctor
       - name: Database migrations
         run: python3 tools/test_migrations.py
       - name: Shared write actions

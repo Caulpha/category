@@ -14,10 +14,11 @@ from typing import Any
 import psycopg
 
 from . import db
+from .paths import data_home
 
-#: 程序目录下的受管根；``default/`` 存放未指定路径的文件，目录页不显示。
-PROGRAM_DIR = Path(__file__).resolve().parent.parent
-MANAGED_ROOT = PROGRAM_DIR / "file"
+#: 受管根；``default/`` 存放未指定路径的文件，目录页不显示。源码运行时
+#: 保持在仓库根，安装后的包使用 XDG 数据目录，避免写 site-packages。
+MANAGED_ROOT = data_home() / "file"
 DEFAULT_DIR = MANAGED_ROOT / "default"
 
 

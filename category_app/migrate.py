@@ -22,8 +22,9 @@ from pathlib import Path
 import psycopg
 
 from . import db
+from .paths import migrations_dir
 
-MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
+MIGRATIONS_DIR = migrations_dir()
 MIGRATION_RE = re.compile(r"^(?P<version>\d{3,})_.+\.sql$")
 LOCK_NAME = "category.schema_migrations"
 
