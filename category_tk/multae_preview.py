@@ -1,9 +1,10 @@
 """Read-only ``.multae`` previews for the Tk frontend.
 
-The GTK editor owns the full Multae resource-pool workflow.  The Tk client
-only needs a safe, non-destructive view of a container: extract its body
-packets, turn media anchors into readable placeholders, and let the existing
-Markdown preview render the result.  No packet is ever written back.
+The GTK editor owns the full Multae resource-pool workflow.  Embedded media
+editing is intentionally out of scope for the Windows/Tk frontend: it only
+needs a safe, non-destructive view of a container, extracting its body
+packets, turning media anchors into readable placeholders, and letting the
+existing Markdown preview render the result.  No packet is ever written back.
 """
 
 from __future__ import annotations

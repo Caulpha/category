@@ -4,8 +4,8 @@ It implements the safe core workflow first: browse managed and real roots,
 open a UTF-8 text file, edit/save atomically, manage tags, file relations and
 search registered files, render a lightweight Markdown preview, show the
 current file's 1–3 hop relation graph, and open .multae containers read-only, and show their media as thumbnails or
-system-opened files.  Rich container editing and plugin views remain in the
-GTK application.
+system-opened files.  Rich container editing and plugin views are intentionally
+out of scope for this frontend; the GTK application owns them.
 """
 
 from __future__ import annotations
