@@ -189,7 +189,7 @@ CATEGORY_DSN=postgresql://.../cat_test python3 tools/test_renumber.py  # 编号�
 .venv/bin/python -m pytest -q                                       # 纯逻辑单测（无需 GTK/数据库）
 ```
 
-`pytest.ini` + `tests/` 是纯逻辑测试层，CI 用 `.github/workflows/tests.yml` 跑这一层；依赖见 `requirements-dev.txt`。需要 GTK/WebKit/PostgreSQL 的验收脚本仍按上面的命令在开发机运行。
+`pytest.ini` + `tests/` 是纯逻辑测试层。CI 分为两个 job：`Unit tests` 安装 GTK/WebKit typelib 后跑 pytest；`PostgreSQL and GUI harnesses` 启动 PostgreSQL 16 service，创建一次性 `cat_test`，并在 Xvfb 下跑迁移、写入 action、重编号、Multae/历史、插件、Vim、Multae 查看器和 `--selftest`。依赖见 `requirements-dev.txt`；本地需要 GTK/WebKit/PostgreSQL 时按上面的命令准备。
 
 ## 基线
 
