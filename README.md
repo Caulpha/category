@@ -17,7 +17,7 @@
 | 项 | 当前 |
 |---|---|
 | 语言 | Python 3.12 |
-| 界面 | GTK 4（PyGObject） |
+| 界面 | Linux: GTK 4（PyGObject）；Windows: Tkinter（第一阶段） |
 | 数据库 | PostgreSQL 16，库名 `category`，结构由迁移管理 |
 | 应用状态 | `~/.config/category/config.json`，`CATEGORY_CONFIG` 可覆盖 |
 | 语义向量 | LanceDB（可选依赖，未安装时自动降级） |
@@ -50,6 +50,27 @@ python3 -m venv --system-site-packages .venv
 ```bash
 python3 -m pip install -e '.[dev]'
 ```
+
+### Windows（Tkinter 第一阶段）
+
+Windows 不要求安装 GTK/WebKit，使用官方 Python 自带的 Tkinter 前端：
+
+```powershell
+python -m pip install .
+category-tk --doctor
+category-tk
+```
+
+首次启动需要能连接 PostgreSQL（可先建空库 `category`，迁移会自动应用）。
+连接串可在启动失败时通过「数据库 → 设置数据库连接…」写入
+`%APPDATA%\category\config.json`，也可用 `CATEGORY_DSN` 覆盖；`pg_dump` 可设置
+`CATEGORY_PG_DUMP`。Windows 数据目录为 `%LOCALAPPDATA%\category`（受管文件、
+历史、日志），配置在 `%APPDATA%\category`。
+
+Tk 前端目前只覆盖文件树、文本编辑和原子保存；标签、关系、搜索、`.multae`
+预览与图形视图仍只在 GTK 版。Windows 打包脚本和限制见
+[packaging/windows/README.md](packaging/windows/README.md)。源码树仍可用
+`python -m category_app.app` 运行 GTK 版。
 
 ## 数据库迁移
 

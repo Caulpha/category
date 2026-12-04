@@ -179,3 +179,11 @@ GUI 大模块按职责分层，新增功能不要重新堆回入口文件：
 - 清理资源后重新抛出。
 
 `except Exception: pass` 只适用于明确的探测/关闭路径，并且必须改为显式窄异常；新增静默宽捕获会被 `tests/test_diagnostics.py` 拦截。日志写到 `$XDG_STATE_HOME/category/category.log`（1 MB，保留 3 份），可用 `CATEGORY_LOG_PATH` 覆盖。
+
+## 平台边界（Windows Tkinter 第一阶段）
+
+`category_app` 的 core（`db`、`service`、`actions`、`operations`、`history`、`backup`、`migrate`、`paths`）不得导入 GTK、WebKit 或 Tkinter；GTK UI 在 Linux 入口 `category_app.app`，Windows 入口在独立的 `category_tk` 包。两者共享同一套数据库 schema、迁移文件、受管目录和备份格式。
+
+路径按平台解析：源码树继续使用仓库根下的 `file/`；安装版在 Linux 使用 XDG data/config/cache/state，在 Windows 使用 `%LOCALAPPDATA%\\category`（受管文件、历史、缓存、日志）和 `%APPDATA%\\category`（配置）。历史、模型和向量始终放在平台数据目录，不随源码树移动。数据库 DSN 优先级为 `CATEGORY_DSN` → `config.json` 的 `database.dsn` → 开发默认值；`pg_dump` 通过 PATH、`CATEGORY_PG_DUMP` 或 Windows PostgreSQL 安装目录发现。
+
+Tk 前端的第一阶段只承诺文件树、UTF-8 文本编辑和原子保存；在功能迁移前，标签、关系、搜索、`.multae` 预览、图和插件页面仍以 GTK 版为准。新增 Windows 功能应优先沉到 `category_app` 的纯服务函数，再分别接两个 UI，不要把业务逻辑写进 `category_tk.app`。

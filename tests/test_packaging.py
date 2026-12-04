@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import tomllib
 from pathlib import Path
 
@@ -22,10 +23,12 @@ def test_version_matches_pyproject() -> None:
 def test_console_script_and_data_files() -> None:
     project = _project()
     assert project["project"]["scripts"]["category"] == "category_app.cli:main"
+    assert project["project"]["scripts"]["category-tk"] == "category_tk.app:main"
     assert "markdown-it-py>=3" in project["project"]["dependencies"]
     assert "Pillow>=10" in project["project"]["dependencies"]
     packages = project["tool"]["setuptools"]["packages"]["find"]["include"]
     assert "multae*" in packages
+    assert "category_tk*" in packages
     data_files = project["tool"]["setuptools"]["data-files"]
     assert data_files["share/applications"] == ["packaging/category.desktop"]
     assert "migrations/*.sql" in data_files["share/category/migrations"]
@@ -74,3 +77,12 @@ def test_installed_layout_uses_xdg_data(monkeypatch, tmp_path: Path) -> None:
 def test_migrations_env_override(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("CATEGORY_MIGRATIONS_DIR", str(tmp_path))
     assert paths.migrations_dir() == tmp_path
+
+
+def test_frozen_bundle_finds_migrations(monkeypatch, tmp_path: Path) -> None:
+    bundle = tmp_path / "bundle"
+    migrations = bundle / "migrations"
+    migrations.mkdir(parents=True)
+    monkeypatch.setattr(paths, "SOURCE_ROOT", tmp_path / "checkout")
+    monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
+    assert paths.migrations_dir() == migrations
