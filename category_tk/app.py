@@ -1228,24 +1228,49 @@ class TkApp:
         if file_id is None:
             return
         try:
-            graph = service.file_graph(self.conn, file_id)
+            initial = service.file_graph_depth(self.conn, file_id, 1)
         except Exception as exc:
             self._rollback_quietly()
             messagebox.showerror("读取关系图失败", str(exc), parent=self.root)
             return
-        nodes = list(graph.get("nodes") or [])
-        if len(nodes) <= 1:
-            messagebox.showinfo("没有关系", str(graph.get("empty") or "还没有文件关系。"), parent=self.root)
+        if len(initial.get("nodes") or []) <= 1:
+            messagebox.showinfo(
+                "没有关系", str(initial.get("empty") or "还没有文件关系。"), parent=self.root
+            )
             return
         window = tk.Toplevel(self.root)
-        window.title(f"关系图 — {graph.get('title') or self.current_path.name}")
         window.geometry("900x620")
         window.transient(self.root)
+        toolbar = ttk.Frame(window, padding=(8, 6))
+        toolbar.pack(fill="x")
+        ttk.Label(toolbar, text="关系深度：").pack(side="left")
+        depth = tk.StringVar(value="1")
+        selector = ttk.Combobox(
+            toolbar, textvariable=depth, values=("1", "2", "3"), width=3, state="readonly"
+        )
+        selector.pack(side="left")
+        ttk.Label(toolbar, text="跳（双击节点打开文件）").pack(side="left", padx=(6, 0))
         canvas = tk.Canvas(window, background="#fbfbfb", highlightthickness=0)
         canvas.pack(fill="both", expand=True)
-        window.update_idletasks()
-        self._draw_graph(canvas, window, graph)
+
+        def redraw() -> None:
+            try:
+                graph = service.file_graph_depth(self.conn, file_id, int(depth.get()))
+            except Exception as exc:
+                self._rollback_quietly()
+                canvas.delete("all")
+                canvas.create_text(
+                    20, 20, anchor="nw", text=f"读取关系图失败：{exc}", fill="#b91c1c"
+                )
+                return
+            window.title(
+                f"关系图（{int(depth.get())} 跳） — {graph.get('title') or self.current_path.name}"
+            )
+            self._draw_graph(canvas, window, graph)
+
+        selector.bind("<<ComboboxSelected>>", lambda _event: redraw())
         window.bind("<Escape>", lambda _event: window.destroy())
+        window.after_idle(redraw)
 
     def _draw_graph(self, canvas: tk.Canvas, window: tk.Toplevel, graph: dict[str, Any]) -> None:
         canvas.delete("all")
