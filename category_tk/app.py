@@ -27,6 +27,7 @@ from category_app import backup, db, migrate, openers, service
 from category_app.paths import SOURCE_ROOT
 
 from .content_search import ContentHit, search_contents
+from .editor_ops import replace_all
 from .graph import edge_midpoint, graph_layout
 from .library import file_path, path_identity, relation_view, validate_file_name
 from .preview import preview_segments
@@ -275,6 +276,20 @@ class TkApp:
         file_menu.add_separator()
         file_menu.add_command(label="退出", command=self._close)
         menu.add_cascade(label="文件", menu=file_menu)
+        edit_menu = tk.Menu(menu, tearoff=False)
+        edit_menu.add_command(label="撤销", command=self._undo, accelerator="Ctrl+Z")
+        edit_menu.add_command(label="重做", command=self._redo, accelerator="Ctrl+Y")
+        edit_menu.add_separator()
+        edit_menu.add_command(label="查找…", command=self._find_dialog, accelerator="Ctrl+F")
+        edit_menu.add_command(label="替换…", command=self._replace_dialog, accelerator="Ctrl+H")
+        edit_menu.add_separator()
+        self.wrap_var = tk.BooleanVar(value=True)
+        edit_menu.add_checkbutton(
+            label="自动换行",
+            variable=self.wrap_var,
+            command=self._toggle_wrap,
+        )
+        menu.add_cascade(label="编辑", menu=edit_menu)
         tag_menu = tk.Menu(menu, tearoff=False)
         tag_menu.add_command(label="给当前文件添加标签…", command=self._add_tag)
         tag_menu.add_command(label="移除当前文件的标签…", command=self._remove_tag)
@@ -435,6 +450,10 @@ class TkApp:
         self.status.pack(fill="x")
         self.root.bind("<Control-s>", lambda _event: self.save())
         self.root.bind("<Control-n>", lambda _event: self._new_file())
+        self.root.bind("<Control-z>", lambda _event: self._undo())
+        self.root.bind("<Control-y>", lambda _event: self._redo())
+        self.root.bind("<Control-f>", lambda _event: self._find_dialog())
+        self.root.bind("<Control-h>", lambda _event: self._replace_dialog())
         self.root.bind("<F5>", lambda _event: self.refresh())
 
     # -- tree ---------------------------------------------------------
@@ -789,6 +808,181 @@ class TkApp:
         if self.text.edit_modified():
             self.dirty = True
             self._update_title()
+
+    def _undo(self) -> None:
+        if self.multae_preview is not None:
+            return
+        try:
+            self.text.edit_undo()
+        except tk.TclError:
+            self._set_status("没有可撤销的操作")
+
+    def _redo(self) -> None:
+        if self.multae_preview is not None:
+            return
+        try:
+            self.text.edit_redo()
+        except tk.TclError:
+            self._set_status("没有可重做的操作")
+
+    def _find_dialog(self) -> None:
+        window = getattr(self, "_find_window", None)
+        if window is not None and window.winfo_exists():
+            window.lift()
+            window.focus_set()
+            return
+        window = tk.Toplevel(self.root)
+        self._find_window = window
+        window.title("查找")
+        window.transient(self.root)
+        window.resizable(False, False)
+        body = ttk.Frame(window, padding=10)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="查找内容：").grid(row=0, column=0, sticky="w")
+        self.find_var = tk.StringVar(value=getattr(self, "last_find", ""))
+        entry = ttk.Entry(body, textvariable=self.find_var, width=32)
+        entry.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        self.find_case_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(body, text="区分大小写", variable=self.find_case_var).grid(
+            row=1, column=1, sticky="w", pady=(4, 0)
+        )
+        buttons = ttk.Frame(body)
+        buttons.grid(row=2, column=0, columnspan=2, sticky="e", pady=(8, 0))
+        ttk.Button(buttons, text="查找下一个", command=self._find_next).pack(side="left")
+        ttk.Button(buttons, text="关闭", command=window.destroy).pack(side="left", padx=(6, 0))
+        entry.bind("<Return>", lambda _event: self._find_next())
+        window.bind("<Escape>", lambda _event: window.destroy())
+        entry.focus_set()
+
+    def _replace_dialog(self) -> None:
+        if not self._text_editable():
+            return
+        window = getattr(self, "_replace_window", None)
+        if window is not None and window.winfo_exists():
+            window.lift()
+            window.focus_set()
+            return
+        window = tk.Toplevel(self.root)
+        self._replace_window = window
+        window.title("替换")
+        window.transient(self.root)
+        window.resizable(False, False)
+        body = ttk.Frame(window, padding=10)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="查找内容：").grid(row=0, column=0, sticky="w")
+        self.find_var = tk.StringVar(value=getattr(self, "last_find", ""))
+        ttk.Entry(body, textvariable=self.find_var, width=32).grid(
+            row=0, column=1, sticky="ew", padx=(4, 0)
+        )
+        ttk.Label(body, text="替换为：").grid(row=1, column=0, sticky="w", pady=(4, 0))
+        self.replace_var = tk.StringVar()
+        ttk.Entry(body, textvariable=self.replace_var, width=32).grid(
+            row=1, column=1, sticky="ew", padx=(4, 0), pady=(4, 0)
+        )
+        self.find_case_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(body, text="区分大小写", variable=self.find_case_var).grid(
+            row=2, column=1, sticky="w", pady=(4, 0)
+        )
+        buttons = ttk.Frame(body)
+        buttons.grid(row=3, column=0, columnspan=2, sticky="e", pady=(8, 0))
+        ttk.Button(buttons, text="替换", command=self._replace_current).pack(side="left")
+        ttk.Button(buttons, text="全部替换", command=self._replace_all).pack(
+            side="left", padx=(6, 0)
+        )
+        ttk.Button(buttons, text="关闭", command=window.destroy).pack(side="left", padx=(6, 0))
+        window.bind("<Escape>", lambda _event: window.destroy())
+        body.grid_columnconfigure(1, weight=1)
+
+    def _find_next(self) -> None:
+        query = self.find_var.get()
+        if not query:
+            self._set_status("请输入要查找的内容")
+            return
+        self.last_find = query
+        case = bool(self.find_case_var.get())
+        start = self.text.index("insert")
+        found = self.text.search(query, start, stopindex="end", nocase=not case)
+        if not found:
+            found = self.text.search(query, "1.0", stopindex="end", nocase=not case)
+        if not found:
+            self._set_status(f"未找到：{query}")
+            return
+        end = f"{found}+{len(query)}c"
+        self.text.tag_remove("sel", "1.0", "end")
+        self.text.tag_add("sel", found, end)
+        self.text.mark_set("insert", end)
+        self.text.see(found)
+        self.editor_tabs.select(0)
+        self._set_status(f"已找到：{query}")
+
+    def _replace_current(self) -> None:
+        if not self._text_editable():
+            return
+        query = self.find_var.get()
+        if not query:
+            self._set_status("请输入要查找的内容")
+            return
+        try:
+            selected = self.text.get("sel.first", "sel.last")
+        except tk.TclError:
+            selected = ""
+        case = bool(self.find_case_var.get())
+        if selected != query and (case or selected.casefold() != query.casefold()):
+            self._find_next()
+            return
+        replacement = self.replace_var.get()
+        start = self.text.index("sel.first")
+        self.text.configure(autoseparators=False)
+        self.text.edit_separator()
+        try:
+            self.text.delete("sel.first", "sel.last")
+            self.text.insert(start, replacement)
+        finally:
+            self.text.edit_separator()
+            self.text.configure(autoseparators=True)
+        self.text.mark_set("insert", f"{start}+{len(replacement)}c")
+        self.text.see("insert")
+        self._set_status("已替换 1 处")
+
+    def _replace_all(self) -> None:
+        if not self._text_editable():
+            return
+        query = self.find_var.get()
+        if not query:
+            self._set_status("请输入要查找的内容")
+            return
+        replacement = self.replace_var.get()
+        updated, count = replace_all(
+            self.text.get("1.0", "end-1c"),
+            query,
+            replacement,
+            match_case=bool(self.find_case_var.get()),
+        )
+        if not count:
+            self._set_status(f"未找到：{query}")
+            return
+        self.text.configure(autoseparators=False)
+        self.text.edit_separator()
+        try:
+            self.text.delete("1.0", "end")
+            self.text.insert("1.0", updated)
+        finally:
+            self.text.edit_separator()
+            self.text.configure(autoseparators=True)
+        self._refresh_preview()
+        self._set_status(f"已替换 {count} 处")
+
+    def _text_editable(self) -> bool:
+        if self.multae_preview is not None:
+            self._set_status(".multae 仅支持只读预览，不能编辑", error=True)
+            return False
+        if str(self.text.cget("state")) == "disabled":
+            self._set_status("当前内容不可编辑", error=True)
+            return False
+        return True
+
+    def _toggle_wrap(self) -> None:
+        self.text.configure(wrap="word" if self.wrap_var.get() else "none")
 
     def _rename_current(self) -> None:
         """Rename the open file on disk and update its database path."""
