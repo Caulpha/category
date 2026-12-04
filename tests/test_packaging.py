@@ -86,3 +86,13 @@ def test_frozen_bundle_finds_migrations(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(paths, "SOURCE_ROOT", tmp_path / "checkout")
     monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
     assert paths.migrations_dir() == migrations
+
+
+def test_windows_spec_bundles_doctor_dependencies() -> None:
+    """A frozen Tk build must still satisfy the shared doctor checks."""
+    spec = (ROOT / "packaging/windows/category_tk.spec").read_text(encoding="utf-8")
+    hidden = next(
+        line for line in spec.splitlines() if line.lstrip().startswith("hiddenimports=")
+    )
+    for name in ("psycopg_binary", "psycopg.rows", "markdown_it", "PIL"):
+        assert f'"{name}"' in hidden

@@ -22,14 +22,33 @@
 .\packaging\windows\build.ps1
 ```
 
-产物：`dist\category-tk\category-tk.exe`。
+脚本会创建 `.venv-build`、安装项目本身和 PyInstaller，然后生成：
+
+```text
+dist\category-tk\category-tk.exe
+dist\category-tk\_internal\
+```
+
+这是 one-folder 发行包，**必须整目录分发**，不能只复制 exe。需要压缩时：
+
+```powershell
+Compress-Archive -Path dist\category-tk -DestinationPath category-tk-windows.zip -Force
+```
+
+`category_tk.spec` 显式收集 `markdown_it` 和 `PIL`，因为共享的 `--doctor` 会检查它们；
+不要从 `hiddenimports` 删除这两项。
 
 ## 首次运行
 
 ```powershell
-.\dist\category-tk\category-tk.exe --doctor
+.\dist\category-tk\category-tk.exe --doctor > doctor.txt 2>&1
+Get-Content doctor.txt
 .\dist\category-tk\category-tk.exe
 ```
+
+`--doctor` 在旧版中文代码页（cp950）的终端中可能把部分中文显示为 `?`，但重定向到文件的内容是
+UTF-8，可用记事本或 VS Code 查看。测试时应额外在 `--doctor` 文件输出中确认：
+`Python packages: psycopg, markdown-it-py, Pillow`、`Tkinter`、`migrations` 三项为 `[ok]`。
 
 首次启动若无法连接数据库，可在「数据库 → 设置数据库连接…」填写：
 
@@ -38,6 +57,18 @@ postgresql://postgres:密码@127.0.0.1:5432/category
 ```
 
 连接后会自动应用迁移。也可以先用 `--offline` 浏览/编辑受管文件。
+
+## 已验收
+
+在 Windows 11 企业评估版 LTSC 26100.1742（zh-TW）中验证过：
+
+- 官方 Python 3.12 / Tk 8.6 安装；
+- one-folder exe 构建、`--doctor`（含 UTF-8 回退）、离线启动；
+- 连接 PostgreSQL 后文件打开/编辑/保存、标签新增和搜索；
+- Windows 原生 `pg_dump` 备份和 `verify_backup`。
+
+未验证代码签名、MSI/安装器、关系面板、Markdown 预览和图形视图。
+
 
 ## 数据位置
 
