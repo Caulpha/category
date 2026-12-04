@@ -40,6 +40,7 @@ from .model import (
     scan_dir,
 )
 from .multae_preview import MultaePreview, read_multae_media, read_multae_preview
+from .trash import move_to_trash
 
 
 tk = None
@@ -162,6 +163,7 @@ class TkApp:
         file_menu.add_command(label="导入文件…", command=self._import_files)
         file_menu.add_command(label="保存", command=self.save, accelerator="Ctrl+S")
         file_menu.add_command(label="重命名当前文件…", command=self._rename_current)
+        file_menu.add_command(label="删除当前文件…", command=self._delete_current)
         file_menu.add_separator()
         file_menu.add_command(label="刷新目录", command=self.refresh, accelerator="F5")
         file_menu.add_separator()
@@ -749,6 +751,68 @@ class TkApp:
         self._refresh_current_tags()
         self._refresh_relations()
         self._set_status(f"已重命名：{clean}")
+
+    def _delete_current(self) -> None:
+        """Move the open file to the platform trash and unregister it."""
+        if self.current_path is None:
+            messagebox.showinfo("删除文件", "请先打开一个文件。", parent=self.root)
+            return
+        if self.dirty:
+            answer = messagebox.askyesnocancel(
+                "未保存的修改",
+                "当前文件有未保存的修改，是否先保存？",
+                parent=self.root,
+            )
+            if answer is None or (answer and not self.save()):
+                return
+        target = self.current_path
+        if not target.is_file():
+            messagebox.showinfo("文件不存在", f"磁盘上找不到：\n{target}", parent=self.root)
+            self.refresh()
+            return
+        if not messagebox.askyesno(
+            "删除文件",
+            f"将文件移到系统回收站？\n\n{target}\n\n数据库登记也会移除。",
+            parent=self.root,
+        ):
+            return
+        try:
+            move_to_trash(target)
+        except Exception as exc:
+            messagebox.showerror("删除失败", str(exc), parent=self.root)
+            self._set_status(f"删除失败：{exc}", error=True)
+            return
+        file_id = self.current_file_id
+        if self.conn is not None and file_id is None:
+            file_id = self._lookup_file_id(target)
+        db_error: Exception | None = None
+        if self.conn is not None and file_id is not None:
+            try:
+                actions.unregister_file(self.conn, file_id)
+                self.conn.commit()
+            except Exception as exc:
+                db_error = exc
+                self._rollback_quietly()
+        self.current_path = None
+        self.current_file_id = None
+        self.multae_preview = None
+        self._clear_multae_media()
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.edit_modified(False)
+        self.text.edit_reset()
+        self.dirty = False
+        self.path_label.configure(text="从左侧选择文件")
+        self._update_title()
+        self.editor_tabs.select(0)
+        self.refresh()
+        self._refresh_current_tags()
+        self._refresh_relations()
+        self._refresh_preview()
+        if db_error is not None:
+            self._set_status(f"文件已移入回收站，但数据库记录未移除：{db_error}", error=True)
+            return
+        self._set_status(f"已移入回收站：{target.name}")
 
     def _update_title(self) -> None:
         name = self.current_path.name if self.current_path else "未打开文件"
