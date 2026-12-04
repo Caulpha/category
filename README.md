@@ -71,7 +71,7 @@ Tk 前端目前覆盖文件树、文本编辑/原子保存、导入外部文件�
 关系与反向链接、轻量 Markdown 预览（标题/列表/代码/引用）、可切换 1–3 跳的文件关系图、数据库备份目录选择，以及
 `.multae` 的只读 Markdown 预览与媒体缩略图/打开；`.multae` 的内嵌媒体编辑与插件页面仍只在 GTK 版。Windows 打包
 脚本和限制见
-[packaging/windows/README.md](packaging/windows/README.md)。Tk 的「数据库」菜单可立即备份到指定目录或打开默认备份目录；恢复仍使用 GTK 设置页或命令行。如需不安装 Python 的
+[packaging/windows/README.md](packaging/windows/README.md)。Tk 的「数据库」菜单可立即备份、恢复备份或打开默认备份目录；恢复请求会在下次启动时先创建安全备份再执行，失败时保留当前库。如需不安装 Python 的
 one-folder 发行版，按该文档运行 `build.ps1` 生成 `dist\category-tk`，整目录复制使用。
 源码树仍可用 `python -m category_app.app` 运行 GTK 版。
 

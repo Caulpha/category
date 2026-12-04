@@ -90,12 +90,16 @@ class TkApp:
         self.current_file_id: int | None = None
         self.multae_preview: MultaePreview | None = None
         self.dirty = False
+        self.restored_from: Path | None = None
         if not offline:
+            self._apply_pending_restore()
             self._connect()
         self._build()
         self.refresh()
         self._refresh_tags()
         self._update_title()
+        if self.restored_from is not None:
+            self._set_status(f"已从备份恢复：{self.restored_from}")
 
     # -- connection ---------------------------------------------------
     def _connect(self) -> None:
@@ -117,6 +121,68 @@ class TkApp:
                 self.root.destroy()
                 raise SystemExit(1)
             self._set_status("离线模式：数据库不可用", error=True)
+
+    def _apply_pending_restore(self) -> None:
+        config_file = config_module.config_path()
+        try:
+            request = backup.read_restore_request(config_file)
+        except Exception as exc:
+            backup.clear_restore_request(config_file)
+            messagebox.showerror("恢复请求无效", str(exc), parent=self.root)
+            raise SystemExit(1) from exc
+        if request is None:
+            return
+        self.root.title("Category — 正在恢复备份…")
+        self.root.update_idletasks()
+        try:
+            backup.verify_backup(request)
+            backup.create_backup(Path.home() / "category-backups")
+            backup.restore_backup(request)
+        except Exception as exc:
+            backup.clear_restore_request(config_file)
+            messagebox.showerror(
+                "恢复备份失败",
+                f"{exc}\n\n恢复请求已清除，当前库未替换。",
+                parent=self.root,
+            )
+            raise SystemExit(1) from exc
+        backup.clear_restore_request(config_file)
+        self.restored_from = request
+
+    def _restore_backup(self) -> None:
+        default = Path.home() / "category-backups"
+        selected = filedialog.askdirectory(
+            parent=self.root,
+            initialdir=str(default),
+            title="选择要恢复的备份目录",
+        )
+        if not selected:
+            return
+        source = Path(selected)
+        try:
+            manifest = backup.verify_backup(source)
+        except Exception as exc:
+            messagebox.showerror("备份不可用", str(exc), parent=self.root)
+            return
+        contents = ", ".join(manifest.get("contents") or []) or "未知"
+        if not messagebox.askyesno(
+            "恢复备份",
+            f"备份目录：\n{source}\n\n"
+            f"包含：{contents}\n\n"
+            "恢复会覆盖当前数据库和受管文件，并在恢复前自动备份当前库。\n"
+            "应用将退出，下次启动时执行恢复。\n\n继续吗？",
+            parent=self.root,
+        ):
+            return
+        try:
+            backup.write_restore_request(config_module.config_path(), source)
+        except Exception as exc:
+            messagebox.showerror("无法安排恢复", str(exc), parent=self.root)
+            return
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
+        self.root.destroy()
 
     def _backup_now(self) -> None:
         default = Path.home() / "category-backups"
@@ -228,6 +294,7 @@ class TkApp:
         menu.add_cascade(label="查看", menu=view_menu)
         database_menu = tk.Menu(menu, tearoff=False)
         database_menu.add_command(label="立即备份…", command=self._backup_now)
+        database_menu.add_command(label="恢复备份…", command=self._restore_backup)
         database_menu.add_command(label="打开备份目录", command=self._open_backup_dir)
         database_menu.add_separator()
         database_menu.add_command(label="设置数据库连接…", command=self._set_dsn)

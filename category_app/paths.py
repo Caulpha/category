@@ -103,6 +103,35 @@ def find_pg_dump() -> str | None:
     return None
 
 
+def find_pg_restore() -> str | None:
+    """Locate pg_restore next to pg_dump or in a standard PostgreSQL install."""
+    override = os.environ.get("CATEGORY_PG_RESTORE")
+    if override and Path(override).is_file():
+        return override
+    dump = os.environ.get("CATEGORY_PG_DUMP")
+    if dump:
+        sibling = Path(dump).with_name("pg_restore.exe" if WINDOWS else "pg_restore")
+        if sibling.is_file():
+            return str(sibling)
+    found = shutil.which("pg_restore")
+    if found:
+        return found
+    dump_found = find_pg_dump()
+    if dump_found:
+        sibling = Path(dump_found).with_name("pg_restore.exe" if WINDOWS else "pg_restore")
+        if sibling.is_file():
+            return str(sibling)
+    if WINDOWS:
+        for root in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
+            if not root:
+                continue
+            for candidate in sorted(
+                Path(root).glob("PostgreSQL/*/bin/pg_restore.exe"), reverse=True
+            ):
+                return str(candidate)
+    return None
+
+
 def migrations_dir() -> Path:
     """Find migrations in a checkout or in a pip-installed data directory."""
     override = os.environ.get("CATEGORY_MIGRATIONS_DIR")

@@ -76,3 +76,35 @@ def test_windows_doctor_does_not_require_webkit(monkeypatch) -> None:
     assert "Tkinter" in names
     assert "GTK 4" not in names
     assert "WebKit 6" not in names
+
+
+def test_find_pg_restore_prefers_explicit_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = tmp_path / "pg_restore"
+    tool.write_text("")
+    monkeypatch.setenv("CATEGORY_PG_RESTORE", str(tool))
+    assert paths.find_pg_restore() == str(tool)
+
+
+def test_find_pg_restore_uses_dump_sibling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dump = tmp_path / "pg_dump"
+    dump.write_text("")
+    sibling = tmp_path / "pg_restore"
+    sibling.write_text("")
+    monkeypatch.delenv("CATEGORY_PG_RESTORE", raising=False)
+    monkeypatch.setenv("CATEGORY_PG_DUMP", str(dump))
+    assert paths.find_pg_restore() == str(sibling)
+
+
+def test_find_pg_restore_falls_back_to_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = tmp_path / "pg_restore"
+    tool.write_text("")
+    monkeypatch.delenv("CATEGORY_PG_RESTORE", raising=False)
+    monkeypatch.delenv("CATEGORY_PG_DUMP", raising=False)
+    monkeypatch.setattr(paths.shutil, "which", lambda name: str(tool) if name == "pg_restore" else None)
+    assert paths.find_pg_restore() == str(tool)

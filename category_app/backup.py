@@ -326,7 +326,7 @@ def _pg_restore_command(
 
 
 def _run_pg_restore(dsn: str, source: Path) -> None:
-    executable = shutil.which("pg_restore")
+    executable = paths.find_pg_restore()
     if executable is None:
         raise BackupError("找不到 pg_restore；请安装 PostgreSQL 客户端工具")
     command, env = _pg_restore_command(dsn, source, executable)
