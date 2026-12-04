@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -123,6 +124,20 @@ def test_pg_dump_command_keeps_password_out_of_argv(tmp_path):
     assert env["PGPASSWORD"] == "secret"
     assert "--host" in command and "db.example" in command
     assert "--dbname" in command and "notes" in command
+    assert "--file" not in command
+
+
+def test_run_pg_dump_streams_stdout_to_destination(tmp_path, monkeypatch):
+    destination = tmp_path / "dump"
+    monkeypatch.setattr(backup.paths, "find_pg_dump", lambda: "/usr/bin/pg_dump")
+
+    def fake_run(command, **kwargs):
+        kwargs["stdout"].write(b"custom dump")
+        return SimpleNamespace(returncode=0, stderr=b"")
+
+    monkeypatch.setattr(backup.subprocess, "run", fake_run)
+    backup._run_pg_dump("postgresql://user:secret@db.example/notes", destination)
+    assert destination.read_bytes() == b"custom dump"
 
 
 def test_verify_backup_detects_tampering(tmp_path):
@@ -196,4 +211,5 @@ def test_pg_restore_command_keeps_password_out_of_argv(tmp_path):
     assert "secret" not in " ".join(command)
     assert env["PGPASSWORD"] == "secret"
     assert "--dbname" in command and "notes" in command
+    assert "--file" not in command
     assert "--single-transaction" in command

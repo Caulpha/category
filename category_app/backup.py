@@ -115,8 +115,6 @@ def _pg_dump_command(
         "--format=custom",
         "--no-owner",
         "--no-acl",
-        "--file",
-        str(destination),
     ]
     for key, flag in (
         ("host", "--host"),
@@ -144,17 +142,19 @@ def _run_pg_dump(dsn: str, destination: Path) -> None:
         raise BackupError("找不到 pg_dump；请安装 PostgreSQL 客户端工具")
     command, env = _pg_dump_command(dsn, destination, executable)
     try:
-        completed = subprocess.run(
-            command,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        with destination.open("wb") as output:
+            completed = subprocess.run(
+                command,
+                env=env,
+                stdout=output,
+                stderr=subprocess.PIPE,
+                text=False,
+                check=False,
+            )
     except OSError as exc:
         raise BackupError(f"无法启动 pg_dump：{exc}") from exc
     if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout or "").strip()
+        detail = (completed.stderr or b"").decode("utf-8", "replace").strip()
         if len(detail) > 2000:
             detail = detail[-2000:]
         raise BackupError(f"pg_dump 失败（退出码 {completed.returncode}）：{detail}")
