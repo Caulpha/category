@@ -2,9 +2,9 @@
 
 It implements the safe core workflow first: browse managed and real roots,
 open a UTF-8 text file, edit/save atomically, manage tags, file relations and
-search registered files, and render a lightweight Markdown preview.  The graph
-and .multae views remain in the GTK application until ported behind a neutral
-boundary.
+search registered files, render a lightweight Markdown preview, and show the
+current file's one-hop relation graph.  The .multae and plugin views remain in
+the GTK application until ported behind a neutral boundary.
 """
 
 from __future__ import annotations
