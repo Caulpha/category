@@ -67,8 +67,9 @@ category-tk
 `CATEGORY_PG_DUMP`。Windows 数据目录为 `%LOCALAPPDATA%\category`（受管文件、
 历史、日志），配置在 `%APPDATA%\category`。
 
-Tk 前端目前覆盖文件树、文本编辑/原子保存、标签查看与增删、文件/标签搜索；
-关系、`.multae` 预览与图形视图仍只在 GTK 版。Windows 打包脚本和限制见
+Tk 前端目前覆盖文件树、文本编辑/原子保存、标签查看与增删、文件/标签搜索，以及文件
+关系与反向链接；`.multae` 渲染预览、图形视图与插件页面仍只在 GTK 版。Windows 打包
+脚本和限制见
 [packaging/windows/README.md](packaging/windows/README.md)。如需不安装 Python 的
 one-folder 发行版，按该文档运行 `build.ps1` 生成 `dist\category-tk`，整目录复制使用。
 源码树仍可用 `python -m category_app.app` 运行 GTK 版。

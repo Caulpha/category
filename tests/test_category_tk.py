@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from category_tk import app as tk_app
+from category_tk.library import relation_view
 from category_tk.model import (
     PreviewError,
     atomic_write_text,
@@ -75,3 +76,84 @@ def test_rollback_quietly_swallows_a_dropped_connection() -> None:
 
     app.conn = DroppedConnection()
     app._rollback_quietly()
+
+
+def test_relation_view_marks_outgoing_and_incoming_edges() -> None:
+    row = {
+        "other_id": 42,
+        "other_name": "note.md",
+        "other_path": "notes/note.md",
+        "rel_name": "references",
+    }
+    assert relation_view(row, False) == ("→", "references", "note.md")
+    assert relation_view(row, True) == ("←", "references", "note.md")
+
+
+def test_relation_view_falls_back_to_path_then_id() -> None:
+    assert relation_view(
+        {"other_id": 7, "other_path": "a/b.md", "rel_name": "mentions"}, False
+    )[2] == "a/b.md"
+    assert relation_view({"other_id": 7, "rel_name": "mentions"}, True)[2] == "#7"
+
+
+def test_refresh_relations_records_both_directions(monkeypatch) -> None:
+    class Tree:
+        def __init__(self) -> None:
+            self.rows = []
+
+        def delete(self, *items) -> None:
+            self.rows.clear()
+
+        def get_children(self):
+            return ()
+
+        def insert(self, parent, index, *, iid, values) -> None:
+            self.rows.append((iid, values))
+
+    class Hint:
+        def __init__(self) -> None:
+            self.text = ""
+
+        def configure(self, *, text: str) -> None:
+            self.text = text
+
+    page = {
+        "edges_out": [
+            {
+                "rel": 2,
+                "rel_name": "references",
+                "other_id": 9,
+                "other_name": "b.md",
+                "other_path": "b.md",
+                "other_root": "/root",
+            }
+        ],
+        "edges_in": [
+            {
+                "rel": 2,
+                "rel_name": "references",
+                "other_id": 3,
+                "other_name": "a.md",
+                "other_path": "a.md",
+                "other_root": "/root",
+            }
+        ],
+    }
+    monkeypatch.setattr(tk_app.service, "file_page", lambda conn, file_id: page)
+    app = object.__new__(tk_app.TkApp)
+    app.conn = object()
+    app.current_path = Path("current.md")
+    app.current_file_id = 5
+    app.relation_tree = Tree()
+    app.relation_hint = Hint()
+    app._relation_rows = {}
+    app._refresh_relations()
+    assert app.relation_tree.rows == [
+        ("rel0", ("→", "references", "b.md")),
+        ("rel1", ("←", "references", "a.md")),
+    ]
+    assert app._relation_rows["rel0"]["src"] == 5
+    assert app._relation_rows["rel0"]["dst"] == 9
+    assert app._relation_rows["rel1"]["src"] == 3
+    assert app._relation_rows["rel1"]["dst"] == 5
+    assert "出边 1" in app.relation_hint.text

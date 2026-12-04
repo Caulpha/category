@@ -1,8 +1,8 @@
 """A small Tkinter frontend for Windows.
 
 It implements the safe core workflow first: browse managed and real roots,
-open a UTF-8 text file, edit/save atomically, and manage tags or search
-registered files.  Relations, rendered preview and graph views remain in the
+open a UTF-8 text file, edit/save atomically, and manage tags, file relations
+and search registered files.  Rendered preview and graph views remain in the
 GTK application until they are ported behind a platform-neutral boundary.
 """
 
@@ -21,7 +21,7 @@ from category_app import actions, config as config_module
 from category_app import db, migrate, service
 from category_app.paths import SOURCE_ROOT
 
-from .library import file_path, path_identity
+from .library import file_path, path_identity, relation_view
 from .model import (
     PreviewError,
     atomic_write_text,
@@ -138,6 +138,7 @@ class TkApp:
             return
         self._set_status("已连接数据库")
         self.refresh()
+        self._refresh_relations()
 
     # -- widgets ------------------------------------------------------
     def _build(self) -> None:
@@ -154,6 +155,12 @@ class TkApp:
         tag_menu.add_command(label="给当前文件添加标签…", command=self._add_tag)
         tag_menu.add_command(label="移除当前文件的标签…", command=self._remove_tag)
         menu.add_cascade(label="标签", menu=tag_menu)
+        relation_menu = tk.Menu(menu, tearoff=False)
+        relation_menu.add_command(label="添加文件关系…", command=self._add_relation)
+        relation_menu.add_command(label="移除选中的关系…", command=self._remove_relation)
+        relation_menu.add_separator()
+        relation_menu.add_command(label="刷新关系", command=self._refresh_relations)
+        menu.add_cascade(label="关系", menu=relation_menu)
         database_menu = tk.Menu(menu, tearoff=False)
         database_menu.add_command(label="设置数据库连接…", command=self._set_dsn)
         menu.add_cascade(label="数据库", menu=database_menu)
@@ -212,14 +219,55 @@ class TkApp:
         self.path_label.pack(fill="x")
         self.current_tags = ttk.Label(right, text="", padding=(8, 0), foreground="#555")
         self.current_tags.pack(fill="x")
-        editor_frame = ttk.Frame(right)
-        editor_frame.pack(fill="both", expand=True)
+        editor_pane = ttk.Panedwindow(right, orient="vertical")
+        editor_pane.pack(fill="both", expand=True)
+        editor_frame = ttk.Frame(editor_pane)
+        editor_pane.add(editor_frame, weight=4)
         self.text = tk.Text(editor_frame, wrap="word", undo=True, font="TkFixedFont")
         text_scroll = ttk.Scrollbar(editor_frame, orient="vertical", command=self.text.yview)
         self.text.configure(yscrollcommand=text_scroll.set)
         self.text.pack(side="left", fill="both", expand=True)
         text_scroll.pack(side="right", fill="y")
         self.text.bind("<<Modified>>", self._on_modified)
+
+        relation_frame = ttk.LabelFrame(editor_pane, text="文件关系（出边 / 反向链接）", padding=4)
+        editor_pane.add(relation_frame, weight=1)
+        relation_toolbar = ttk.Frame(relation_frame)
+        relation_toolbar.pack(fill="x")
+        self.relation_hint = ttk.Label(
+            relation_toolbar, text="打开文件后显示关系", foreground="#555"
+        )
+        self.relation_hint.pack(side="left", fill="x", expand=True)
+        ttk.Button(relation_toolbar, text="添加…", command=self._add_relation).pack(side="right")
+        ttk.Button(relation_toolbar, text="移除", command=self._remove_relation).pack(
+            side="right", padx=(0, 4)
+        )
+        ttk.Button(relation_toolbar, text="刷新", command=self._refresh_relations).pack(
+            side="right", padx=(0, 4)
+        )
+        relation_tree_frame = ttk.Frame(relation_frame)
+        relation_tree_frame.pack(fill="both", expand=True)
+        self.relation_tree = ttk.Treeview(
+            relation_tree_frame,
+            columns=("direction", "relation", "target"),
+            show="headings",
+            height=4,
+            selectmode="browse",
+        )
+        self.relation_tree.heading("direction", text="方向")
+        self.relation_tree.heading("relation", text="关系")
+        self.relation_tree.heading("target", text="目标")
+        self.relation_tree.column("direction", width=48, stretch=False, anchor="center")
+        self.relation_tree.column("relation", width=110, stretch=False)
+        self.relation_tree.column("target", width=320, stretch=True)
+        relation_scroll = ttk.Scrollbar(
+            relation_tree_frame, orient="vertical", command=self.relation_tree.yview
+        )
+        self.relation_tree.configure(yscrollcommand=relation_scroll.set)
+        self.relation_tree.pack(side="left", fill="both", expand=True)
+        relation_scroll.pack(side="right", fill="y")
+        self.relation_tree.bind("<Double-1>", lambda _event: self._open_relation())
+        self._relation_rows: dict[str, dict[str, Any]] = {}
         self.status = ttk.Label(self.root, text="", anchor="w", padding=(8, 4))
         self.status.pack(fill="x")
         self.root.bind("<Control-s>", lambda _event: self.save())
@@ -323,6 +371,7 @@ class TkApp:
         self.path_label.configure(text=str(path))
         self._update_title()
         self._refresh_current_tags()
+        self._refresh_relations()
         self._set_status(f"已打开 {path.name}")
 
     def save(self) -> bool:
@@ -342,6 +391,7 @@ class TkApp:
             registration_failed = self.current_file_id is None
         self._update_title()
         self._refresh_current_tags()
+        self._refresh_relations()
         self._refresh_tags()
         if registration_failed:
             self._set_status(
@@ -551,6 +601,219 @@ class TkApp:
             return
         self._refresh_current_tags()
         self._set_status("已移除标签")
+
+    def _refresh_relations(self) -> None:
+        self.relation_tree.delete(*self.relation_tree.get_children())
+        self._relation_rows.clear()
+        if self.conn is None:
+            self.relation_hint.configure(text="离线模式不显示文件关系")
+            return
+        if self.current_path is None:
+            self.relation_hint.configure(text="打开文件后显示关系")
+            return
+        if self.current_file_id is None:
+            self.relation_hint.configure(text="未登记：保存后可用文件关系")
+            return
+        try:
+            page = service.file_page(self.conn, self.current_file_id)
+        except Exception as exc:
+            self._rollback_quietly()
+            self.relation_hint.configure(text=f"读取关系失败：{exc}")
+            return
+        if not page:
+            self.relation_hint.configure(text="当前文件没有数据库记录")
+            return
+        out_rows = list(page.get("edges_out", []))
+        in_rows = list(page.get("edges_in", []))
+        for inbound, rows in ((False, out_rows), (True, in_rows)):
+            for row in rows:
+                direction, rel_name, target_name = relation_view(row, inbound)
+                other_id = int(row["other_id"])
+                iid = f"rel{len(self._relation_rows)}"
+                self.relation_tree.insert(
+                    "", "end", iid=iid, values=(direction, rel_name, target_name)
+                )
+                record = dict(row)
+                record.update(
+                    {
+                        "inbound": inbound,
+                        "direction": direction,
+                        "rel_name": rel_name,
+                        "target_name": target_name,
+                        "src": self.current_file_id if not inbound else other_id,
+                        "dst": other_id if not inbound else self.current_file_id,
+                    }
+                )
+                self._relation_rows[iid] = record
+        if out_rows or in_rows:
+            self.relation_hint.configure(
+                text=f"出边 {len(out_rows)} · 反向链接 {len(in_rows)}（双击目标打开）"
+            )
+        else:
+            self.relation_hint.configure(text="当前文件还没有文件关系")
+
+    def _open_relation(self) -> None:
+        selection = self.relation_tree.selection()
+        if not selection:
+            return
+        row = self._relation_rows.get(selection[0])
+        if row is None:
+            return
+        root = row.get("other_root")
+        rel = row.get("other_path")
+        if not root or not rel:
+            messagebox.showinfo("无法打开", "这条关系没有可用的目标路径。", parent=self.root)
+            return
+        target = file_path(str(root), str(rel))
+        if not target.is_file():
+            messagebox.showinfo("文件不存在", f"磁盘上找不到：\n{target}", parent=self.root)
+            return
+        self.open_file(target)
+
+    def _add_relation(self) -> None:
+        if self.conn is None:
+            messagebox.showinfo("离线模式", "连接数据库后才能管理文件关系。", parent=self.root)
+            return
+        if self.current_path is None:
+            messagebox.showinfo("没有文件", "请先打开一个文件。", parent=self.root)
+            return
+        file_id = self.current_file_id or self._ensure_registered(self.current_path)
+        if file_id is None:
+            return
+        try:
+            relation_tags = [
+                row for row in service.list_tags(self.conn) if row.get("is_relation")
+            ]
+            other_files = [
+                row for row in service.list_files(self.conn) if int(row["file_id"]) != file_id
+            ]
+        except Exception as exc:
+            self._rollback_quietly()
+            messagebox.showerror("读取关系失败", str(exc), parent=self.root)
+            return
+        if not relation_tags:
+            messagebox.showinfo("没有关系类型", "请先在 GTK 版或数据库里创建关系标签。", parent=self.root)
+            return
+        relation = self._choose_item(
+            "添加文件关系",
+            "选择关系类型：",
+            [(str(row["tag_name"]), row) for row in relation_tags],
+        )
+        if relation is None:
+            return
+        if not other_files:
+            messagebox.showinfo("没有目标文件", "数据库里还没有其他文件。", parent=self.root)
+            return
+
+        def file_label(row: dict[str, Any]) -> str:
+            name = str(row.get("original_name") or row.get("rel_path") or "")
+            rel = str(row.get("rel_path") or "")
+            return f"{name} — {rel}" if rel and rel != name else name
+
+        target = self._choose_item(
+            "添加文件关系",
+            "选择目标文件：",
+            [(file_label(row), row) for row in other_files],
+        )
+        if target is None:
+            return
+        reverse = messagebox.askyesnocancel(
+            "关系方向",
+            "把当前文件作为源（当前文件 → 目标）吗？\n选“否”则目标 → 当前文件。",
+            parent=self.root,
+        )
+        if reverse is None:
+            return
+        if reverse:
+            src, dst = int(file_id), int(target["file_id"])
+        else:
+            src, dst = int(target["file_id"]), int(file_id)
+        try:
+            actions.add_file_edge(self.conn, src, dst, int(relation["tag_id"]))
+            self.conn.commit()
+        except Exception as exc:
+            self._rollback_quietly()
+            messagebox.showerror("添加关系失败", str(exc), parent=self.root)
+            return
+        self.current_file_id = file_id
+        self._refresh_relations()
+        self._set_status(f"已添加关系：{relation['tag_name']}")
+
+    def _remove_relation(self) -> None:
+        if self.conn is None:
+            messagebox.showinfo("离线模式", "连接数据库后才能管理文件关系。", parent=self.root)
+            return
+        selection = self.relation_tree.selection()
+        if not selection:
+            messagebox.showinfo("选择关系", "请先在右侧选择要移除的关系。", parent=self.root)
+            return
+        row = self._relation_rows.get(selection[0])
+        if row is None:
+            return
+        description = f"{row['direction']} {row['rel_name']} {row['target_name']}"
+        if not messagebox.askyesno(
+            "移除关系", f"确定移除这条关系吗？\n{description}", parent=self.root
+        ):
+            return
+        try:
+            actions.remove_file_edge(
+                self.conn, int(row["src"]), int(row["dst"]), int(row["rel"])
+            )
+            self.conn.commit()
+        except Exception as exc:
+            self._rollback_quietly()
+            messagebox.showerror("移除关系失败", str(exc), parent=self.root)
+            return
+        self._refresh_relations()
+        self._set_status("已移除关系")
+
+    def _choose_item(self, title: str, prompt: str, items: list[tuple[str, Any]]) -> Any | None:
+        """Show a modal list and return the selected item's value."""
+        if not items:
+            return None
+        window = tk.Toplevel(self.root)
+        window.title(title)
+        window.transient(self.root)
+        window.resizable(False, True)
+        ttk.Label(window, text=prompt, padding=(8, 8)).pack(fill="x")
+        frame = ttk.Frame(window, padding=(8, 0, 8, 8))
+        frame.pack(fill="both", expand=True)
+        listbox = tk.Listbox(
+            frame, width=60, height=min(16, len(items)), exportselection=False
+        )
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=listbox.yview)
+        listbox.configure(yscrollcommand=scroll.set)
+        for label, _value in items:
+            listbox.insert("end", label)
+        listbox.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        result: dict[str, Any] = {"value": None}
+
+        def accept(_event=None) -> None:
+            selection = listbox.curselection()
+            if not selection:
+                return
+            result["value"] = items[int(selection[0])][1]
+            window.destroy()
+
+        def cancel(_event=None) -> None:
+            window.destroy()
+
+        buttons = ttk.Frame(window, padding=(8, 0, 8, 8))
+        buttons.pack(fill="x")
+        ttk.Button(buttons, text="取消", command=cancel).pack(side="right")
+        ttk.Button(buttons, text="确定", command=accept).pack(side="right", padx=(0, 4))
+        listbox.selection_set(0)
+        listbox.activate(0)
+        listbox.focus_set()
+        listbox.bind("<Double-1>", accept)
+        window.bind("<Return>", accept)
+        window.bind("<Escape>", cancel)
+        window.protocol("WM_DELETE_WINDOW", window.destroy)
+        window.update_idletasks()
+        window.grab_set()
+        self.root.wait_window(window)
+        return result["value"]
 
     def _open_selected_tag(self) -> None:
         if self.conn is None:

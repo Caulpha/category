@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 
 def path_identity(path: Path, roots: Iterable[str | Path]) -> tuple[Path, str] | None:
@@ -20,3 +20,13 @@ def path_identity(path: Path, roots: Iterable[str | Path]) -> tuple[Path, str] |
 def file_path(root_key: str | Path, rel_path: str | Path) -> Path:
     """Resolve a database file row back to its on-disk path."""
     return Path(root_key).expanduser() / Path(rel_path)
+
+
+def relation_view(row: dict[str, Any], inbound: bool) -> tuple[str, str, str]:
+    """Return the direction, relation name and target label for a file edge."""
+    target = row.get("other_name") or row.get("other_path") or f"#{row.get('other_id')}"
+    return (
+        "←" if inbound else "→",
+        str(row.get("rel_name") or ""),
+        str(target),
+    )

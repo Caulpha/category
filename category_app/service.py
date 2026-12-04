@@ -208,7 +208,7 @@ def file_page(conn: psycopg.Connection[Any], file_id: int) -> dict[str, Any] | N
             """
             select fr.rel, rt.tag_name as rel_name,
                    f.file_id as other_id, f.original_name as other_name,
-                   f.rel_path as other_path
+                   f.rel_path as other_path, f.root_key as other_root
             from category.file_rel fr
             join category.tag rt on rt.tag_id = fr.rel
             join category.file f on f.file_id = fr.dst
@@ -222,7 +222,7 @@ def file_page(conn: psycopg.Connection[Any], file_id: int) -> dict[str, Any] | N
             """
             select fr.rel, rt.tag_name as rel_name,
                    f.file_id as other_id, f.original_name as other_name,
-                   f.rel_path as other_path
+                   f.rel_path as other_path, f.root_key as other_root
             from category.file_rel fr
             join category.tag rt on rt.tag_id = fr.rel
             join category.file f on f.file_id = fr.src
