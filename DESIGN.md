@@ -186,4 +186,4 @@ GUI 大模块按职责分层，新增功能不要重新堆回入口文件：
 
 路径按平台解析：源码树继续使用仓库根下的 `file/`；安装版在 Linux 使用 XDG data/config/cache/state，在 Windows 使用 `%LOCALAPPDATA%\\category`（受管文件、历史、缓存、日志）和 `%APPDATA%\\category`（配置）。历史、模型和向量始终放在平台数据目录，不随源码树移动。数据库 DSN 优先级为 `CATEGORY_DSN` → `config.json` 的 `database.dsn` → 开发默认值；`pg_dump` 通过 PATH、`CATEGORY_PG_DUMP` 或 Windows PostgreSQL 安装目录发现。
 
-Tk 前端目前提供文件树、UTF-8 文本编辑和原子保存、导入外部文件、文件重命名（磁盘与数据库同步）、标签查看/增删、文件/标签搜索、文件关系/反向链接、轻量 Markdown 预览、文件关系图，以及 `.multae` 的只读 Markdown 预览；`.multae` 的媒体显示/编辑和插件页面仍以 GTK 版为准。新增 Windows 功能应优先沉到 `category_app` 的纯服务函数，再分别接两个 UI，不要把业务逻辑写进 `category_tk.app`。
+Tk 前端目前提供文件树、UTF-8 文本编辑和原子保存、导入外部文件、文件重命名（磁盘与数据库同步）、标签查看/增删、文件/标签/正文搜索、文件关系/反向链接、轻量 Markdown 预览、文件关系图，以及 `.multae` 的只读 Markdown 预览；`.multae` 的媒体显示/编辑和插件页面仍以 GTK 版为准。新增 Windows 功能应优先沉到 `category_app` 的纯服务函数，再分别接两个 UI，不要把业务逻辑写进 `category_tk.app`。

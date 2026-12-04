@@ -22,6 +22,7 @@ from category_app import actions, config as config_module
 from category_app import db, migrate, service
 from category_app.paths import SOURCE_ROOT
 
+from .content_search import ContentHit, search_contents
 from .graph import edge_midpoint, graph_layout
 from .library import file_path, path_identity, relation_view, validate_file_name
 from .preview import preview_segments
@@ -303,6 +304,7 @@ class TkApp:
         relation_scroll.pack(side="right", fill="y")
         self.relation_tree.bind("<Double-1>", lambda _event: self._open_relation())
         self._relation_rows: dict[str, dict[str, Any]] = {}
+        self._content_hits: list[ContentHit] = []
         self.status = ttk.Label(self.root, text="", anchor="w", padding=(8, 4))
         self.status.pack(fill="x")
         self.root.bind("<Control-s>", lambda _event: self.save())
@@ -1190,18 +1192,24 @@ class TkApp:
         query = self.search_var.get().strip()
         if not query:
             return
-        if self.conn is None:
-            messagebox.showinfo("离线模式", "连接数据库后才能搜索。", parent=self.root)
-            return
-        try:
-            result = service.basic_search(self.conn, query)
-        except Exception as exc:
-            self._rollback_quietly()
-            messagebox.showerror("搜索失败", str(exc), parent=self.root)
-            return
-        self._show_search_results(query, result)
+        result: dict[str, Any] = {"files": [], "tags": []}
+        if self.conn is not None:
+            try:
+                result = service.basic_search(self.conn, query)
+            except Exception as exc:
+                self._rollback_quietly()
+                messagebox.showerror("搜索失败", str(exc), parent=self.root)
+                return
+        content = search_contents(self.roots, query)
+        self._show_search_results(query, result, content)
 
-    def _show_search_results(self, query: str, result: dict[str, Any]) -> None:
+    def _show_search_results(
+        self,
+        query: str,
+        result: dict[str, Any],
+        content: list[ContentHit] | None = None,
+    ) -> None:
+        content = content or []
         window = tk.Toplevel(self.root)
         window.title(f"搜索：{query}")
         window.geometry("760x460")
@@ -1210,7 +1218,11 @@ class TkApp:
         frame.pack(fill="both", expand=True)
         ttk.Label(
             frame,
-            text=f"文件 {len(result.get('files', []))} · 标签 {len(result.get('tags', []))}（双击文件打开）",
+            text=(
+                f"文件 {len(result.get('files', []))} · "
+                f"标签 {len(result.get('tags', []))} · "
+                f"正文 {len(content)}（双击打开）"
+            ),
         ).pack(anchor="w", pady=(0, 6))
         columns = ("kind", "name", "detail")
         tree = ttk.Treeview(frame, columns=columns, show="headings")
@@ -1238,6 +1250,14 @@ class TkApp:
                 iid=f"tag:{row['tag_id']}",
                 values=("标签", row["tag_name"], row.get("tag_info") or ""),
             )
+        self._content_hits = content
+        for index, hit in enumerate(content):
+            tree.insert(
+                "",
+                "end",
+                iid=f"content:{index}",
+                values=("正文", f"{hit.path.name}:{hit.line_number}", hit.line),
+            )
         tree.bind("<Double-1>", lambda _event: self._open_search_result(tree, window))
 
     def _open_search_result(self, tree: Any, window: Any) -> None:
@@ -1248,6 +1268,15 @@ class TkApp:
         try:
             ident = int(raw_id)
         except ValueError:
+            return
+        if kind == "content":
+            if 0 <= ident < len(self._content_hits):
+                hit = self._content_hits[ident]
+                window.destroy()
+                if hit.path.is_file():
+                    self.open_file(hit.path)
+                else:
+                    messagebox.showinfo("文件不存在", str(hit.path), parent=self.root)
             return
         if kind == "tag":
             for index, tag_id in enumerate(self._tag_ids):
