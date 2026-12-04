@@ -63,7 +63,7 @@ def cleanup(names: tuple[str, str, str, str], ext: str) -> None:
             (list(names[2:]),),
         )
         conn.commit()
-    operations.renumber_ids()
+    operations.renumber_ids(create_safety_backup=False)
 
 
 def main() -> None:
@@ -110,7 +110,7 @@ def main() -> None:
             )
             conn.commit()
 
-        result = operations.renumber_ids()
+        result = operations.renumber_ids(create_safety_backup=False)
         assert result.files >= 2 and result.tags >= 2, result
         with db.connect() as conn:
             files = db.rows(conn, "select file_id, original_name from category.file order by file_id")

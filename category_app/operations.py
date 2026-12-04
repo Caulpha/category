@@ -662,6 +662,7 @@ class RenumberResult:
 
     files: int
     tags: int
+    safety_backup: Path | None = None
 
 
 _RENUMBER_LOCK = threading.Lock()
@@ -846,13 +847,37 @@ SELECT 1
 """
 
 
-def renumber_ids() -> RenumberResult:
+def renumber_ids(
+    *,
+    backup_parent: str | Path | None = None,
+    create_safety_backup: bool = True,
+    pg_dump_runner: Callable[[str, Path], None] | None = None,
+    managed_root: str | Path | None = None,
+    history_root: str | Path | None = None,
+    vectors_root: str | Path | None = None,
+) -> RenumberResult:
     """Compact file and tag ids to consecutive values starting at 1.
 
-    This intentionally invalidates ``{{category:<id>}}`` references: ids are
-    the persisted identity those references point at.
+    A safety backup is created before the transaction so a failed or unwanted
+    renumber can be restored.  This intentionally invalidates
+    ``{{category:<id>}}`` references: ids are the persisted identity those
+    references point at.
     """
     with _RENUMBER_LOCK:
+        snapshot: Path | None = None
+        if create_safety_backup:
+            parent = (
+                Path(backup_parent).expanduser()
+                if backup_parent
+                else Path.home() / "category-backups"
+            )
+            snapshot = backup.create_backup(
+                parent,
+                pg_dump_runner=pg_dump_runner,
+                managed_root=managed_root,
+                history_root=history_root,
+                vectors_root=vectors_root,
+            ).path
         with writes.transaction() as conn:
             file_counts = db.one(
                 conn,
@@ -880,4 +905,4 @@ def renumber_ids() -> RenumberResult:
                 conn.execute("delete from category.graph_revision")
             _reset_identity(conn, "category.file", "file_id")
             _reset_identity(conn, "category.tag", "tag_id")
-            return RenumberResult(files=files, tags=tags)
+            return RenumberResult(files=files, tags=tags, safety_backup=snapshot)

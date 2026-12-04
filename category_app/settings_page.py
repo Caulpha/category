@@ -1246,7 +1246,7 @@ class SettingsPageMixin:
                 "这会把所有文件和标签的编号压缩为连续值。\n\n"
                 "警告：所有旧的 {{category:<id>}} 引用会失效；"
                 "已打开的文件/标签页会关闭，未保存的修改会丢失。\n\n"
-                "建议先创建本地备份。确定继续吗？"
+                "执行前会自动创建当前库的安全备份。确定继续吗？"
             ),
             self._start_renumber,
             yes="确认重编号",
@@ -1258,7 +1258,7 @@ class SettingsPageMixin:
         self._renumber_running = True
         if getattr(self, "_renumber_button", None) is not None:
             self._renumber_button.set_sensitive(False)
-        message = "正在重编号…"
+        message = "正在创建安全备份并重编号…"
         self._renumber_status_text = message
         if getattr(self, "_renumber_status", None) is not None:
             self._renumber_status.set_text(message)
@@ -1315,6 +1315,8 @@ class SettingsPageMixin:
         self.refresh()
         self._refresh_clear_counts()
         message = f"已重编号：文件 {result.files} 个，标签 {result.tags} 个。"
+        if result.safety_backup is not None:
+            message += f" 安全备份：{result.safety_backup}"
         self._renumber_status_text = message
         if getattr(self, "_renumber_status", None) is not None:
             self._renumber_status.set_text(message)
