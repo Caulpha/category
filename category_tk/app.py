@@ -172,6 +172,8 @@ class TkApp:
         tag_menu = tk.Menu(menu, tearoff=False)
         tag_menu.add_command(label="给当前文件添加标签…", command=self._add_tag)
         tag_menu.add_command(label="移除当前文件的标签…", command=self._remove_tag)
+        tag_menu.add_separator()
+        tag_menu.add_command(label="管理标签…", command=self._manage_tags)
         menu.add_cascade(label="标签", menu=tag_menu)
         relation_menu = tk.Menu(menu, tearoff=False)
         relation_menu.add_command(label="添加文件关系…", command=self._add_relation)
@@ -974,6 +976,178 @@ class TkApp:
             return
         self._refresh_current_tags()
         self._set_status("已移除标签")
+
+    def _manage_tags(self) -> None:
+        if self.conn is None:
+            messagebox.showinfo("离线模式", "连接数据库后才能管理标签。", parent=self.root)
+            return
+        existing = getattr(self, "_tag_window", None)
+        if existing is not None:
+            existing.lift()
+            existing.focus_force()
+            return
+        window = tk.Toplevel(self.root)
+        window.title("标签管理")
+        window.geometry("560x460")
+        window.transient(self.root)
+        self._tag_window = window
+        self._tag_window.bind("<Escape>", lambda _event: self._close_tag_manager())
+        window.protocol("WM_DELETE_WINDOW", self._close_tag_manager)
+
+        frame = ttk.Frame(window, padding=8)
+        frame.pack(fill="both", expand=True)
+        self._tag_hint = ttk.Label(frame, text="")
+        self._tag_hint.pack(fill="x", pady=(0, 6))
+        tree_frame = ttk.Frame(frame)
+        tree_frame.pack(fill="both", expand=True)
+        self._tag_tree = ttk.Treeview(
+            tree_frame,
+            columns=("name", "kind"),
+            show="headings",
+            selectmode="browse",
+        )
+        self._tag_tree.heading("name", text="标签")
+        self._tag_tree.heading("kind", text="类型")
+        self._tag_tree.column("name", width=360, anchor="w")
+        self._tag_tree.column("kind", width=110, anchor="center")
+        scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=self._tag_tree.yview)
+        self._tag_tree.configure(yscrollcommand=scroll.set)
+        self._tag_tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self._tag_tree.bind("<Double-1>", lambda _event: self._rename_tag())
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill="x", pady=(8, 0))
+        ttk.Button(buttons, text="新建标签…", command=self._create_tag).pack(side="left")
+        ttk.Button(buttons, text="新建关系标签…", command=self._create_relation_tag).pack(
+            side="left", padx=(6, 0)
+        )
+        ttk.Button(buttons, text="重命名…", command=self._rename_tag).pack(
+            side="left", padx=(6, 0)
+        )
+        ttk.Button(buttons, text="删除…", command=self._delete_tag).pack(side="left", padx=(6, 0))
+        ttk.Button(buttons, text="关闭", command=self._close_tag_manager).pack(side="right")
+        self._reload_tag_manager()
+
+    def _close_tag_manager(self) -> None:
+        window = getattr(self, "_tag_window", None)
+        if window is not None:
+            window.destroy()
+        self._tag_window = None
+        self._tag_tree = None
+
+    def _reload_tag_manager(self) -> None:
+        tree = getattr(self, "_tag_tree", None)
+        if tree is None or self.conn is None:
+            return
+        tree.delete(*tree.get_children(""))
+        try:
+            rows = service.list_tags(self.conn)
+        except Exception as exc:
+            self._rollback_quietly()
+            self._tag_hint.configure(text=f"读取标签失败：{exc}")
+            return
+        for row in rows:
+            tree.insert(
+                "",
+                "end",
+                iid=str(row["tag_id"]),
+                values=(str(row["tag_name"]), "关系" if row.get("is_relation") else "普通"),
+            )
+        self._tag_hint.configure(text=f"共 {len(rows)} 个标签；双击可重命名")
+
+    def _selected_tag(self) -> tuple[int, str, bool] | None:
+        tree = getattr(self, "_tag_tree", None)
+        if tree is None:
+            return None
+        selection = tree.selection()
+        if not selection:
+            messagebox.showinfo("选择标签", "请先在列表中选择一个标签。", parent=self._tag_window)
+            return None
+        values = tree.item(selection[0], "values")
+        return int(selection[0]), str(values[0]), str(values[1]) == "关系"
+
+    def _create_tag(self) -> None:
+        if self.conn is None:
+            return
+        name = simpledialog.askstring("新建标签", "标签名：", parent=self._tag_window)
+        if not name or not name.strip():
+            return
+        try:
+            actions.create_tag(self.conn, name.strip())
+            self.conn.commit()
+        except Exception as exc:
+            self._rollback_quietly()
+            messagebox.showerror("新建标签失败", str(exc), parent=self._tag_window)
+            return
+        self._after_tag_change(f"已创建标签：{name.strip()}")
+
+    def _create_relation_tag(self) -> None:
+        if self.conn is None:
+            return
+        name = simpledialog.askstring("新建关系标签", "关系名：", parent=self._tag_window)
+        if not name or not name.strip():
+            return
+        try:
+            actions.create_relation_tag(self.conn, name.strip())
+            self.conn.commit()
+        except Exception as exc:
+            self._rollback_quietly()
+            messagebox.showerror("新建关系标签失败", str(exc), parent=self._tag_window)
+            return
+        self._after_tag_change(f"已创建关系标签：{name.strip()}（默认非传递、非自反、非对称）")
+
+    def _rename_tag(self) -> None:
+        if self.conn is None:
+            return
+        selected = self._selected_tag()
+        if selected is None:
+            return
+        tag_id, old_name, _is_relation = selected
+        name = simpledialog.askstring(
+            "重命名标签", "新标签名：", initialvalue=old_name, parent=self._tag_window
+        )
+        if not name or not name.strip():
+            return
+        try:
+            actions.rename_tag(self.conn, tag_id, name.strip())
+            self.conn.commit()
+        except Exception as exc:
+            self._rollback_quietly()
+            messagebox.showerror("重命名标签失败", str(exc), parent=self._tag_window)
+            return
+        self._after_tag_change(f"已重命名标签：{old_name} → {name.strip()}")
+
+    def _delete_tag(self) -> None:
+        if self.conn is None:
+            return
+        selected = self._selected_tag()
+        if selected is None:
+            return
+        tag_id, name, is_relation = selected
+        if is_relation:
+            prompt = (
+                f"删除关系标签「{name}」会同时删除所有相关关系边。\n\n"
+                "确定继续吗？"
+            )
+        else:
+            prompt = f"删除标签「{name}」？\n\n所有文件上的这个标签都会移除。"
+        if not messagebox.askyesno("删除标签", prompt, parent=self._tag_window):
+            return
+        try:
+            actions.delete_tag(self.conn, tag_id)
+            self.conn.commit()
+        except Exception as exc:
+            self._rollback_quietly()
+            messagebox.showerror("删除标签失败", str(exc), parent=self._tag_window)
+            return
+        self._after_tag_change(f"已删除标签：{name}")
+
+    def _after_tag_change(self, message: str) -> None:
+        self._reload_tag_manager()
+        self._refresh_tags()
+        self._refresh_current_tags()
+        self._refresh_relations()
+        self._set_status(message)
 
     def _refresh_relations(self) -> None:
         self.relation_tree.delete(*self.relation_tree.get_children())
