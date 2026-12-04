@@ -272,6 +272,7 @@ class TkApp:
         file_menu.add_command(label="重命名当前文件…", command=self._rename_current)
         file_menu.add_command(label="删除当前文件…", command=self._delete_current)
         file_menu.add_separator()
+        file_menu.add_command(label="设置…", command=self._open_settings)
         file_menu.add_command(label="刷新目录", command=self.refresh, accelerator="F5")
         file_menu.add_separator()
         file_menu.add_command(label="退出", command=self._close)
@@ -455,6 +456,87 @@ class TkApp:
         self.root.bind("<Control-f>", lambda _event: self._find_dialog())
         self.root.bind("<Control-h>", lambda _event: self._replace_dialog())
         self.root.bind("<F5>", lambda _event: self.refresh())
+
+    def _open_settings(self) -> None:
+        existing = getattr(self, "_settings_window", None)
+        if existing is not None and existing.winfo_exists():
+            existing.lift()
+            existing.focus_set()
+            return
+        window = tk.Toplevel(self.root)
+        self._settings_window = window
+        window.title("设置")
+        window.geometry("660x440")
+        window.transient(self.root)
+        frame = ttk.Frame(window, padding=12)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text=f"受管目录：{self.managed_root}", wraplength=600).pack(
+            anchor="w"
+        )
+        ttk.Label(frame, text=f"配置：{config_module.config_path()}", wraplength=600).pack(
+            anchor="w", pady=(4, 10)
+        )
+        ttk.Label(frame, text="实目录（只读挂载，可浏览和搜索）").pack(anchor="w")
+        list_frame = ttk.Frame(frame)
+        list_frame.pack(fill="both", expand=True, pady=(4, 8))
+        self._settings_list = tk.Listbox(list_frame, height=8, exportselection=False)
+        scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self._settings_list.yview)
+        self._settings_list.configure(yscrollcommand=scroll.set)
+        self._settings_list.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        for item in self.config.data.get("real_roots", []):
+            self._settings_list.insert("end", str(item))
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill="x")
+        ttk.Button(buttons, text="添加实目录…", command=self._add_real_root).pack(side="left")
+        ttk.Button(buttons, text="移除", command=self._remove_real_root).pack(
+            side="left", padx=(6, 0)
+        )
+        ttk.Button(buttons, text="保存", command=self._save_settings).pack(side="right")
+        ttk.Button(buttons, text="取消", command=window.destroy).pack(
+            side="right", padx=(0, 6)
+        )
+        window.bind("<Escape>", lambda _event: window.destroy())
+
+    def _add_real_root(self) -> None:
+        directory = filedialog.askdirectory(
+            parent=self._settings_window, title="选择要挂载的实目录"
+        )
+        if not directory:
+            return
+        path = str(Path(directory).expanduser().resolve())
+        current = list(self._settings_list.get(0, "end"))
+        if path in current:
+            self._set_status("这个目录已经挂载")
+            return
+        self._settings_list.insert("end", path)
+
+    def _remove_real_root(self) -> None:
+        selection = self._settings_list.curselection()
+        if not selection:
+            messagebox.showinfo(
+                "移除实目录", "请先选择要移除的目录。", parent=self._settings_window
+            )
+            return
+        for index in reversed(selection):
+            self._settings_list.delete(index)
+
+    def _save_settings(self) -> None:
+        roots = [str(item) for item in self._settings_list.get(0, "end")]
+        self.config.data["real_roots"] = roots
+        try:
+            self.config.save()
+        except Exception as exc:
+            messagebox.showerror("保存设置失败", str(exc), parent=self._settings_window)
+            return
+        self.roots = root_paths(self.managed_root, roots)
+        self.refresh()
+        if self.current_path is not None:
+            self._refresh_current_tags()
+            self._refresh_relations()
+        self._set_status(f"已保存设置（{len(roots)} 个实目录）")
+        self._settings_window.destroy()
+        self._settings_window = None
 
     # -- tree ---------------------------------------------------------
     def refresh(self) -> None:
