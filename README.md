@@ -174,7 +174,7 @@ python3 -m category_app.app --multae book.multae
 - `vectors/`：语义向量（可选）；
 - `manifest.json`：格式版本、应用 schema 版本、清单、数量和 dump 的 SHA-256。
 
-需要 `pg_dump`（PostgreSQL 客户端）。备份先写入临时目录，全部成功后才改名为
+需要 `pg_dump`（PostgreSQL 客户端）；恢复还需要同版本的 `pg_restore`。备份先写入临时目录，全部成功后才改名为
 `category-backup-<时间戳>`；目标目录不能位于受管 `file/`、历史或向量目录内。
 备份不包含应用配置、opener、插件和模型文件。
 
