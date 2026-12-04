@@ -67,8 +67,8 @@ category-tk
 `CATEGORY_PG_DUMP`。Windows 数据目录为 `%LOCALAPPDATA%\category`（受管文件、
 历史、日志），配置在 `%APPDATA%\category`。
 
-Tk 前端目前只覆盖文件树、文本编辑和原子保存；标签、关系、搜索、`.multae`
-预览与图形视图仍只在 GTK 版。Windows 打包脚本和限制见
+Tk 前端目前覆盖文件树、文本编辑/原子保存、标签查看与增删、文件/标签搜索；
+关系、`.multae` 预览与图形视图仍只在 GTK 版。Windows 打包脚本和限制见
 [packaging/windows/README.md](packaging/windows/README.md)。源码树仍可用
 `python -m category_app.app` 运行 GTK 版。
 

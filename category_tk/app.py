@@ -1,9 +1,9 @@
 """A small Tkinter frontend for Windows.
 
-It intentionally implements the safe core workflow first: browse managed and
-real roots, open a UTF-8 text file, edit it, and save atomically.  Tags,
-relations, search and rendered preview remain in the GTK application until
-they are ported behind a platform-neutral service boundary.
+It implements the safe core workflow first: browse managed and real roots,
+open a UTF-8 text file, edit/save atomically, and manage tags or search
+registered files.  Relations, rendered preview and graph views remain in the
+GTK application until they are ported behind a platform-neutral boundary.
 """
 
 from __future__ import annotations
@@ -17,10 +17,11 @@ from typing import Any
 import psycopg
 from psycopg.rows import dict_row
 
-from category_app import config as config_module
+from category_app import actions, config as config_module
 from category_app import db, migrate, service
 from category_app.paths import SOURCE_ROOT
 
+from .library import file_path, path_identity
 from .model import (
     PreviewError,
     atomic_write_text,
@@ -72,11 +73,13 @@ class TkApp:
         self.roots = root_paths(self.managed_root, self.config.data.get("real_roots", []))
         self.conn: psycopg.Connection[Any] | None = None
         self.current_path: Path | None = None
+        self.current_file_id: int | None = None
         self.dirty = False
         if not offline:
             self._connect()
         self._build()
         self.refresh()
+        self._refresh_tags()
         self._update_title()
 
     # -- connection ---------------------------------------------------
@@ -86,6 +89,8 @@ class TkApp:
             self.conn = psycopg.connect(dsn, row_factory=dict_row)
             migrate.apply_migrations(self.conn)
         except Exception as exc:
+            if self.conn is not None:
+                self.conn.close()
             self.conn = None
             retry = messagebox.askyesno(
                 "数据库不可用",
@@ -108,9 +113,16 @@ class TkApp:
         )
         if not value:
             return
+        conn = None
         try:
             conn = psycopg.connect(value, row_factory=dict_row)
+            migrate.apply_migrations(conn)
         except Exception as exc:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
             messagebox.showerror("连接失败", str(exc), parent=self.root)
             return
         if self.conn is not None:
@@ -138,6 +150,10 @@ class TkApp:
         file_menu.add_separator()
         file_menu.add_command(label="退出", command=self._close)
         menu.add_cascade(label="文件", menu=file_menu)
+        tag_menu = tk.Menu(menu, tearoff=False)
+        tag_menu.add_command(label="给当前文件添加标签…", command=self._add_tag)
+        tag_menu.add_command(label="移除当前文件的标签…", command=self._remove_tag)
+        menu.add_cascade(label="标签", menu=tag_menu)
         database_menu = tk.Menu(menu, tearoff=False)
         database_menu.add_command(label="设置数据库连接…", command=self._set_dsn)
         menu.add_cascade(label="数据库", menu=database_menu)
@@ -147,6 +163,12 @@ class TkApp:
         toolbar.pack(fill="x")
         ttk.Button(toolbar, text="刷新", command=self.refresh).pack(side="left")
         ttk.Button(toolbar, text="保存", command=self.save).pack(side="left", padx=(6, 0))
+        ttk.Label(toolbar, text="搜索").pack(side="left", padx=(18, 4))
+        self.search_var = tk.StringVar()
+        search_entry = ttk.Entry(toolbar, textvariable=self.search_var, width=24)
+        search_entry.pack(side="left")
+        search_entry.bind("<Return>", lambda _event: self._search())
+        ttk.Button(toolbar, text="搜索", command=self._search).pack(side="left", padx=(4, 0))
         self.offline_label = ttk.Label(toolbar, text="")
         self.offline_label.pack(side="right")
 
@@ -157,8 +179,12 @@ class TkApp:
         panes.add(left, weight=0)
         panes.add(right, weight=1)
 
-        self.tree = ttk.Treeview(left, show="tree", selectmode="browse")
-        yscroll = ttk.Scrollbar(left, orient="vertical", command=self.tree.yview)
+        split = ttk.Panedwindow(left, orient="vertical")
+        split.pack(fill="both", expand=True)
+        tree_frame = ttk.Frame(split)
+        split.add(tree_frame, weight=4)
+        self.tree = ttk.Treeview(tree_frame, show="tree", selectmode="browse")
+        yscroll = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=yscroll.set)
         self.tree.pack(side="left", fill="both", expand=True)
         yscroll.pack(side="right", fill="y")
@@ -166,8 +192,26 @@ class TkApp:
         self.tree.bind("<Double-1>", self._on_double)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
 
+        tag_frame = ttk.LabelFrame(split, text="标签", padding=4)
+        split.add(tag_frame, weight=1)
+        self.tag_list = tk.Listbox(tag_frame, height=6, exportselection=False)
+        tag_scroll = ttk.Scrollbar(tag_frame, orient="vertical", command=self.tag_list.yview)
+        self.tag_list.configure(yscrollcommand=tag_scroll.set)
+        self.tag_list.pack(side="left", fill="both", expand=True)
+        tag_scroll.pack(side="right", fill="y")
+        tag_buttons = ttk.Frame(tag_frame)
+        tag_buttons.pack(side="right", fill="y", padx=(4, 0))
+        ttk.Button(tag_buttons, text="添加…", command=self._add_tag).pack(fill="x")
+        ttk.Button(tag_buttons, text="移除", command=self._remove_tag).pack(fill="x", pady=(4, 0))
+        self.tag_hint = ttk.Label(tag_frame, text="", wraplength=260)
+        self.tag_hint.pack(side="bottom", fill="x", pady=(4, 0))
+        self.tag_list.bind("<Double-1>", lambda _event: self._open_selected_tag())
+        self._tag_ids: list[int] = []
+
         self.path_label = ttk.Label(right, text="从左侧选择文件", padding=(8, 6))
         self.path_label.pack(fill="x")
+        self.current_tags = ttk.Label(right, text="", padding=(8, 0), foreground="#555")
+        self.current_tags.pack(fill="x")
         editor_frame = ttk.Frame(right)
         editor_frame.pack(fill="both", expand=True)
         self.text = tk.Text(editor_frame, wrap="word", undo=True, font="TkFixedFont")
@@ -275,8 +319,10 @@ class TkApp:
         self.text.edit_reset()
         self.dirty = False
         self.current_path = path
+        self.current_file_id = self._lookup_file_id(path)
         self.path_label.configure(text=str(path))
         self._update_title()
+        self._refresh_current_tags()
         self._set_status(f"已打开 {path.name}")
 
     def save(self) -> bool:
@@ -290,7 +336,11 @@ class TkApp:
             return False
         self.dirty = False
         self.text.edit_modified(False)
+        if self.conn is not None:
+            self.current_file_id = self._ensure_registered(self.current_path)
         self._update_title()
+        self._refresh_current_tags()
+        self._refresh_tags()
         self._set_status(f"已保存 {self.current_path.name}")
         return True
 
@@ -345,6 +395,289 @@ class TkApp:
     def _set_status(self, message: str, *, error: bool = False) -> None:
         self.status.configure(text=message)
         self.status.configure(foreground="#b00020" if error else "")
+
+    # -- library / tags ------------------------------------------------
+    def _lookup_file_id(self, path: Path) -> int | None:
+        if self.conn is None:
+            return None
+        identity = path_identity(path, self.roots)
+        if identity is None:
+            return None
+        root, rel = identity
+        try:
+            row = actions.file_by_path(self.conn, str(root), rel)
+        except Exception as exc:
+            self.conn.rollback()
+            self._set_status(f"查询文件记录失败：{exc}", error=True)
+            return None
+        return int(row["file_id"]) if row else None
+
+    def _ensure_registered(self, path: Path) -> int | None:
+        """Register a saved file so tags and search can see it."""
+        if self.conn is None:
+            return None
+        existing = self._lookup_file_id(path)
+        if existing is not None:
+            return existing
+        identity = path_identity(path, self.roots)
+        if identity is None:
+            self._set_status("文件不在受管根或真实目录内，无法登记", error=True)
+            return None
+        root, rel = identity
+        try:
+            file_id = actions.create_file_record(
+                self.conn,
+                root_key=str(root),
+                rel_path=rel,
+                original_name=path.name,
+                mime=actions.guess_mime(path.name),
+            )
+            self.conn.commit()
+            return int(file_id)
+        except Exception as exc:
+            self.conn.rollback()
+            self._set_status(f"文件已保存，但登记失败：{exc}", error=True)
+            return None
+
+    def _refresh_tags(self) -> None:
+        self.tag_list.delete(0, "end")
+        self._tag_ids = []
+        if self.conn is None:
+            self.tag_hint.configure(text="离线模式不显示标签")
+            return
+        try:
+            rows = service.list_tags(self.conn)
+        except Exception as exc:
+            self.conn.rollback()
+            self.tag_hint.configure(text=f"读取标签失败：{exc}")
+            return
+        for row in rows:
+            self._tag_ids.append(int(row["tag_id"]))
+            suffix = "（关系）" if row.get("is_relation") else ""
+            self.tag_list.insert("end", f"{row['tag_name']}{suffix}")
+        self.tag_hint.configure(text=f"共 {len(rows)} 个标签")
+
+    def _refresh_current_tags(self) -> None:
+        if self.current_path is None:
+            self.current_tags.configure(text="")
+            return
+        if self.conn is None:
+            self.current_tags.configure(text="离线模式：标签不可用")
+            return
+        if self.current_file_id is None:
+            self.current_tags.configure(text="未登记：保存后可用标签")
+            return
+        try:
+            page = service.file_page(self.conn, self.current_file_id)
+        except Exception as exc:
+            self.conn.rollback()
+            self.current_tags.configure(text=f"读取标签失败：{exc}")
+            return
+        names = [str(row["tag_name"]) for row in (page or {}).get("tags", [])]
+        self.current_tags.configure(text=("标签：" + "、".join(names)) if names else "当前文件没有标签")
+
+    def _add_tag(self) -> None:
+        if self.conn is None:
+            messagebox.showinfo("离线模式", "连接数据库后才能管理标签。", parent=self.root)
+            return
+        if self.current_path is None:
+            messagebox.showinfo("没有文件", "请先打开一个文件。", parent=self.root)
+            return
+        name = simpledialog.askstring("添加标签", "标签名：", parent=self.root)
+        if not name or not name.strip():
+            return
+        file_id = self.current_file_id or self._ensure_registered(self.current_path)
+        if file_id is None:
+            return
+        try:
+            row = actions.find_tag_by_name(self.conn, name.strip())
+            if row is None:
+                tag_id = actions.create_tag(self.conn, name.strip())
+            else:
+                tag_id = int(row["tag_id"])
+            actions.add_tag_to_file(self.conn, file_id, int(tag_id))
+            self.conn.commit()
+        except Exception as exc:
+            self.conn.rollback()
+            messagebox.showerror("添加标签失败", str(exc), parent=self.root)
+            return
+        self.current_file_id = file_id
+        self._refresh_tags()
+        self._refresh_current_tags()
+        self._set_status(f"已添加标签：{name.strip()}")
+
+    def _remove_tag(self) -> None:
+        if self.conn is None:
+            messagebox.showinfo("离线模式", "连接数据库后才能管理标签。", parent=self.root)
+            return
+        if self.current_file_id is None:
+            messagebox.showinfo("没有标签", "当前文件尚未登记或没有标签。", parent=self.root)
+            return
+        selection = self.tag_list.curselection()
+        if not selection:
+            messagebox.showinfo("选择标签", "请先在左下角选择要移除的标签。", parent=self.root)
+            return
+        index = int(selection[0])
+        if index >= len(self._tag_ids):
+            return
+        tag_id = self._tag_ids[index]
+        try:
+            actions.remove_tag_from_file(self.conn, self.current_file_id, tag_id)
+            self.conn.commit()
+        except Exception as exc:
+            self.conn.rollback()
+            messagebox.showerror("移除标签失败", str(exc), parent=self.root)
+            return
+        self._refresh_current_tags()
+        self._set_status("已移除标签")
+
+    def _open_selected_tag(self) -> None:
+        if self.conn is None:
+            return
+        selection = self.tag_list.curselection()
+        if not selection:
+            return
+        index = int(selection[0])
+        if index >= len(self._tag_ids):
+            return
+        tag_id = self._tag_ids[index]
+        try:
+            page = service.tag_page(self.conn, tag_id)
+        except Exception as exc:
+            self.conn.rollback()
+            messagebox.showerror("读取标签失败", str(exc), parent=self.root)
+            return
+        if not page:
+            return
+        window = tk.Toplevel(self.root)
+        window.title(f"标签：{page['tag']['tag_name']}")
+        window.geometry("700x400")
+        window.transient(self.root)
+        frame = ttk.Frame(window, padding=8)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text=f"文件 {len(page['files'])} 个（双击打开）").pack(anchor="w", pady=(0, 6))
+        tree = ttk.Treeview(frame, columns=("name", "path"), show="headings")
+        tree.heading("name", text="名称")
+        tree.heading("path", text="相对路径")
+        tree.column("name", width=260)
+        tree.column("path", width=400)
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        for row in page["files"]:
+            tree.insert("", "end", iid=f"tagfile:{row['file_id']}", values=(row["original_name"] or row["rel_path"], row["rel_path"]))
+        def open_selected(_event=None) -> None:
+            selected = tree.focus()
+            if not selected.startswith("tagfile:"):
+                return
+            try:
+                file_id = int(selected.split(":", 1)[1])
+                file_page = service.file_page(self.conn, file_id)
+            except Exception as exc:
+                messagebox.showerror("打开失败", str(exc), parent=window)
+                return
+            if not file_page:
+                return
+            target = file_path(file_page["file"]["root_key"], file_page["file"]["rel_path"])
+            if not target.is_file():
+                messagebox.showinfo("文件不存在", f"磁盘上找不到：\n{target}", parent=window)
+                return
+            window.destroy()
+            self.open_file(target)
+        tree.bind("<Double-1>", open_selected)
+
+    # -- search -------------------------------------------------------
+    def _search(self) -> None:
+        query = self.search_var.get().strip()
+        if not query:
+            return
+        if self.conn is None:
+            messagebox.showinfo("离线模式", "连接数据库后才能搜索。", parent=self.root)
+            return
+        try:
+            result = service.basic_search(self.conn, query)
+        except Exception as exc:
+            self.conn.rollback()
+            messagebox.showerror("搜索失败", str(exc), parent=self.root)
+            return
+        self._show_search_results(query, result)
+
+    def _show_search_results(self, query: str, result: dict[str, Any]) -> None:
+        window = tk.Toplevel(self.root)
+        window.title(f"搜索：{query}")
+        window.geometry("760x460")
+        window.transient(self.root)
+        frame = ttk.Frame(window, padding=8)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(
+            frame,
+            text=f"文件 {len(result.get('files', []))} · 标签 {len(result.get('tags', []))}（双击文件打开）",
+        ).pack(anchor="w", pady=(0, 6))
+        columns = ("kind", "name", "detail")
+        tree = ttk.Treeview(frame, columns=columns, show="headings")
+        tree.heading("kind", text="类型")
+        tree.heading("name", text="名称")
+        tree.heading("detail", text="位置 / 备注")
+        tree.column("kind", width=70, stretch=False)
+        tree.column("name", width=260)
+        tree.column("detail", width=390)
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        for row in result.get("files", []):
+            tree.insert(
+                "",
+                "end",
+                iid=f"file:{row['file_id']}",
+                values=("文件", row["original_name"] or row["rel_path"], row["rel_path"]),
+            )
+        for row in result.get("tags", []):
+            tree.insert(
+                "",
+                "end",
+                iid=f"tag:{row['tag_id']}",
+                values=("标签", row["tag_name"], row.get("tag_info") or ""),
+            )
+        tree.bind("<Double-1>", lambda _event: self._open_search_result(tree, window))
+
+    def _open_search_result(self, tree: Any, window: Any) -> None:
+        selection = tree.focus()
+        if not selection or ":" not in selection:
+            return
+        kind, raw_id = selection.split(":", 1)
+        try:
+            ident = int(raw_id)
+        except ValueError:
+            return
+        if kind == "tag":
+            for index, tag_id in enumerate(self._tag_ids):
+                if tag_id == ident:
+                    self.tag_list.selection_clear(0, "end")
+                    self.tag_list.selection_set(index)
+                    self.tag_list.see(index)
+                    break
+            self._set_status("已在左下角选中标签；双击标签可查看文件")
+            window.destroy()
+            return
+        if self.conn is None:
+            return
+        try:
+            page = service.file_page(self.conn, ident)
+        except Exception as exc:
+            messagebox.showerror("打开失败", str(exc), parent=self.root)
+            return
+        if not page:
+            messagebox.showinfo("文件不存在", "数据库中没有这个文件记录。", parent=self.root)
+            return
+        row = page["file"]
+        target = file_path(row["root_key"], row["rel_path"])
+        if not target.is_file():
+            messagebox.showinfo("文件不存在", f"磁盘上找不到：\n{target}", parent=self.root)
+            return
+        window.destroy()
+        self.open_file(target)
 
     def _close(self) -> None:
         if not self._confirm_discard():
