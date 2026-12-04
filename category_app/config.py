@@ -18,6 +18,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from .paths import config_dir
+
 TOP_K_MIN = 5
 TOP_K_MAX = 30
 TOP_K_DEFAULT = 10
@@ -69,14 +71,15 @@ def config_path() -> Path:
     override = os.environ.get("CATEGORY_CONFIG")
     if override:
         return Path(override).expanduser()
-    base = os.environ.get("XDG_CONFIG_HOME")
-    root = Path(base).expanduser() if base else Path.home() / ".config"
-    return root / "category" / "config.json"
+    return config_dir() / "config.json"
 
 
 def _defaults() -> dict[str, Any]:
     return {
         "version": 1,
+        "database": {
+            "dsn": "",
+        },
         "editor": {
             "vim_mode": False,
             "vim_clipboard": False,
@@ -236,6 +239,14 @@ class Config:
         if isinstance(value, (list, tuple)):
             return [Config._persistable(item) for item in value]
         return value
+
+    def database_dsn(self) -> str:
+        database = self.data.get("database", {})
+        if isinstance(database, dict):
+            value = database.get("dsn", "")
+            if isinstance(value, str):
+                return value.strip()
+        return ""
 
     def plugin_settings(self, name: str) -> dict[str, Any]:
         plugins = self.data.get("plugins", {})

@@ -58,6 +58,21 @@ def _modules() -> Check:
     return Check("Python packages", "ok", "psycopg, markdown-it-py, Pillow")
 
 
+def _tkinter() -> Check:
+    try:
+        import tkinter  # noqa: F401
+    except Exception as exc:
+        return Check("Tkinter", "fail", f"无法导入：{exc}")
+    return Check("Tkinter", "ok", "Python 标准库 Tk")
+
+
+def _pg_dump() -> Check:
+    found = paths.find_pg_dump()
+    if found:
+        return Check("pg_dump", "ok", found)
+    return Check("pg_dump", "fail", "安装 PostgreSQL，或设置 CATEGORY_PG_DUMP")
+
+
 def _gtk() -> Check:
     vendor = paths.PACKAGE_DIR / "vendor" / "girepository-1.0"
     if vendor.is_dir():
@@ -145,10 +160,13 @@ def _paths() -> list[Check]:
 
 
 def collect_checks() -> list[Check]:
-    checks = [_python(), _modules(), _gtk(), _webkit(), _gtksource()]
+    if paths.WINDOWS:
+        checks = [_python(), _modules(), _tkinter()]
+    else:
+        checks = [_python(), _modules(), _gtk(), _webkit(), _gtksource()]
     checks.extend(
         [
-            _binary("pg_dump", required=True, hint="安装 postgresql-client，安全备份需要它"),
+            _pg_dump(),
             _binary("psql", required=False, hint="可选：命令行数据库检查"),
             _binary("ffmpeg", required=False, hint="可选：生成视频预览代理"),
             _binary("pdftotext", required=False, hint="可选：PDF 导入"),

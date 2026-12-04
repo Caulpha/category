@@ -10,6 +10,7 @@ import os
 import threading
 import urllib.request
 from pathlib import Path
+from .paths import platform_data_home
 from typing import Any
 
 from .config import Config
@@ -20,9 +21,7 @@ class SemanticUnavailable(RuntimeError):
 
 
 def _category_data_root() -> Path:
-    base = os.environ.get("XDG_DATA_HOME")
-    root = Path(base) if base else Path.home() / ".local" / "share"
-    return root / "category"
+    return platform_data_home()
 
 
 def _data_root() -> Path:

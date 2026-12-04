@@ -2,18 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-import gi
-
-gi.require_version("Gtk", "4.0")
-from gi.repository import Gio, GLib  # noqa: E402
-
-from .config import Config  # noqa: E402
+from .config import Config
 
 
 class OpenError(Exception):
@@ -56,7 +52,7 @@ def _spawn(argv: list[str], command: str) -> None:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
-            start_new_session=True,
+            start_new_session=os.name != "nt",
         )
     except OSError as exc:
         raise OpenError(f"启动失败：{exc}", command) from exc
@@ -78,6 +74,13 @@ def _spawn(argv: list[str], command: str) -> None:
 
 
 def _launch_app(app_id: str, path: Path, label: str | None) -> Result:
+    try:
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gio, GLib
+    except (ImportError, ValueError) as exc:
+        raise OpenError("当前平台不支持 desktop app_id，请配置 command", app_id) from exc
     info = Gio.DesktopAppInfo.new(app_id)
     if info is None:
         raise OpenError(f"找不到应用：{app_id}", app_id)
@@ -89,6 +92,12 @@ def _launch_app(app_id: str, path: Path, label: str | None) -> Result:
 
 
 def system_open(path: Path) -> Result:
+    if os.name == "nt":
+        try:
+            os.startfile(str(path))  # type: ignore[attr-defined]
+        except OSError as exc:
+            raise OpenError(f"启动失败：{exc}", "os.startfile") from exc
+        return Result(True, "系统默认程序", "os.startfile")
     _spawn(["xdg-open", str(path)], "xdg-open")
     return Result(True, "系统默认程序", "xdg-open")
 

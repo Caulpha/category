@@ -16,7 +16,22 @@ DEFAULT_DSN = "postgresql://caulpha:category@127.0.0.1:5432/category"
 
 
 def dsn() -> str:
-    return os.environ.get("CATEGORY_DSN", DEFAULT_DSN)
+    """Resolve the DSN without importing GTK.
+
+    Precedence: environment override, user config, development default.
+    The config lookup is intentionally lazy so this module stays a small,
+    platform-neutral database boundary.
+    """
+    override = os.environ.get("CATEGORY_DSN")
+    if override:
+        return override
+    try:
+        from .config import Config
+
+        configured = Config().database_dsn()
+    except Exception:
+        configured = ""
+    return configured or DEFAULT_DSN
 
 
 @contextmanager

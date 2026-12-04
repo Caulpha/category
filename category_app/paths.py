@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import sysconfig
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 SOURCE_ROOT = PACKAGE_DIR.parent
+WINDOWS = os.name == "nt"
 
 
 def is_source_tree() -> bool:
@@ -18,20 +20,87 @@ def is_source_tree() -> bool:
     ).is_dir()
 
 
+def _windows_dir(variable: str, fallback: str) -> Path:
+    value = os.environ.get(variable)
+    root = Path(value).expanduser() if value else Path.home() / fallback
+    return root / "category"
+
+
+def platform_data_home() -> Path:
+    """Platform data directory, independent of the source checkout.
+
+    History, semantic models and vectors live here even when the managed files
+    still use the historical repository ``file/`` root.
+    """
+    if WINDOWS:
+        return _windows_dir("LOCALAPPDATA", "AppData/Local")
+    base = os.environ.get("XDG_DATA_HOME")
+    root = Path(base).expanduser() if base else Path.home() / ".local" / "share"
+    return root / "category"
+
+
+def config_dir() -> Path:
+    """Roaming configuration directory (Windows uses %APPDATA%)."""
+    if WINDOWS:
+        return _windows_dir("APPDATA", "AppData/Roaming")
+    base = os.environ.get("XDG_CONFIG_HOME")
+    root = Path(base).expanduser() if base else Path.home() / ".config"
+    return root / "category"
+
+
+def cache_home() -> Path:
+    """Disposable cache directory (Windows uses %LOCALAPPDATA%)."""
+    if WINDOWS:
+        return _windows_dir("LOCALAPPDATA", "AppData/Local")
+    base = os.environ.get("XDG_CACHE_HOME")
+    root = Path(base).expanduser() if base else Path.home() / ".cache"
+    return root / "category"
+
+
+def state_home() -> Path:
+    """Persistent logs and runtime state."""
+    if WINDOWS:
+        return _windows_dir("LOCALAPPDATA", "AppData/Local")
+    base = os.environ.get("XDG_STATE_HOME")
+    root = Path(base).expanduser() if base else Path.home() / ".local" / "state"
+    return root / "category"
+
+
 def data_home() -> Path:
-    """Mutable application data.
+    """Mutable managed files.
 
     A source checkout keeps the historical ``<repo>/file`` root.  An installed
-    package must never write into site-packages, so it uses XDG data.
+    package must never write into site-packages, so it uses platform data.
     """
     override = os.environ.get("CATEGORY_DATA_DIR")
     if override:
         return Path(override).expanduser()
     if is_source_tree():
         return SOURCE_ROOT
-    base = os.environ.get("XDG_DATA_HOME")
-    root = Path(base).expanduser() if base else Path.home() / ".local" / "share"
-    return root / "category"
+    return platform_data_home()
+
+
+def find_pg_dump() -> str | None:
+    """Locate pg_dump, including EDB installs outside PATH on Windows."""
+    override = os.environ.get("CATEGORY_PG_DUMP")
+    if override and Path(override).is_file():
+        return override
+    found = shutil.which("pg_dump")
+    if found:
+        return found
+    if WINDOWS:
+        roots = [
+            os.environ.get("ProgramFiles"),
+            os.environ.get("ProgramFiles(x86)"),
+        ]
+        for root in roots:
+            if not root:
+                continue
+            for candidate in sorted(
+                Path(root).glob("PostgreSQL/*/bin/pg_dump.exe"), reverse=True
+            ):
+                return str(candidate)
+    return None
 
 
 def migrations_dir() -> Path:
@@ -42,12 +111,16 @@ def migrations_dir() -> Path:
     local = SOURCE_ROOT / "migrations"
     if local.is_dir():
         return local
-    candidates = [
+    candidates: list[Path] = []
+    bundle = getattr(sys, "_MEIPASS", "")
+    if bundle:
+        candidates.append(Path(bundle) / "migrations")
+    candidates.extend([
         Path(sysconfig.get_path("data")) / "share" / "category" / "migrations",
         Path(sys.prefix) / "share" / "category" / "migrations",
         Path(sys.base_prefix) / "share" / "category" / "migrations",
-        Path.home() / ".local" / "share" / "category" / "migrations",
-    ]
+        platform_data_home() / "migrations",
+    ])
     for candidate in candidates:
         if candidate.is_dir():
             return candidate

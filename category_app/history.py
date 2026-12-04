@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any
 from threading import RLock
 
+from .paths import platform_data_home
+
 MAX_SNAPSHOT_BYTES = 10 * 1024 * 1024
 # A hardlink is the normal snapshot mechanism.  If the history and target
 # directories live on different filesystems, only small files are copied;
@@ -30,9 +32,7 @@ def history_root() -> Path:
     override = os.environ.get("CATEGORY_HISTORY_DIR")
     if override:
         return Path(override).expanduser()
-    base = os.environ.get("XDG_DATA_HOME")
-    root = Path(base).expanduser() if base else Path.home() / ".local" / "share"
-    return root / "category" / "history"
+    return platform_data_home() / "history"
 
 
 def _file_key(path: Path | str) -> str:

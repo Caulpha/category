@@ -17,13 +17,13 @@ from pathlib import Path
 
 from gi.repository import GLib
 
+from .paths import cache_home
+
 _PROXY_MIN_BYTES = 64 * 1024 * 1024
 _PROXY_HEIGHT = 720
 _PROXY_FPS = 30
 _PROXY_READ_CHUNK = 256 * 1024
-_PROXY_CACHE_DIR = Path(
-    os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")
-) / "category" / "multae-proxies"
+_PROXY_CACHE_DIR = cache_home() / "multae-proxies"
 
 
 class ProxyMixin:

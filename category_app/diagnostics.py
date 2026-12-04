@@ -14,6 +14,8 @@ import threading
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from .paths import state_home
+
 LOGGER_NAME = "category"
 _LOG_MAX_BYTES = 1_000_000
 _LOG_BACKUP_COUNT = 3
@@ -34,9 +36,7 @@ def log_path() -> Path:
     override = os.environ.get("CATEGORY_LOG_PATH")
     if override:
         return Path(override).expanduser()
-    base = os.environ.get("XDG_STATE_HOME")
-    root = Path(base).expanduser() if base else Path.home() / ".local" / "state"
-    return root / "category" / "category.log"
+    return state_home() / "category.log"
 
 
 def configure_logging() -> None:

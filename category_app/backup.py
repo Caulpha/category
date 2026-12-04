@@ -25,7 +25,7 @@ from typing import Callable, Sequence
 
 from psycopg.conninfo import conninfo_to_dict
 
-from . import db, diagnostics, history, semantic, service
+from . import db, diagnostics, history, paths, semantic, service
 
 FORMAT_VERSION = 1
 MANIFEST_NAME = "manifest.json"
@@ -139,7 +139,7 @@ def _pg_dump_command(
 
 
 def _run_pg_dump(dsn: str, destination: Path) -> None:
-    executable = shutil.which("pg_dump")
+    executable = paths.find_pg_dump()
     if executable is None:
         raise BackupError("找不到 pg_dump；请安装 PostgreSQL 客户端工具")
     command, env = _pg_dump_command(dsn, destination, executable)
