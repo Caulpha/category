@@ -185,3 +185,30 @@ def test_validate_file_name_rejects_windows_reserved_characters() -> None:
         except ValueError:
             continue
         raise AssertionError(f"accepted invalid name: {bad!r}")
+
+
+def test_import_file_copies_bytes_and_avoids_collisions(tmp_path) -> None:
+    from category_tk.model import import_file
+
+    source = tmp_path / "notes.md"
+    source.write_text("# imported\n", encoding="utf-8")
+    managed = tmp_path / "managed"
+    first = import_file(source, managed)
+    assert first.read_text(encoding="utf-8") == "# imported\n"
+    assert first.parent == managed
+    source.write_text("# changed\n", encoding="utf-8")
+    second = import_file(source, managed)
+    assert first != second
+    assert second.name == "notes (2).md"
+    assert second.read_text(encoding="utf-8") == "# changed\n"
+
+
+def test_import_file_rejects_directories(tmp_path) -> None:
+    from category_tk.model import PreviewError, import_file
+
+    try:
+        import_file(tmp_path, tmp_path / "managed")
+    except PreviewError:
+        pass
+    else:
+        raise AssertionError("imported a directory")

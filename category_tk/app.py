@@ -30,6 +30,7 @@ from .model import (
     atomic_write_text,
     decode_text,
     format_size,
+    import_file,
     root_paths,
     scan_dir,
 )
@@ -153,6 +154,7 @@ class TkApp:
         menu = tk.Menu(self.root)
         file_menu = tk.Menu(menu, tearoff=False)
         file_menu.add_command(label="新建文件…", command=self._new_file, accelerator="Ctrl+N")
+        file_menu.add_command(label="导入文件…", command=self._import_files)
         file_menu.add_command(label="保存", command=self.save, accelerator="Ctrl+S")
         file_menu.add_command(label="重命名当前文件…", command=self._rename_current)
         file_menu.add_separator()
@@ -480,6 +482,34 @@ class TkApp:
         else:
             self._set_status(f"已保存 {self.current_path.name}")
         return True
+
+    def _import_files(self) -> None:
+        """Copy external files into the managed root and open the first one."""
+        if not self._confirm_discard():
+            return
+        paths = filedialog.askopenfilenames(
+            parent=self.root,
+            title="导入文件到受管目录",
+        )
+        if not paths:
+            return
+        imported: list[Path] = []
+        failures: list[str] = []
+        for raw in paths:
+            try:
+                target = import_file(Path(raw), self.managed_root)
+            except Exception as exc:
+                failures.append(f"{Path(raw).name}：{exc}")
+                continue
+            imported.append(target)
+            if self.conn is not None and self._lookup_file_id(target) is None:
+                self._ensure_registered(target)
+        self.refresh()
+        if imported:
+            self.open_file(imported[0])
+            self._set_status(f"已导入 {len(imported)} 个文件")
+        if failures:
+            messagebox.showwarning("部分文件未导入", "\n".join(failures), parent=self.root)
 
     def _new_file(self) -> bool:
         if not self._confirm_discard():

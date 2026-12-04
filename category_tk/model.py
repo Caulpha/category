@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import tempfile
 from pathlib import Path
@@ -116,3 +117,45 @@ def format_size(size: int | None) -> str:
             return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
         value /= 1024
     return ""
+
+
+def _unique_destination(directory: Path, name: str) -> Path:
+    candidate = directory / name
+    if not candidate.exists():
+        return candidate
+    stem = Path(name).stem
+    suffix = Path(name).suffix
+    index = 2
+    while True:
+        candidate = directory / f"{stem} ({index}){suffix}"
+        if not candidate.exists():
+            return candidate
+        index += 1
+
+
+def import_file(source: Path, managed_root: Path) -> Path:
+    """Copy one external file into the managed root without clobbering it."""
+    source = Path(source).expanduser()
+    if not source.is_file():
+        raise PreviewError(f"不是文件：{source}")
+    target_dir = Path(managed_root).expanduser()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    if source.resolve().parent == target_dir.resolve():
+        return source
+    target = _unique_destination(target_dir, source.name)
+    fd, temporary = tempfile.mkstemp(
+        dir=str(target_dir), prefix=f".{source.name}.", suffix=".import"
+    )
+    os.close(fd)
+    try:
+        shutil.copy2(source, temporary)
+        with open(temporary, "rb") as handle:
+            os.fsync(handle.fileno())
+        os.replace(temporary, target)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+    return target
