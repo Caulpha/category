@@ -22,6 +22,7 @@ from category_app import actions, config as config_module
 from category_app import db, migrate, service
 from category_app.paths import SOURCE_ROOT
 
+from .graph import edge_midpoint, graph_layout
 from .library import file_path, path_identity, relation_view
 from .preview import preview_segments
 from .model import (
@@ -167,6 +168,8 @@ class TkApp:
         relation_menu.add_command(label="刷新关系", command=self._refresh_relations)
         menu.add_cascade(label="关系", menu=relation_menu)
         view_menu = tk.Menu(menu, tearoff=False)
+        view_menu.add_command(label="文件关系图…", command=self._show_graph)
+        view_menu.add_separator()
         view_menu.add_command(label="刷新 Markdown 预览", command=self._refresh_preview)
         menu.add_cascade(label="查看", menu=view_menu)
         database_menu = tk.Menu(menu, tearoff=False)
@@ -737,6 +740,93 @@ class TkApp:
         if not target.is_file():
             messagebox.showinfo("文件不存在", f"磁盘上找不到：\n{target}", parent=self.root)
             return
+        self.open_file(target)
+
+    def _show_graph(self) -> None:
+        if self.conn is None:
+            messagebox.showinfo("离线模式", "连接数据库后才能查看关系图。", parent=self.root)
+            return
+        if self.current_path is None:
+            messagebox.showinfo("没有文件", "请先打开一个文件。", parent=self.root)
+            return
+        file_id = self.current_file_id or self._ensure_registered(self.current_path)
+        if file_id is None:
+            return
+        try:
+            graph = service.file_graph(self.conn, file_id)
+        except Exception as exc:
+            self._rollback_quietly()
+            messagebox.showerror("读取关系图失败", str(exc), parent=self.root)
+            return
+        nodes = list(graph.get("nodes") or [])
+        if len(nodes) <= 1:
+            messagebox.showinfo("没有关系", str(graph.get("empty") or "还没有文件关系。"), parent=self.root)
+            return
+        window = tk.Toplevel(self.root)
+        window.title(f"关系图 — {graph.get('title') or self.current_path.name}")
+        window.geometry("900x620")
+        window.transient(self.root)
+        canvas = tk.Canvas(window, background="#fbfbfb", highlightthickness=0)
+        canvas.pack(fill="both", expand=True)
+        window.update_idletasks()
+        self._draw_graph(canvas, window, graph)
+        window.bind("<Escape>", lambda _event: window.destroy())
+
+    def _draw_graph(self, canvas: tk.Canvas, window: tk.Toplevel, graph: dict[str, Any]) -> None:
+        canvas.delete("all")
+        width = max(640, canvas.winfo_width() or 860)
+        height = max(480, canvas.winfo_height() or 560)
+        nodes = list(graph.get("nodes") or [])
+        positions = graph_layout(nodes, width, height, radius=min(width, height) * 0.34)
+        node_by_key = {str(node["key"]): node for node in nodes}
+        for edge in graph.get("edges") or []:
+            start = positions.get(str(edge.get("src")))
+            end = positions.get(str(edge.get("dst")))
+            if start is None or end is None:
+                continue
+            canvas.create_line(
+                start[0], start[1], end[0], end[1],
+                arrow="last", arrowshape=(10, 12, 4), fill="#7a8699", width=1.5,
+            )
+            mid = edge_midpoint(start, end)
+            canvas.create_text(
+                mid[0], mid[1] - 8, text=str(edge.get("label") or ""),
+                fill="#5b6472", font=("TkDefaultFont", 8),
+            )
+        for key, (x, y) in positions.items():
+            node = node_by_key.get(key)
+            if node is None:
+                continue
+            center = bool(node.get("center"))
+            fill = "#dbeafe" if center else "#ffffff"
+            outline = "#2563eb" if center else "#94a3b8"
+            label = str(node.get("label") or node.get("rel_path") or key)
+            if len(label) > 30:
+                label = label[:27] + "…"
+            box = canvas.create_rectangle(
+                x - 78, y - 20, x + 78, y + 20,
+                fill=fill, outline=outline, width=2 if center else 1,
+            )
+            text = canvas.create_text(
+                x, y, text=label, fill="#1e293b",
+                font=("TkDefaultFont", 9, "bold" if center else "normal"),
+            )
+            for item in (box, text):
+                canvas.tag_bind(
+                    item,
+                    "<Double-1>",
+                    lambda _event, n=node: self._open_graph_node(window, n),
+                )
+
+    def _open_graph_node(self, window: tk.Toplevel, node: dict[str, Any]) -> None:
+        path = node.get("path")
+        if not path:
+            return
+        target = Path(str(path))
+        if not target.is_file():
+            messagebox.showinfo("文件不存在", f"磁盘上找不到：\n{target}", parent=window)
+            return
+        window.destroy()
         self.open_file(target)
 
     def _add_relation(self) -> None:
