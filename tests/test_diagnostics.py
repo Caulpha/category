@@ -42,3 +42,17 @@ def test_category_app_has_no_silent_broad_exception_handlers():
         if SILENT_BROAD_EXCEPTION.search(path.read_text(encoding="utf-8"))
     ]
     assert offenders == []
+
+
+def test_doctor_report_falls_back_to_utf8_on_legacy_codepage(monkeypatch):
+    import io
+    import sys
+
+    from category_app import doctor
+
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="cp950", errors="strict")
+    monkeypatch.setattr(sys, "stdout", stream)
+    doctor._write_report("迁移目录")
+    stream.flush()
+    assert raw.getvalue().decode("utf-8").strip() == "迁移目录"

@@ -187,7 +187,23 @@ def render(checks: Iterable[Check]) -> str:
     return "\n".join(lines)
 
 
+def _write_report(text: str) -> None:
+    """Write UTF-8 even when Windows inherited a legacy console code page."""
+    try:
+        sys.stdout.write(text + "\n")
+        sys.stdout.flush()
+    except UnicodeEncodeError:
+        sys.stdout.flush()
+        buffer = getattr(sys.stdout, "buffer", None)
+        if buffer is None:
+            sys.stdout.write(text.encode("ascii", "replace").decode("ascii") + "\n")
+            sys.stdout.flush()
+        else:
+            buffer.write((text + "\n").encode("utf-8", "replace"))
+            buffer.flush()
+
+
 def main() -> int:
     checks = collect_checks()
-    print(render(checks))
+    _write_report(render(checks))
     return 1 if any(c.required and c.status == "fail" for c in checks) else 0
