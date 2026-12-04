@@ -1,7 +1,7 @@
 # Windows 构建（Tkinter 前端）
 
 这是第一版 Windows 入口，覆盖文件浏览/编辑/保存、标签查看与增删、文件/标签搜索，以及
-文件关系和反向链接；`.multae` 渲染预览、图形视图仍只在 GTK 版中，后续通过共享服务层逐步移植。
+文件关系/反向链接和轻量 Markdown 预览；`.multae` 渲染预览、图形视图仍只在 GTK 版中，后续通过共享服务层逐步移植。
 
 ## 前置
 
@@ -66,9 +66,10 @@ postgresql://postgres:密码@127.0.0.1:5432/category
 - one-folder exe 构建、`--doctor`（含 UTF-8 回退）、离线启动；
 - 连接 PostgreSQL 后文件打开/编辑/保存、标签新增和搜索；
 - 文件关系与反向链接：添加/移除关系、双向列表、双击关系目标打开文件；
+- 轻量 Markdown 预览（标题/列表/代码/引用）；
 - Windows 原生 `pg_dump` 备份和 `verify_backup`。
 
-未验证代码签名、MSI/安装器、Markdown 预览和图形视图。
+未验证代码签名、MSI/安装器和图形视图。
 
 
 ## 数据位置
@@ -81,5 +82,5 @@ postgresql://postgres:密码@127.0.0.1:5432/category
 ## 当前限制
 
 - 需要用户自行安装和启动 PostgreSQL（不捆绑数据库）。
-- Tk 前端尚不支持图形视图和 Markdown 预览。
+- Tk 前端尚不支持图形视图；Markdown 预览是轻量文本渲染，不包含 KaTeX/嵌入媒体。
 - 这不是完整的功能对等版本；GTK 版仍是主界面。

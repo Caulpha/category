@@ -1,9 +1,10 @@
 """A small Tkinter frontend for Windows.
 
 It implements the safe core workflow first: browse managed and real roots,
-open a UTF-8 text file, edit/save atomically, and manage tags, file relations
-and search registered files.  Rendered preview and graph views remain in the
-GTK application until they are ported behind a platform-neutral boundary.
+open a UTF-8 text file, edit/save atomically, manage tags, file relations and
+search registered files, and render a lightweight Markdown preview.  The graph
+and .multae views remain in the GTK application until ported behind a neutral
+boundary.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from category_app import db, migrate, service
 from category_app.paths import SOURCE_ROOT
 
 from .library import file_path, path_identity, relation_view
+from .preview import preview_segments
 from .model import (
     PreviewError,
     atomic_write_text,
@@ -37,13 +39,15 @@ ttk = None
 filedialog = None
 messagebox = None
 simpledialog = None
+tkfont = None
 
 
 def _load_tk() -> None:
     """Import Tk only when this frontend is actually launched."""
-    global tk, ttk, filedialog, messagebox, simpledialog
+    global tk, ttk, filedialog, messagebox, simpledialog, tkfont
     import tkinter as tk_module
     from tkinter import filedialog as filedialog_module
+    from tkinter import font as tkfont_module
     from tkinter import messagebox as messagebox_module
     from tkinter import simpledialog as simpledialog_module
     from tkinter import ttk as ttk_module
@@ -53,6 +57,7 @@ def _load_tk() -> None:
     filedialog = filedialog_module
     messagebox = messagebox_module
     simpledialog = simpledialog_module
+    tkfont = tkfont_module
 
 
 class TkApp:
@@ -161,6 +166,9 @@ class TkApp:
         relation_menu.add_separator()
         relation_menu.add_command(label="刷新关系", command=self._refresh_relations)
         menu.add_cascade(label="关系", menu=relation_menu)
+        view_menu = tk.Menu(menu, tearoff=False)
+        view_menu.add_command(label="刷新 Markdown 预览", command=self._refresh_preview)
+        menu.add_cascade(label="查看", menu=view_menu)
         database_menu = tk.Menu(menu, tearoff=False)
         database_menu.add_command(label="设置数据库连接…", command=self._set_dsn)
         menu.add_cascade(label="数据库", menu=database_menu)
@@ -223,12 +231,31 @@ class TkApp:
         editor_pane.pack(fill="both", expand=True)
         editor_frame = ttk.Frame(editor_pane)
         editor_pane.add(editor_frame, weight=4)
-        self.text = tk.Text(editor_frame, wrap="word", undo=True, font="TkFixedFont")
-        text_scroll = ttk.Scrollbar(editor_frame, orient="vertical", command=self.text.yview)
+        self.editor_tabs = ttk.Notebook(editor_frame)
+        self.editor_tabs.pack(fill="both", expand=True)
+
+        edit_tab = ttk.Frame(self.editor_tabs)
+        self.editor_tabs.add(edit_tab, text="编辑")
+        self.text = tk.Text(edit_tab, wrap="word", undo=True, font="TkFixedFont")
+        text_scroll = ttk.Scrollbar(edit_tab, orient="vertical", command=self.text.yview)
         self.text.configure(yscrollcommand=text_scroll.set)
         self.text.pack(side="left", fill="both", expand=True)
         text_scroll.pack(side="right", fill="y")
         self.text.bind("<<Modified>>", self._on_modified)
+
+        preview_tab = ttk.Frame(self.editor_tabs)
+        self.editor_tabs.add(preview_tab, text="预览")
+        self.preview = tk.Text(
+            preview_tab, wrap="word", undo=False, state="disabled", padx=8, pady=6
+        )
+        preview_scroll = ttk.Scrollbar(
+            preview_tab, orient="vertical", command=self.preview.yview
+        )
+        self.preview.configure(yscrollcommand=preview_scroll.set)
+        self.preview.pack(side="left", fill="both", expand=True)
+        preview_scroll.pack(side="right", fill="y")
+        self._configure_preview_tags()
+        self.editor_tabs.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
         relation_frame = ttk.LabelFrame(editor_pane, text="文件关系（出边 / 反向链接）", padding=4)
         editor_pane.add(relation_frame, weight=1)
@@ -372,6 +399,7 @@ class TkApp:
         self._update_title()
         self._refresh_current_tags()
         self._refresh_relations()
+        self._refresh_preview()
         self._set_status(f"已打开 {path.name}")
 
     def save(self) -> bool:
@@ -393,6 +421,7 @@ class TkApp:
         self._refresh_current_tags()
         self._refresh_relations()
         self._refresh_tags()
+        self._refresh_preview()
         if registration_failed:
             self._set_status(
                 f"已保存 {self.current_path.name}，但未能登记到数据库",
@@ -437,6 +466,46 @@ class TkApp:
         if answer:
             return self.save()
         return True
+
+    def _configure_preview_tags(self) -> None:
+        base = tkfont.nametofont("TkDefaultFont")
+        family = base.actual("family")
+        self.preview.configure(font=base)
+        self.preview.tag_configure("body", font=base, spacing1=1, spacing3=1)
+        for level, size in ((1, 20), (2, 16), (3, 14), (4, 13), (5, 12), (6, 12)):
+            self.preview.tag_configure(
+                f"h{level}", font=(family, size, "bold"), spacing1=8, spacing3=4
+            )
+        self.preview.tag_configure("strong", font=(family, base.actual("size"), "bold"))
+        self.preview.tag_configure("em", font=(family, base.actual("size"), "italic"))
+        self.preview.tag_configure(
+            "code", font=("Consolas", max(9, base.actual("size") - 1)),
+            background="#f2f2f2",
+        )
+        self.preview.tag_configure("quote", foreground="#555555", lmargin1=12, lmargin2=12)
+        self.preview.tag_configure("bullet", foreground="#555555")
+        self.preview.tag_configure("empty", foreground="#777777")
+
+    def _on_tab_changed(self, _event=None) -> None:
+        selected = self.editor_tabs.select()
+        if selected and self.editor_tabs.index(selected) == 1:
+            self._refresh_preview()
+
+    def _refresh_preview(self) -> None:
+        if not hasattr(self, "preview"):
+            return
+        source = self.text.get("1.0", "end-1c")
+        self.preview.configure(state="normal")
+        self.preview.delete("1.0", "end")
+        try:
+            segments = preview_segments(source)
+        except Exception as exc:
+            segments = [(("body",), f"预览失败：{exc}")]
+        if not segments:
+            segments = [(("empty",), "（空文档）")]
+        for tags, text in segments:
+            self.preview.insert("end", text, tags)
+        self.preview.configure(state="disabled")
 
     def _on_modified(self, _event=None) -> None:
         if self.text.edit_modified():
