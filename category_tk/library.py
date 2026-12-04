@@ -30,3 +30,17 @@ def relation_view(row: dict[str, Any], inbound: bool) -> tuple[str, str, str]:
         str(row.get("rel_name") or ""),
         str(target),
     )
+
+
+def validate_file_name(name: str) -> str:
+    """Return a safe single path component, raising ValueError when invalid."""
+    clean = name.strip()
+    if not clean or clean in {".", ".."}:
+        raise ValueError("文件名不能为空")
+    if any(ch in clean for ch in ("/", "\\", "\x00")):
+        raise ValueError("文件名不能包含路径分隔符")
+    if any(ch in clean for ch in ':?*"<>|'):
+        raise ValueError("文件名不能包含 : ? * \" < > |")
+    if any(ord(ch) < 32 for ch in clean):
+        raise ValueError("文件名不能包含控制字符")
+    return clean

@@ -157,3 +157,31 @@ def test_refresh_relations_records_both_directions(monkeypatch) -> None:
     assert app._relation_rows["rel1"]["src"] == 3
     assert app._relation_rows["rel1"]["dst"] == 5
     assert "出边 1" in app.relation_hint.text
+
+
+def test_validate_file_name_accepts_plain_names() -> None:
+    from category_tk.library import validate_file_name
+
+    assert validate_file_name("note.md") == "note.md"
+
+
+def test_validate_file_name_rejects_paths_and_empty_names() -> None:
+    from category_tk.library import validate_file_name
+
+    for bad in ("", "  ", ".", "..", "a/b.md", r"a\b.md"):
+        try:
+            validate_file_name(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted invalid name: {bad!r}")
+
+
+def test_validate_file_name_rejects_windows_reserved_characters() -> None:
+    from category_tk.library import validate_file_name
+
+    for bad in ('a:b.md', 'a?b.md', 'a*b.md', 'a"b.md', 'a<b.md', 'a>b.md', 'a|b.md'):
+        try:
+            validate_file_name(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted invalid name: {bad!r}")

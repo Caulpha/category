@@ -23,7 +23,7 @@ from category_app import db, migrate, service
 from category_app.paths import SOURCE_ROOT
 
 from .graph import edge_midpoint, graph_layout
-from .library import file_path, path_identity, relation_view
+from .library import file_path, path_identity, relation_view, validate_file_name
 from .preview import preview_segments
 from .model import (
     PreviewError,
@@ -154,6 +154,7 @@ class TkApp:
         file_menu = tk.Menu(menu, tearoff=False)
         file_menu.add_command(label="新建文件…", command=self._new_file, accelerator="Ctrl+N")
         file_menu.add_command(label="保存", command=self.save, accelerator="Ctrl+S")
+        file_menu.add_command(label="重命名当前文件…", command=self._rename_current)
         file_menu.add_separator()
         file_menu.add_command(label="刷新目录", command=self.refresh, accelerator="F5")
         file_menu.add_separator()
@@ -562,6 +563,80 @@ class TkApp:
         if self.text.edit_modified():
             self.dirty = True
             self._update_title()
+
+    def _rename_current(self) -> None:
+        """Rename the open file on disk and update its database path."""
+        if self.current_path is None:
+            messagebox.showinfo("重命名", "请先打开一个文件。", parent=self.root)
+            return
+        if self.dirty:
+            answer = messagebox.askyesnocancel(
+                "未保存的修改",
+                "保存修改后再重命名吗？",
+                parent=self.root,
+            )
+            if answer is None or (answer and not self.save()):
+                return
+        old_path = self.current_path
+        try:
+            clean = validate_file_name(
+                simpledialog.askstring(
+                    "重命名文件",
+                    "新文件名：",
+                    initialvalue=old_path.name,
+                    parent=self.root,
+                )
+                or ""
+            )
+        except ValueError as exc:
+            messagebox.showerror("文件名不合法", str(exc), parent=self.root)
+            return
+        if clean == old_path.name:
+            return
+        new_path = old_path.with_name(clean)
+        if new_path.exists():
+            messagebox.showerror("重命名失败", f"已存在同名文件：{clean}", parent=self.root)
+            return
+        try:
+            old_path.rename(new_path)
+        except OSError as exc:
+            messagebox.showerror("重命名失败", str(exc), parent=self.root)
+            return
+        if self.conn is not None and self.current_file_id is not None:
+            identity = path_identity(new_path, self.roots)
+            if identity is None:
+                try:
+                    new_path.rename(old_path)
+                except OSError:
+                    pass
+                messagebox.showerror("重命名失败", "新文件不在已登记目录中。", parent=self.root)
+                return
+            root, rel = identity
+            try:
+                actions.rename_file_record(self.conn, self.current_file_id, clean)
+                actions.update_file_path(
+                    self.conn,
+                    self.current_file_id,
+                    root_key=str(root),
+                    rel_path=rel,
+                )
+                self.conn.commit()
+            except Exception as exc:
+                self._rollback_quietly()
+                try:
+                    new_path.rename(old_path)
+                except OSError as restore_error:
+                    self._set_status(f"数据库更新失败，且无法还原文件：{restore_error}", error=True)
+                    return
+                messagebox.showerror("重命名失败", f"数据库更新失败：{exc}", parent=self.root)
+                return
+        self.current_path = new_path
+        self.path_label.configure(text=str(new_path))
+        self._update_title()
+        self.refresh()
+        self._refresh_current_tags()
+        self._refresh_relations()
+        self._set_status(f"已重命名：{clean}")
 
     def _update_title(self) -> None:
         name = self.current_path.name if self.current_path else "未打开文件"
