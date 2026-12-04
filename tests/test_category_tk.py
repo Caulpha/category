@@ -62,3 +62,16 @@ def test_format_size() -> None:
     assert format_size(512) == "512 B"
     assert format_size(2048) == "2.0 KB"
     assert format_size(None) == ""
+
+
+def test_rollback_quietly_swallows_a_dropped_connection() -> None:
+    app = object.__new__(tk_app.TkApp)
+
+    class DroppedConnection:
+        closed = True
+
+        def rollback(self) -> None:
+            raise RuntimeError("connection is closed")
+
+    app.conn = DroppedConnection()
+    app._rollback_quietly()

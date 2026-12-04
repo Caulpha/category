@@ -336,12 +336,20 @@ class TkApp:
             return False
         self.dirty = False
         self.text.edit_modified(False)
+        registration_failed = False
         if self.conn is not None:
             self.current_file_id = self._ensure_registered(self.current_path)
+            registration_failed = self.current_file_id is None
         self._update_title()
         self._refresh_current_tags()
         self._refresh_tags()
-        self._set_status(f"已保存 {self.current_path.name}")
+        if registration_failed:
+            self._set_status(
+                f"已保存 {self.current_path.name}，但未能登记到数据库",
+                error=True,
+            )
+        else:
+            self._set_status(f"已保存 {self.current_path.name}")
         return True
 
     def _new_file(self) -> bool:
@@ -392,6 +400,19 @@ class TkApp:
         self.root.title(f"{name}{mark} — Category（{mode}）")
         self.offline_label.configure(text="离线模式" if self.conn is None else "")
 
+    def _rollback_quietly(self) -> None:
+        """Rollback only when the connection can still accept commands."""
+        if self.conn is None:
+            return
+        try:
+            self.conn.rollback()
+        except Exception as exc:
+            # A dropped connection must not turn a recoverable UI action into
+            # an unhandled Tk callback traceback.  Unexpected rollback failures
+            # are still surfaced in the status bar.
+            if not getattr(self.conn, "closed", False):
+                self._set_status(f"数据库回滚失败：{exc}", error=True)
+
     def _set_status(self, message: str, *, error: bool = False) -> None:
         self.status.configure(text=message)
         self.status.configure(foreground="#b00020" if error else "")
@@ -407,7 +428,7 @@ class TkApp:
         try:
             row = actions.file_by_path(self.conn, str(root), rel)
         except Exception as exc:
-            self.conn.rollback()
+            self._rollback_quietly()
             self._set_status(f"查询文件记录失败：{exc}", error=True)
             return None
         return int(row["file_id"]) if row else None
@@ -435,7 +456,7 @@ class TkApp:
             self.conn.commit()
             return int(file_id)
         except Exception as exc:
-            self.conn.rollback()
+            self._rollback_quietly()
             self._set_status(f"文件已保存，但登记失败：{exc}", error=True)
             return None
 
@@ -448,7 +469,7 @@ class TkApp:
         try:
             rows = service.list_tags(self.conn)
         except Exception as exc:
-            self.conn.rollback()
+            self._rollback_quietly()
             self.tag_hint.configure(text=f"读取标签失败：{exc}")
             return
         for row in rows:
@@ -470,7 +491,7 @@ class TkApp:
         try:
             page = service.file_page(self.conn, self.current_file_id)
         except Exception as exc:
-            self.conn.rollback()
+            self._rollback_quietly()
             self.current_tags.configure(text=f"读取标签失败：{exc}")
             return
         names = [str(row["tag_name"]) for row in (page or {}).get("tags", [])]
@@ -498,7 +519,7 @@ class TkApp:
             actions.add_tag_to_file(self.conn, file_id, int(tag_id))
             self.conn.commit()
         except Exception as exc:
-            self.conn.rollback()
+            self._rollback_quietly()
             messagebox.showerror("添加标签失败", str(exc), parent=self.root)
             return
         self.current_file_id = file_id
@@ -525,7 +546,7 @@ class TkApp:
             actions.remove_tag_from_file(self.conn, self.current_file_id, tag_id)
             self.conn.commit()
         except Exception as exc:
-            self.conn.rollback()
+            self._rollback_quietly()
             messagebox.showerror("移除标签失败", str(exc), parent=self.root)
             return
         self._refresh_current_tags()
@@ -544,7 +565,7 @@ class TkApp:
         try:
             page = service.tag_page(self.conn, tag_id)
         except Exception as exc:
-            self.conn.rollback()
+            self._rollback_quietly()
             messagebox.showerror("读取标签失败", str(exc), parent=self.root)
             return
         if not page:
@@ -598,7 +619,7 @@ class TkApp:
         try:
             result = service.basic_search(self.conn, query)
         except Exception as exc:
-            self.conn.rollback()
+            self._rollback_quietly()
             messagebox.showerror("搜索失败", str(exc), parent=self.root)
             return
         self._show_search_results(query, result)
