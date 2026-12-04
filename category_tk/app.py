@@ -3,7 +3,7 @@
 It implements the safe core workflow first: browse managed and real roots,
 open a UTF-8 text file, edit/save atomically, manage tags, file relations and
 search registered files, render a lightweight Markdown preview, show the
-current file's one-hop relation graph, and open .multae containers read-only, and show their media as thumbnails or
+current file's 1–3 hop relation graph, and open .multae containers read-only, and show their media as thumbnails or
 system-opened files.  Rich container editing and plugin views remain in the
 GTK application.
 """
@@ -23,7 +23,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from category_app import actions, config as config_module
-from category_app import db, migrate, openers, service
+from category_app import backup, db, migrate, openers, service
 from category_app.paths import SOURCE_ROOT
 
 from .content_search import ContentHit, search_contents
@@ -118,6 +118,46 @@ class TkApp:
                 raise SystemExit(1)
             self._set_status("离线模式：数据库不可用", error=True)
 
+    def _backup_now(self) -> None:
+        default = Path.home() / "category-backups"
+        selected = filedialog.askdirectory(
+            parent=self.root,
+            initialdir=str(default),
+            title="选择备份保存目录",
+        )
+        if not selected:
+            return
+        self._set_status("正在创建备份…")
+        self.root.update_idletasks()
+        try:
+            result = backup.create_backup(Path(selected))
+        except Exception as exc:
+            self._set_status(f"备份失败：{exc}", error=True)
+            messagebox.showerror("备份失败", str(exc), parent=self.root)
+            return
+        self._set_status(f"备份已完成：{result.path}")
+        messagebox.showinfo(
+            "备份完成",
+            f"备份目录：\n{result.path}\n\n"
+            f"数据库 dump：{result.dump_bytes:,} 字节\n"
+            f"文件：{result.file_count} 个，历史：{result.history_count} 个，"
+            f"向量：{result.vector_count} 个\n"
+            f"总计：{result.total_bytes:,} 字节",
+            parent=self.root,
+        )
+
+    def _open_backup_dir(self) -> None:
+        target = Path.home() / "category-backups"
+        if not target.is_dir():
+            messagebox.showinfo("备份目录", f"还没有备份目录：\n{target}", parent=self.root)
+            return
+        try:
+            openers.system_open(target)
+        except Exception as exc:
+            messagebox.showerror("打开备份目录失败", str(exc), parent=self.root)
+            return
+        self._set_status(f"已打开备份目录：{target}")
+
     def _set_dsn(self) -> None:
         current = self.config.database_dsn() or db.dsn()
         value = simpledialog.askstring(
@@ -187,6 +227,9 @@ class TkApp:
         view_menu.add_command(label="刷新 Markdown 预览", command=self._refresh_preview)
         menu.add_cascade(label="查看", menu=view_menu)
         database_menu = tk.Menu(menu, tearoff=False)
+        database_menu.add_command(label="立即备份…", command=self._backup_now)
+        database_menu.add_command(label="打开备份目录", command=self._open_backup_dir)
+        database_menu.add_separator()
         database_menu.add_command(label="设置数据库连接…", command=self._set_dsn)
         menu.add_cascade(label="数据库", menu=database_menu)
         self.root.config(menu=menu)

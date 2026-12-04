@@ -68,10 +68,10 @@ category-tk
 历史、日志），配置在 `%APPDATA%\category`。
 
 Tk 前端目前覆盖文件树、文本编辑/原子保存、导入外部文件、文件重命名（磁盘与数据库同步）、删除到系统回收站、标签查看/增删与全局标签管理（新建普通/关系标签、重命名、删除）、文件/标签/正文搜索、文件
-关系与反向链接、轻量 Markdown 预览（标题/列表/代码/引用）、可切换 1–3 跳的文件关系图，以及
+关系与反向链接、轻量 Markdown 预览（标题/列表/代码/引用）、可切换 1–3 跳的文件关系图、数据库备份目录选择，以及
 `.multae` 的只读 Markdown 预览与媒体缩略图/打开；`.multae` 的内嵌媒体编辑与插件页面仍只在 GTK 版。Windows 打包
 脚本和限制见
-[packaging/windows/README.md](packaging/windows/README.md)。如需不安装 Python 的
+[packaging/windows/README.md](packaging/windows/README.md)。Tk 的「数据库」菜单可立即备份到指定目录或打开默认备份目录；恢复仍使用 GTK 设置页或命令行。如需不安装 Python 的
 one-folder 发行版，按该文档运行 `build.ps1` 生成 `dist\category-tk`，整目录复制使用。
 源码树仍可用 `python -m category_app.app` 运行 GTK 版。
 
