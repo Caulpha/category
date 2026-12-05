@@ -36,6 +36,8 @@ _MAX_NODES = 24
 _MAX_EDGES = 60
 _FORCE_ITERATIONS = 260
 _FORCE_NODE_SPAN = 280.0
+_FORCE_GRAVITY = 0.01
+_DISCONNECTED_GRAVITY = 1.5
 _NODE_RADIUS = 6.0
 _CENTER_RADIUS = 6.0
 _NODE_HALF = 7.0
@@ -999,6 +1001,10 @@ class GraphView(Gtk.Box):
             if edge.src in positions and edge.dst in positions:
                 edges.add((edge.src, edge.dst))
                 edges.add((edge.dst, edge.src))
+        components = self._component_count(keys, edges)
+        # Isolated components repel each other without an edge to pull them
+        # back; a stronger gravity keeps them compact before normalization.
+        gravity = _DISCONNECTED_GRAVITY if components > 1 else _FORCE_GRAVITY
         temperature = 0.1 * max(_VIEW_WIDTH, _VIEW_HEIGHT)
         for _ in range(_FORCE_ITERATIONS):
             disp = {key: [0.0, 0.0] for key in keys}
@@ -1027,8 +1033,8 @@ class GraphView(Gtk.Box):
             for key in keys:
                 if key == center_key:
                     continue
-                disp[key][0] += (cx - positions[key][0]) * 0.01
-                disp[key][1] += (cy - positions[key][1]) * 0.01
+                disp[key][0] += (cx - positions[key][0]) * gravity
+                disp[key][1] += (cy - positions[key][1]) * gravity
                 length = math.hypot(*disp[key]) or 1.0
                 step = min(length, temperature)
                 positions[key][0] += disp[key][0] / length * step
@@ -1046,6 +1052,26 @@ class GraphView(Gtk.Box):
         for key in keys:
             positions[key][0] = cx + (positions[key][0] - mid_x) * scale
             positions[key][1] = cy + (positions[key][1] - mid_y) * scale
+
+    @staticmethod
+    def _component_count(keys: list[str], edges: set[tuple[str, str]]) -> int:
+        """Count connected components, including isolated nodes."""
+        adjacency = {key: set() for key in keys}
+        for src, dst in edges:
+            adjacency[src].add(dst)
+            adjacency[dst].add(src)
+        remaining = set(keys)
+        count = 0
+        while remaining:
+            count += 1
+            stack = [remaining.pop()]
+            while stack:
+                current = stack.pop()
+                for neighbor in adjacency[current]:
+                    if neighbor in remaining:
+                        remaining.remove(neighbor)
+                        stack.append(neighbor)
+        return count
 
     def _label_layout(
         self, circles: dict[str, tuple[float, float, float, bool]]

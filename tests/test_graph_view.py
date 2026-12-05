@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from types import SimpleNamespace
 
 from category_app import graph_view as graph_view_module
@@ -305,3 +306,26 @@ def test_force_layout_uses_edges() -> None:
     view._edges = []
     without_edges = view._layout()
     assert with_edges != without_edges
+
+
+def test_disconnected_components_keep_their_internal_spacing() -> None:
+    view = GraphView.__new__(GraphView)
+    view._center = None
+    view._nodes = [
+        _Node("a", "alpha", "file"),
+        _Node("b", "beta", "tag"),
+        _Node("c", "gamma", "file"),
+        _Node("d", "delta", "tag"),
+        _Node("e", "epsilon", "file"),
+        _Node("f", "zeta", "tag"),
+    ]
+    view._edges = [
+        _Edge("a", "b", "links", ""),
+        _Edge("c", "d", "links", ""),
+        _Edge("e", "f", "links", ""),
+    ]
+    circles = view._layout()
+    for first, second in (("a", "b"), ("c", "d"), ("e", "f")):
+        first_x, first_y = circles[first][:2]
+        second_x, second_y = circles[second][:2]
+        assert math.hypot(first_x - second_x, first_y - second_y) > 30.0
