@@ -149,6 +149,8 @@ def test_inno_setup_is_per_user_and_stops_the_embedded_database() -> None:
     assert "taskkill.exe" in script
     assert "CurUninstallStepChanged" in script
     assert "desktopicon" in script
+    assert 'MessagesFile: "ChineseSimplified.isl"' in script
+    assert (ROOT / "packaging/windows/ChineseSimplified.isl").is_file()
 
 
 def test_build_script_compiles_the_installer_when_iscc_is_available() -> None:

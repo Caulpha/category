@@ -51,7 +51,8 @@ dist\category-tk-windows.zip
   & "$env:LOCALAPPDATA\Programs\Category\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
   ```
 
-`category_tk.spec` 显式收集 `markdown_it`、`PIL`，并在 `pgsql\bin` 存在时把整个
+安装器使用仓库内的 `ChineseSimplified.isl`（来自 kira-96 的 MIT 翻译，许可证见
+`ChineseSimplified.LICENSE`）；`build.ps1` 不需要额外安装语言包。`category_tk.spec` 显式收集 `markdown_it`、`PIL`，并在 `pgsql\bin` 存在时把整个
 `pgsql` 目录作为数据文件带进 `_internal`；不要从 `hiddenimports` 删除前两项。
 
 ## 首次运行
@@ -96,7 +97,7 @@ UTF-8，可用记事本或 VS Code 查看。测试时应额外在 `--doctor` 文
 在干净的 Windows 11 企业评估版 LTSC 26100（zh-TW）虚拟机中做了完整安装验收；
 该系统没有 Python、PostgreSQL，也没有 `msvcp140.dll`/`vcruntime140*.dll`：
 
-- 运行 `Category-Setup-0.1.0.exe` 后按用户安装到
+- 运行 `Category-Setup-0.1.0.exe`，安装向导会先选择“简体中文”；按用户安装到
   `%LOCALAPPDATA%\Programs\Category`，开始菜单生成 `Category` 和
   `卸载 Category` 两个快捷方式；安装向导可勾选桌面图标。
 - 首次启动显示向导，默认“使用内置数据库”；继续后初始化 PostgreSQL 17.5、
@@ -104,8 +105,8 @@ UTF-8，可用记事本或 VS Code 查看。测试时应额外在 `--doctor` 文
 - 新建并保存 `clean-note.md` 后，数据库 `category.file` 出现对应记录。
 - app 正在运行时执行卸载：先停止内置 PostgreSQL、再关闭 app，安装目录、
   开始菜单项和 unins000 均被删除，没有残留的 postgres 监听。
-- 安装器 57,825,111 bytes，SHA-256
-  `0f6e59a242a79a413209e37c7438c4513a1db046d50382b891422e46c962e714`；
+- 安装器 57,828,624 bytes，SHA-256
+  `1d9e03dd1574f91fc5db3aa88db22dc12e469da8df92a5acf99aa0a55b9847f3`；
   便携 zip 92,653,077 bytes，SHA-256
   `c86e9a53f962ba7665a45aa783fa313c15f17f94b9388b7f4180dc32c4da55ce`。
 
