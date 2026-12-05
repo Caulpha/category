@@ -24,13 +24,12 @@ dev = [
 
 [project.scripts]
 category = "category_app.cli:main"
-category-tk = "category_tk.app:main"
 
 [tool.setuptools]
 include-package-data = true
 
 [tool.setuptools.packages.find]
-include = ["category_app*", "multae*", "category_tk*"]
+include = ["category_app*", "multae*"]
 
 [tool.setuptools.package-data]
 category_app = [

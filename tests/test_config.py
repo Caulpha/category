@@ -137,25 +137,3 @@ def test_graph_highlight_colors_round_trip_and_validation(tmp_path):
     loaded.data["graph"]["highlight_colors"] = ["bad", 3, "red"]
     loaded._validate()
     assert loaded.graph_highlight_colors == ["bad", "red"]
-
-
-def test_database_mode_round_trips_and_defaults_to_external(tmp_path: Path) -> None:
-    path = tmp_path / "config.json"
-    config = Config(path)
-    assert config.database_mode() == "external"
-    config.set_database("embedded", "postgresql://postgres:secret@127.0.0.1:55432/category")
-    config.save()
-    loaded = Config(path)
-    assert loaded.database_mode() == "embedded"
-    assert loaded.database_dsn().startswith("postgresql://postgres:")
-    loaded.set_database("external", "")
-    loaded.save()
-    assert Config(path).database_mode() == "external"
-
-
-def test_database_mode_rejects_unknown_values(tmp_path: Path) -> None:
-    config = Config(tmp_path / "config.json")
-    with pytest.raises(ValueError, match="unknown database mode"):
-        config.set_database("sqlite", "")
-    config.data["database"]["mode"] = "sqlite"
-    assert config.database_mode() == "external"

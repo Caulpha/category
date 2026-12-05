@@ -6,7 +6,6 @@ import os
 import shutil
 import sys
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Iterable
 from urllib.parse import urlsplit, urlunsplit
 
@@ -58,42 +57,11 @@ def _modules() -> Check:
     return Check("Python packages", "ok", "psycopg, markdown-it-py, Pillow")
 
 
-def _tkinter() -> Check:
-    try:
-        import tkinter  # noqa: F401
-    except Exception as exc:
-        return Check("Tkinter", "fail", f"无法导入：{exc}")
-    return Check("Tkinter", "ok", "Python 标准库 Tk")
-
-
 def _pg_dump() -> Check:
     found = paths.find_pg_dump()
     if found:
         return Check("pg_dump", "ok", found)
     return Check("pg_dump", "fail", "安装 PostgreSQL，或设置 CATEGORY_PG_DUMP")
-
-
-def _embedded_postgres() -> Check:
-    from . import embedded_db
-
-    bin_dir = paths.find_postgres_bin()
-    if not bin_dir:
-        return Check(
-            "内置 PostgreSQL",
-            "warn",
-            "未捆绑；将使用外部 PostgreSQL",
-            required=False,
-        )
-    manager = embedded_db.EmbeddedPostgres(Path(bin_dir), paths.postgres_data_dir())
-    running, port = manager.status()
-    if running:
-        return Check("内置 PostgreSQL", "ok", f"{bin_dir}（端口 {port}）")
-    return Check(
-        "内置 PostgreSQL",
-        "ok",
-        f"{bin_dir}（尚未初始化或未启动）",
-        required=False,
-    )
 
 
 def _gtk() -> Check:
@@ -183,14 +151,10 @@ def _paths() -> list[Check]:
 
 
 def collect_checks() -> list[Check]:
-    if paths.WINDOWS:
-        checks = [_python(), _modules(), _tkinter()]
-    else:
-        checks = [_python(), _modules(), _gtk(), _webkit(), _gtksource()]
+    checks = [_python(), _modules(), _gtk(), _webkit(), _gtksource()]
     checks.extend(
         [
             _pg_dump(),
-            _embedded_postgres(),
             _binary("psql", required=False, hint="可选：命令行数据库检查"),
             _binary("ffmpeg", required=False, hint="可选：生成视频预览代理"),
             _binary("pdftotext", required=False, hint="可选：PDF 导入"),
@@ -212,7 +176,7 @@ def render(checks: Iterable[Check]) -> str:
 
 
 def _write_report(text: str) -> None:
-    """Write UTF-8 even when Windows inherited a legacy console code page."""
+    """Write UTF-8 even when the inherited console uses a legacy code page."""
     try:
         sys.stdout.write(text + "\n")
         sys.stdout.flush()

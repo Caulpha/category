@@ -17,8 +17,8 @@
 | 项 | 当前 |
 |---|---|
 | 语言 | Python 3.12 |
-| 界面 | Linux: GTK 4（PyGObject）；Windows: Tkinter（第一阶段） |
-| 数据库 | PostgreSQL 16+，库名 `category`，结构由迁移管理；Windows 发行包内置 PostgreSQL 17.5 |
+| 界面 | GTK 4（PyGObject），仅 Linux 桌面 |
+| 数据库 | PostgreSQL 16+，库名 `category`，结构由迁移管理 |
 | 应用状态 | `~/.config/category/config.json`，`CATEGORY_CONFIG` 可覆盖 |
 | 语义向量 | LanceDB（可选依赖，未安装时自动降级） |
 
@@ -51,38 +51,11 @@ python3 -m venv --system-site-packages .venv
 python3 -m pip install -e '.[dev]'
 ```
 
-### Windows（Tkinter 第一阶段）
+### Windows
 
-Windows 不要求安装 GTK/WebKit，使用官方 Python 自带的 Tkinter 前端：
-
-```powershell
-python -m pip install .
-category-tk --doctor
-category-tk
-```
-
-Windows 发行包内置 PostgreSQL 17，不需要用户单独安装数据库。第一次启动会显示
-首启向导，默认「使用内置数据库」：程序在 `%LOCALAPPDATA%\category\pgsql` 初始化
-私有集群、创建 `category` 数据库并自动应用迁移；数据只监听 `127.0.0.1` 的随机空闲端口，
-连接密码保存在同目录的 0600 连接文件中。也可以选择「连接已有的 PostgreSQL」，
-或先以离线模式浏览文件；之后可在「文件 → 设置…」查看配置位置并为知识库添加实目录。
-
-内置服务在关闭窗口后保留运行，方便下次秒开；需要停止时运行
-`category-tk --stop-embedded`。外部连接串仍可通过「数据库 → 设置数据库连接…」写入
-`%APPDATA%\category\config.json`，或用 `CATEGORY_DSN` 覆盖；`pg_dump`/`pg_restore`
-优先使用内置版本，也可用 `CATEGORY_PG_DUMP`/`CATEGORY_PG_RESTORE` 指定。Windows 数据目录为
-`%LOCALAPPDATA%\category`（受管文件、历史、日志、内置数据库），配置在
-`%APPDATA%\category`。
-
-Tk 前端目前覆盖文件树、文本编辑/原子保存（含撤销/重做、查找/替换、自动换行）、导入外部文件、文件重命名（磁盘与数据库同步）、删除到系统回收站、标签查看/增删与全局标签管理（新建普通/关系标签、重命名、删除）、文件/标签/正文搜索、文件
-关系与反向链接、轻量 Markdown 预览（标题/列表/代码/引用）、可切换 1–3 跳的文件关系图、数据库备份/恢复目录选择、设置中增删实目录（只读挂载），以及
-`.multae` 的只读 Markdown 预览与媒体缩略图/打开；Tk 版对 `.multae` 的能力到此为止，不提供内嵌媒体编辑（该能力只属于 GTK 版），插件页面也仍只在 GTK 版。Windows 打包
-脚本和限制见
-[packaging/windows/README.md](packaging/windows/README.md)。Tk 的「数据库」菜单可立即备份、恢复备份或打开默认备份目录；恢复请求会在下次启动时先创建安全备份再执行，失败时保留当前库。如需不安装 Python 的
-one-folder 发行版，按该文档运行 `build.ps1` 生成 `dist\category-tk`，整目录复制使用；
-装有 Inno Setup 时同一脚本还会生成 `dist\Category-Setup-0.1.0.exe`，按用户安装并带
-开始菜单/卸载入口，卸载前会停止内置数据库。
-源码树仍可用 `python -m category_app.app` 运行 GTK 版。
+Windows 端的 Tkinter 前端、内置 PostgreSQL 和安装器已停止维护，并从主仓库移除。
+项目现在只支持 Linux GTK 桌面；旧版 Windows 源码、安装器和说明已归档，不再随
+主仓库构建或测试。仍想使用 Category 的 Windows 用户请改用 Linux。
 
 ## 数据库迁移
 
