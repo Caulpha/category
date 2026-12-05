@@ -328,4 +328,4 @@ def test_disconnected_components_keep_their_internal_spacing() -> None:
     for first, second in (("a", "b"), ("c", "d"), ("e", "f")):
         first_x, first_y = circles[first][:2]
         second_x, second_y = circles[second][:2]
-        assert math.hypot(first_x - second_x, first_y - second_y) > 30.0
+        assert math.hypot(first_x - second_x, first_y - second_y) > 50.0
