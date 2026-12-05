@@ -3,10 +3,10 @@
 The graph answers one question: "what is directly around this file or tag?"
 It is rendered as SVG in a WebView, which keeps the right pane lightweight and
 gives us the same hover/tooltip behaviour as the rest of the app.  Nodes are
-small circles with full labels, laid out on one or two rings; the SVG is
-pannable and can be zoomed over a wide range.  Clicking a node opens its file
-or tag through the host callback; no force-directed movement and no general
-graph editor.
+small circles with labels, laid out on one or two rings; labels are fitted and
+placed on collision-free sides of their nodes, and the SVG is pannable and can
+be zoomed over a wide range.  Clicking a node opens its file or tag through the
+host callback; no force-directed movement and no general graph editor.
 """
 
 from __future__ import annotations
@@ -40,6 +40,10 @@ _RING_INNER = 66.0
 _VIEW_WIDTH = 320
 _VIEW_HEIGHT = 280
 _LABEL_FONT_SIZE = 16.0
+_LABEL_HEIGHT = 22.0
+_LABEL_ASCENT = 17.0
+_LABEL_GAP = 7.0
+_LABEL_MAX_WIDTH = 110.0
 _CHAR_EM = 0.5625
 _WIDE_CHAR_EM = 1.025
 _DEFAULT_HIGHLIGHT_COLOR = "#8b5cf6"
@@ -74,6 +78,16 @@ class _Edge:
 class _Highlight:
     color: str
     edges: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class _LabelPlacement:
+    """A label position and the rectangle it occupies in SVG coordinates."""
+
+    x: float
+    y: float
+    anchor: str
+    box: tuple[float, float, float, float]
 
 
 #: Keep the first WebView alive so later graph tabs can share its web process.
@@ -555,16 +569,11 @@ class GraphView(Gtk.Box):
             return
 
         circles = self._layout()
-        max_label = max(
-            (self._text_width(self._display_label(node)) for node in self._nodes),
-            default=0.0,
-        )
-        extra = max(60.0, max_label / 2.0 - 48.0)
-        view_width = _VIEW_WIDTH + 2 * extra
-        view_left = -extra
+        labels = self._label_layout(circles)
+        view_left, view_top, view_width, view_height = self._view_bounds(circles, labels)
         parts = [
             '<div id="viewport"><div id="canvas">',
-            f'<svg viewBox="{view_left:.1f} 0 {view_width:.1f} {_VIEW_HEIGHT}" '
+            f'<svg viewBox="{view_left:.1f} {view_top:.1f} {view_width:.1f} {view_height:.1f}" '
             'preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">',
             "<defs><marker id=\"arrow\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" "
             "markerWidth=\"5\" markerHeight=\"5\" orient=\"auto-start-reverse\">"
@@ -607,19 +616,15 @@ class GraphView(Gtk.Box):
                     f'x2="{x2:.1f}" y2="{y2:.1f}"/>'
                     "</g>"
                 )
-        center_y = _VIEW_HEIGHT / 2
         for node in self._nodes:
             circle = circles.get(node.key)
-            if circle is None:
+            placement = labels.get(node.key)
+            if circle is None or placement is None:
                 continue
             x, y, radius, square = circle
             cls = "node center" if node.center else f"node {node.kind}"
-            display_label = self._display_label(node)
+            display_label = self._label_text(node)
             full = html.escape(node.label, quote=True)
-            if y < center_y:
-                label_y = max(10.0, y - radius - 5.0)
-            else:
-                label_y = min(_VIEW_HEIGHT - 3.0, y + radius + 11.0)
             if square:
                 hit_half = max(15.0, _NODE_HALF + 8.0)
                 ball = (
@@ -637,7 +642,8 @@ class GraphView(Gtk.Box):
                 f'<g class="{cls}" data-key="{html.escape(node.key, quote=True)}">'
                 f"<title>{full}</title>"
                 f"{hit}{ball}"
-                f'<text class="label" x="{x:.1f}" y="{label_y:.1f}">'
+                f'<text class="label" x="{placement.x:.1f}" y="{placement.y:.1f}" '
+                f'text-anchor="{placement.anchor}" style="text-anchor:{placement.anchor}">'
                 f"{html.escape(display_label)}</text>"
                 "</g>"
             )
@@ -870,7 +876,7 @@ class GraphView(Gtk.Box):
             "body.has-highlight .edge:not(.hl) .edge-line{stroke:#c9c9c9;}"
             f".node text{{font-size:{_LABEL_FONT_SIZE:g}px;fill:#333;"
             "font-family:'Noto Sans','Noto Sans CJK SC',sans-serif;font-weight:500;"
-            "letter-spacing:0;text-anchor:middle;pointer-events:auto;}"
+            "letter-spacing:0;pointer-events:auto;}"
             f".node.center text{{font-size:{_LABEL_FONT_SIZE:g}px;font-weight:700;"
             "fill:#1f6b3a;text-rendering:geometricPrecision;}"
             ".empty{display:flex;align-items:center;justify-content:center;"
@@ -921,11 +927,162 @@ class GraphView(Gtk.Box):
                 circles[node.key] = (x, y, _NODE_RADIUS, node.kind == "tag")
         return circles
 
+    def _label_layout(
+        self, circles: dict[str, tuple[float, float, float, bool]]
+    ) -> dict[str, _LabelPlacement]:
+        """Place every label next to its node without overlapping other labels."""
+        if not self._nodes:
+            return {}
+        cx, cy = _VIEW_WIDTH / 2, _VIEW_HEIGHT / 2
+        occupied: list[tuple[float, float, float, float]] = []
+        for x, y, radius, _square in circles.values():
+            occupied.append((x - radius - 2.0, y - radius - 2.0, x + radius + 2.0, y + radius + 2.0))
+        ordered = sorted(
+            self._nodes,
+            key=lambda node: (
+                not node.center,
+                -self._text_width(self._label_text(node)),
+            ),
+        )
+        placements: dict[str, _LabelPlacement] = {}
+        for node in ordered:
+            circle = circles.get(node.key)
+            if circle is None:
+                continue
+            width = self._text_width(self._label_text(node))
+            candidates = self._label_candidates(circle, width, cx, cy)
+            chosen = next(
+                (
+                    candidate
+                    for candidate in candidates
+                    if not any(self._boxes_overlap(candidate.box, box) for box in occupied)
+                ),
+                None,
+            )
+            if chosen is None:
+                chosen = min(
+                    candidates,
+                    key=lambda candidate: sum(
+                        self._overlap_area(candidate.box, box) for box in occupied
+                    ),
+                )
+            placements[node.key] = chosen
+            occupied.append(chosen.box)
+        return placements
+
+    @staticmethod
+    def _label_candidates(
+        circle: tuple[float, float, float, bool],
+        width: float,
+        center_x: float,
+        center_y: float,
+    ) -> list[_LabelPlacement]:
+        x, y, radius, _square = circle
+        dx, dy = x - center_x, y - center_y
+        if abs(dy) >= abs(dx) * 0.6:
+            sides = ["above", "left", "right", "below"] if dy <= 0 else ["below", "left", "right", "above"]
+        else:
+            sides = ["right", "above", "below", "left"] if dx >= 0 else ["left", "above", "below", "right"]
+        candidates: list[_LabelPlacement] = []
+        for lane in range(12):
+            for side in sides:
+                if side in {"above", "below"}:
+                    if lane >= 12:
+                        continue
+                    edge = y - radius - _LABEL_GAP - lane * 28.0
+                    top = edge - _LABEL_HEIGHT if side == "above" else edge
+                    baseline = top + _LABEL_ASCENT
+                    candidates.append(
+                        GraphView._make_label_placement(x, baseline, "middle", width)
+                    )
+                else:
+                    if lane >= 8:
+                        continue
+                    label_x = x + radius + _LABEL_GAP if side == "right" else x - radius - _LABEL_GAP
+                    baseline = y + 5.0 + (lane - 1) * 26.0
+                    candidates.append(
+                        GraphView._make_label_placement(
+                            label_x, baseline, "start" if side == "right" else "end", width
+                        )
+                    )
+        return candidates
+
+    @staticmethod
+    def _make_label_placement(x: float, baseline: float, anchor: str, width: float) -> _LabelPlacement:
+        if anchor == "middle":
+            left, right = x - width / 2.0, x + width / 2.0
+        elif anchor == "start":
+            left, right = x, x + width
+        else:
+            left, right = x - width, x
+        top = baseline - _LABEL_ASCENT
+        return _LabelPlacement(x, baseline, anchor, (left, top, right, top + _LABEL_HEIGHT))
+
+    @staticmethod
+    def _boxes_overlap(
+        first: tuple[float, float, float, float],
+        second: tuple[float, float, float, float],
+    ) -> bool:
+        padding = 3.0
+        return not (
+            first[2] + padding <= second[0]
+            or second[2] + padding <= first[0]
+            or first[3] + padding <= second[1]
+            or second[3] + padding <= first[1]
+        )
+
+    @staticmethod
+    def _overlap_area(
+        first: tuple[float, float, float, float],
+        second: tuple[float, float, float, float],
+    ) -> float:
+        width = max(0.0, min(first[2], second[2]) - max(first[0], second[0]))
+        height = max(0.0, min(first[3], second[3]) - max(first[1], second[1]))
+        return width * height
+
+    def _view_bounds(
+        self,
+        circles: dict[str, tuple[float, float, float, bool]],
+        labels: dict[str, _LabelPlacement],
+    ) -> tuple[float, float, float, float]:
+        left, top, right, bottom = 0.0, 0.0, float(_VIEW_WIDTH), float(_VIEW_HEIGHT)
+        for x, y, radius, _square in circles.values():
+            left = min(left, x - radius - 8.0)
+            top = min(top, y - radius - 8.0)
+            right = max(right, x + radius + 8.0)
+            bottom = max(bottom, y + radius + 8.0)
+        for placement in labels.values():
+            label_left, label_top, label_right, label_bottom = placement.box
+            left = min(left, label_left - 8.0)
+            top = min(top, label_top - 8.0)
+            right = max(right, label_right + 8.0)
+            bottom = max(bottom, label_bottom + 8.0)
+        return left, top, right - left, bottom - top
+
     @staticmethod
     def _display_label(node: "_Node") -> str:
         if node.kind != "file":
             return node.label
         return os.path.splitext(node.label)[0] or node.label
+
+    @classmethod
+    def _label_text(cls, node: "_Node") -> str:
+        return cls._fit_label(cls._display_label(node), _LABEL_MAX_WIDTH)
+
+    @classmethod
+    def _fit_label(cls, label: str, max_width: float) -> str:
+        if cls._text_width(label) <= max_width:
+            return label
+        ellipsis = "…"
+        if cls._text_width(ellipsis) > max_width:
+            return ""
+        kept: list[str] = []
+        for char in label:
+            candidate = "".join(kept) + char + ellipsis
+            if cls._text_width(candidate) > max_width:
+                break
+            kept.append(char)
+        return "".join(kept) + ellipsis
 
     @staticmethod
     def _text_width(label: str) -> float:

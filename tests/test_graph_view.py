@@ -193,3 +193,47 @@ def test_stale_color_choice_does_not_touch_the_new_graph() -> None:
 
     view._on_highlight_color_chosen(_FinishedDialog(rgba), None, (5, [0]))
     assert [group.edges for group in view._highlight_groups] == [(0,)]
+
+
+def _dense_view() -> GraphView:
+    view = GraphView.__new__(GraphView)
+    view._center = "c"
+    view._nodes = [
+        _Node("c", "Newton's Iteration", "file", True),
+        _Node("a", "inverse_function", "tag"),
+        _Node("b", "caulpha_benifit_dynamics", "tag"),
+        _Node("d", "caulpha_experiments", "file"),
+        _Node("e", "caulpha_cost", "tag"),
+        _Node("f", "caulpha_benifit", "tag"),
+        _Node("g", "caulpha_NLP", "tag"),
+        _Node("h", "caulpha_AGI", "tag"),
+        _Node("i", "caulpha_PCA_LLM_vocab", "tag"),
+        _Node("j", "Optimizer", "file"),
+        _Node("k", "AdamW", "tag"),
+    ]
+    return view
+
+
+def test_dense_graph_labels_do_not_overlap() -> None:
+    view = _dense_view()
+    circles = view._layout()
+    labels = view._label_layout(circles)
+    placements = list(labels.values())
+    for index, first in enumerate(placements):
+        for second in placements[index + 1 :]:
+            assert not GraphView._boxes_overlap(first.box, second.box)
+
+    left, top, width, height = view._view_bounds(circles, labels)
+    for placement in placements:
+        assert placement.box[0] >= left
+        assert placement.box[1] >= top
+        assert placement.box[2] <= left + width
+        assert placement.box[3] <= top + height
+
+
+def test_long_labels_are_fitted_but_keep_full_text_in_title() -> None:
+    node = _Node("b", "caulpha_benifit_dynamics", "tag")
+    fitted = GraphView._label_text(node)
+    assert fitted.endswith("…")
+    assert GraphView._text_width(fitted) <= 110.0
+    assert GraphView._display_label(node) == "caulpha_benifit_dynamics"
