@@ -139,3 +139,20 @@ def test_fetch_postgres_pins_the_binary_archive() -> None:
     assert '"pgsql/bin/"' in module
     assert '"pgsql/lib/"' in module
     assert '"pgsql/share/"' in module
+
+
+def test_inno_setup_is_per_user_and_stops_the_embedded_database() -> None:
+    script = (ROOT / "packaging/windows/category.iss").read_text(encoding="utf-8")
+    assert "PrivilegesRequired=lowest" in script
+    assert "DefaultDirName={localappdata}\\Programs\\{#MyAppName}" in script
+    assert "--stop-embedded" in script
+    assert "taskkill.exe" in script
+    assert "CurUninstallStepChanged" in script
+    assert "desktopicon" in script
+
+
+def test_build_script_compiles_the_installer_when_iscc_is_available() -> None:
+    build = (ROOT / "packaging/windows/build.ps1").read_text(encoding="utf-8")
+    assert "ISCC.exe" in build
+    assert "packaging\\windows\\category.iss" in build
+    assert "Category-Setup-0.1.0.exe" in build

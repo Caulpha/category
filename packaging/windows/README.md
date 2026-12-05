@@ -33,6 +33,24 @@ dist\category-tk-windows.zip
 
 这是 one-folder 发行包，**必须整目录（或整个 zip）分发**，不能只复制 exe。
 
+如果构建机安装了 [Inno Setup](https://jrsoftware.org/isinfo.php) 6 或 7，`build.ps1`
+还会编译 `dist\Category-Setup-0.1.0.exe`。可用 `ISCC.exe` 的相对位置见脚本；
+也可把安装器目录加入 `PATH`。安装器是**当前用户安装**，不需要管理员权限：
+
+- 安装到 `%LOCALAPPDATA%\Programs\Category`，创建开始菜单快捷方式和卸载入口；
+  安装向导里可选创建桌面快捷方式。
+- 安装/升级前会调用 `category-tk.exe --stop-embedded`，并关闭正在运行的
+  `category-tk.exe`，避免覆盖被占用的文件。
+- 卸载前同样先停止内置 PostgreSQL、关闭 app，再删除程序文件。
+- 卸载不会删除 `%LOCALAPPDATA%\category`（受管文件、历史、内置数据库）和
+  `%APPDATA%\category`（配置）；需要彻底清理时手动删除这两个目录。
+- 静默安装/卸载示例：
+
+  ```powershell
+  .\Category-Setup-0.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+  & "$env:LOCALAPPDATA\Programs\Category\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+  ```
+
 `category_tk.spec` 显式收集 `markdown_it`、`PIL`，并在 `pgsql\bin` 存在时把整个
 `pgsql` 目录作为数据文件带进 `_internal`；不要从 `hiddenimports` 删除前两项。
 
@@ -75,7 +93,23 @@ UTF-8，可用记事本或 VS Code 查看。测试时应额外在 `--doctor` 文
 - 发行包内 `_internal\pgsql\bin` 含 `initdb.exe`、`pg_ctl.exe`、`pg_dump.exe`
   以及 `vcruntime140.dll`、`vcruntime140_1.dll`、`msvcp140.dll`。
 
-尚未验证代码签名、MSI 安装器和自动更新。
+在干净的 Windows 11 企业评估版 LTSC 26100（zh-TW）虚拟机中做了完整安装验收；
+该系统没有 Python、PostgreSQL，也没有 `msvcp140.dll`/`vcruntime140*.dll`：
+
+- 运行 `Category-Setup-0.1.0.exe` 后按用户安装到
+  `%LOCALAPPDATA%\Programs\Category`，开始菜单生成 `Category` 和
+  `卸载 Category` 两个快捷方式；安装向导可勾选桌面图标。
+- 首次启动显示向导，默认“使用内置数据库”；继续后初始化 PostgreSQL 17.5、
+  创建 `category` 数据库并应用迁移，窗口显示“已连接”。
+- 新建并保存 `clean-note.md` 后，数据库 `category.file` 出现对应记录。
+- app 正在运行时执行卸载：先停止内置 PostgreSQL、再关闭 app，安装目录、
+  开始菜单项和 unins000 均被删除，没有残留的 postgres 监听。
+- 安装器 57,825,111 bytes，SHA-256
+  `0f6e59a242a79a413209e37c7438c4513a1db046d50382b891422e46c962e714`；
+  便携 zip 92,653,077 bytes，SHA-256
+  `c86e9a53f962ba7665a45aa783fa313c15f17f94b9388b7f4180dc32c4da55ce`。
+
+安装器已验证；尚未验证代码签名、自动更新、企业批量部署（MSI/组策略）。
 
 内置启动由 Python 父进程调用 `pg_ctl start`；Windows 上不能让 postgres 子进程继承
 父进程的 stdout/stderr 管道，否则 `pg_ctl` 已退出、Python 的管道读取仍不会结束，
@@ -92,7 +126,7 @@ UTF-8，可用记事本或 VS Code 查看。测试时应额外在 `--doctor` 文
 
 ## 当前限制
 
-- 内置 PostgreSQL 当前为 one-folder 捆绑（约 130 MB 未压缩），还没有 MSI/安装器和代码签名；内置服务不会随窗口退出，需 `--stop-embedded` 停止。
+- 内置 PostgreSQL 为 one-folder 捆绑（约 130 MB 未压缩），安装器尚未代码签名；内置服务设计上不随窗口退出，需 `--stop-embedded` 停止。
 - Tk 前端的关系图只展示文件之间的 1–3 跳关系，不含标签图/虚目录图；Markdown 预览是轻量文本渲染，不包含 KaTeX/嵌入媒体。
 - `.multae` 在 Tk 前端只做只读预览；图片以缩略图展示，视频/PDF 用系统默认程序打开。Windows 版不做内嵌媒体编辑、不保存或改写容器，这是固定的产品范围。
 - 这不是完整的功能对等版本；GTK 版仍是主界面。
