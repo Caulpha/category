@@ -3,11 +3,12 @@
 The graph answers one question: "what is directly around this file or tag?"
 It is rendered as SVG in a WebView, which keeps the right pane lightweight and
 gives us the same hover/tooltip behaviour as the rest of the app.  Nodes are
-small circles with labels, laid out on one or two rings; labels are fitted and
-placed on collision-free sides of their nodes; labels that must move farther
-away get a thin leader line.  The SVG is pannable and can be zoomed over a wide
-range.  Clicking a node opens its file or tag through the
-host callback; no force-directed movement and no general graph editor.
+small circles laid out on one or two rings.  Labels are never truncated: long
+names wrap onto multiple lines, and the collision pass places them on a free
+side of their node.  A label that must move farther away gets a thin leader
+line.  The SVG is pannable and can be zoomed over a wide range.  Clicking a
+node opens its file or tag through the host callback; the layout itself is
+static and is cached until the graph data changes.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import json
 import math
 import os
 import unicodedata
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -41,10 +43,10 @@ _RING_INNER = 88.0
 _VIEW_WIDTH = 360
 _VIEW_HEIGHT = 380
 _LABEL_FONT_SIZE = 14.0
-_LABEL_HEIGHT = 20.0
+_LABEL_LINE_HEIGHT = 18.0
 _LABEL_ASCENT = 15.0
 _LABEL_GAP = 6.0
-_LABEL_MAX_WIDTH = 96.0
+_LABEL_WRAP_WIDTH = 120.0
 _CHAR_EM = 0.5625
 _WIDE_CHAR_EM = 1.025
 _DEFAULT_HIGHLIGHT_COLOR = "#8b5cf6"
@@ -83,17 +85,21 @@ class _Highlight:
 
 @dataclass(frozen=True)
 class _LabelPlacement:
-    """A label position and the rectangle it occupies in SVG coordinates."""
+    """A label position, its wrapped lines, and its SVG-coordinate box."""
 
     x: float
     y: float
     anchor: str
     box: tuple[float, float, float, float]
+    lines: tuple[str, ...] = ()
+    line_height: float = _LABEL_LINE_HEIGHT
 
 
 #: Keep the first WebView alive so later graph tabs can share its web process.
 #: Creating a related view is typically 5-7x faster than a cold WebKit process.
 _PRIMARY_WEBVIEW: WebKit.WebView | None = None
+_RENDER_CACHE: "OrderedDict[tuple[Any, ...], str]" = OrderedDict()
+_RENDER_CACHE_LIMIT = 8
 
 
 def _new_webview() -> WebKit.WebView:
@@ -563,10 +569,31 @@ class GraphView(Gtk.Box):
         self._webview.load_html(self._page(body), "about:blank")
 
     # -- HTML/SVG rendering -------------------------------------------
+    def _render_key(self) -> tuple[Any, ...]:
+        """Identity of the static graph; highlights are part of the page."""
+        return (
+            self._kind,
+            self._entity_id,
+            self._root_source,
+            self._file_mode,
+            self._tag_mode,
+            tuple((node.key, node.label, node.kind, node.center) for node in self._nodes),
+            tuple((edge.src, edge.dst, edge.label, edge.info) for edge in self._edges),
+            self._show_edge_info,
+            tuple((group.color, group.edges) for group in self._highlight_groups),
+        )
+
     def _render(self) -> None:
         if not self._nodes or (not self._edges and self._kind != "root"):
             body = f'<div class="empty">{html.escape(self._empty)}</div>'
             self._webview.load_html(self._page(body), "about:blank")
+            return
+
+        cache_key = self._render_key()
+        cached = _RENDER_CACHE.get(cache_key)
+        if cached is not None:
+            _RENDER_CACHE.move_to_end(cache_key)
+            self._webview.load_html(cached, "about:blank")
             return
 
         circles = self._layout()
@@ -624,7 +651,7 @@ class GraphView(Gtk.Box):
                 continue
             x, y, radius, square = circle
             cls = "node center" if node.center else f"node {node.kind}"
-            display_label = self._label_text(node)
+            lines = placement.lines or (self._label_text(node),)
             full = html.escape(node.label, quote=True)
             if square:
                 hit_half = max(15.0, _NODE_HALF + 8.0)
@@ -651,10 +678,14 @@ class GraphView(Gtk.Box):
                 f'<g class="{cls}" data-key="{html.escape(node.key, quote=True)}">'
                 f"<title>{full}</title>"
                 f"{leader_svg}{hit}{ball}"
-                f'<text class="label" x="{placement.x:.1f}" y="{placement.y:.1f}" '
-                f'text-anchor="{placement.anchor}" style="text-anchor:{placement.anchor}">'
-                f"{html.escape(display_label)}</text>"
-                "</g>"
+                + "".join(
+                    f'<text class="label" x="{placement.x:.1f}" '
+                    f'y="{placement.y + index * placement.line_height:.1f}" '
+                    f'text-anchor="{placement.anchor}" '
+                    f'style="text-anchor:{placement.anchor}">{html.escape(line)}</text>'
+                    for index, line in enumerate(lines)
+                )
+                + "</g>"
             )
         parts.append("</svg></div></div>")
         parts.append(
@@ -840,7 +871,12 @@ class GraphView(Gtk.Box):
             "applyGraphHighlights(" + json.dumps([{"color": h.color, "edges": list(h.edges)} for h in self._highlight_groups]) + ");"
             "</script>"
         )
-        self._webview.load_html(self._page("".join(parts), show_zoom=True), "about:blank")
+        page = self._page("".join(parts), show_zoom=True)
+        _RENDER_CACHE[cache_key] = page
+        _RENDER_CACHE.move_to_end(cache_key)
+        while len(_RENDER_CACHE) > _RENDER_CACHE_LIMIT:
+            _RENDER_CACHE.popitem(last=False)
+        self._webview.load_html(page, "about:blank")
 
     def _page(self, body: str, *, show_zoom: bool = False) -> str:
         zoom = (
@@ -960,8 +996,10 @@ class GraphView(Gtk.Box):
             circle = circles.get(node.key)
             if circle is None:
                 continue
-            width = self._text_width(self._label_text(node))
-            candidates = self._label_candidates(circle, width, cx, cy)
+            lines = self._label_lines(node)
+            width = max(self._text_width(line) for line in lines)
+            height = max(_LABEL_LINE_HEIGHT, len(lines) * _LABEL_LINE_HEIGHT)
+            candidates = self._label_candidates(circle, width, height, cx, cy)
             chosen = next(
                 (
                     candidate
@@ -977,6 +1015,14 @@ class GraphView(Gtk.Box):
                         self._overlap_area(candidate.box, box) for box in occupied
                     ),
                 )
+            chosen = _LabelPlacement(
+                chosen.x,
+                chosen.y,
+                chosen.anchor,
+                chosen.box,
+                tuple(lines),
+                _LABEL_LINE_HEIGHT,
+            )
             placements[node.key] = chosen
             occupied.append(chosen.box)
         return placements
@@ -985,6 +1031,7 @@ class GraphView(Gtk.Box):
     def _label_candidates(
         circle: tuple[float, float, float, bool],
         width: float,
+        height: float,
         center_x: float,
         center_y: float,
     ) -> list[_LabelPlacement]:
@@ -1000,26 +1047,39 @@ class GraphView(Gtk.Box):
                 if side in {"above", "below"}:
                     if lane >= 12:
                         continue
-                    edge = y - radius - _LABEL_GAP - lane * 28.0
-                    top = edge - _LABEL_HEIGHT if side == "above" else edge
+                    edge = y - radius - _LABEL_GAP - lane * (height + 6.0)
+                    top = edge - height if side == "above" else edge
                     baseline = top + _LABEL_ASCENT
                     candidates.append(
-                        GraphView._make_label_placement(x, baseline, "middle", width)
+                        GraphView._make_label_placement(
+                            x, baseline, "middle", width, height
+                        )
                     )
                 else:
                     if lane >= 8:
                         continue
                     label_x = x + radius + _LABEL_GAP if side == "right" else x - radius - _LABEL_GAP
-                    baseline = y + 5.0 + (lane - 1) * 26.0
+                    baseline = y - height / 2.0 + _LABEL_ASCENT + lane * (height + 6.0)
                     candidates.append(
                         GraphView._make_label_placement(
-                            label_x, baseline, "start" if side == "right" else "end", width
+                            label_x,
+                            baseline,
+                            "start" if side == "right" else "end",
+                            width,
+                            height,
                         )
                     )
         return candidates
 
     @staticmethod
-    def _make_label_placement(x: float, baseline: float, anchor: str, width: float) -> _LabelPlacement:
+    def _make_label_placement(
+        x: float,
+        baseline: float,
+        anchor: str,
+        width: float,
+        height: float = _LABEL_LINE_HEIGHT,
+        lines: tuple[str, ...] = (),
+    ) -> _LabelPlacement:
         if anchor == "middle":
             left, right = x - width / 2.0, x + width / 2.0
         elif anchor == "start":
@@ -1027,7 +1087,14 @@ class GraphView(Gtk.Box):
         else:
             left, right = x - width, x
         top = baseline - _LABEL_ASCENT
-        return _LabelPlacement(x, baseline, anchor, (left, top, right, top + _LABEL_HEIGHT))
+        return _LabelPlacement(
+            x,
+            baseline,
+            anchor,
+            (left, top, right, top + height),
+            lines,
+            _LABEL_LINE_HEIGHT,
+        )
 
     @staticmethod
     def _label_leader(
@@ -1105,22 +1172,32 @@ class GraphView(Gtk.Box):
 
     @classmethod
     def _label_text(cls, node: "_Node") -> str:
-        return cls._fit_label(cls._display_label(node), _LABEL_MAX_WIDTH)
+        return cls._display_label(node)
 
     @classmethod
-    def _fit_label(cls, label: str, max_width: float) -> str:
-        if cls._text_width(label) <= max_width:
-            return label
-        ellipsis = "…"
-        if cls._text_width(ellipsis) > max_width:
-            return ""
-        kept: list[str] = []
+    def _label_lines(cls, node: "_Node") -> tuple[str, ...]:
+        """Wrap the full display name; never truncate it."""
+        label = cls._display_label(node)
+        if cls._text_width(label) <= _LABEL_WRAP_WIDTH:
+            return (label,)
+        lines: list[str] = []
+        current = ""
         for char in label:
-            candidate = "".join(kept) + char + ellipsis
-            if cls._text_width(candidate) > max_width:
-                break
-            kept.append(char)
-        return "".join(kept) + ellipsis
+            if current and cls._text_width(current + char) > _LABEL_WRAP_WIDTH:
+                break_at = max(
+                    current.rfind("_"), current.rfind("-"), current.rfind(" ")
+                )
+                if break_at >= 0 and break_at + 1 < len(current):
+                    lines.append(current[: break_at + 1])
+                    current = current[break_at + 1 :] + char
+                else:
+                    lines.append(current)
+                    current = char
+            else:
+                current += char
+        if current:
+            lines.append(current)
+        return tuple(lines)
 
     @staticmethod
     def _text_width(label: str) -> float:

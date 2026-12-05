@@ -231,12 +231,13 @@ def test_dense_graph_labels_do_not_overlap() -> None:
         assert placement.box[3] <= top + height
 
 
-def test_long_labels_are_fitted_but_keep_full_text_in_title() -> None:
+def test_long_labels_wrap_without_truncation() -> None:
     node = _Node("b", "caulpha_benifit_dynamics", "tag")
-    fitted = GraphView._label_text(node)
-    assert fitted.endswith("…")
-    assert GraphView._text_width(fitted) <= 96.0
-    assert GraphView._display_label(node) == "caulpha_benifit_dynamics"
+    lines = GraphView._label_lines(node)
+    assert len(lines) > 1
+    assert "".join(lines) == "caulpha_benifit_dynamics"
+    assert "…" not in "".join(lines)
+    assert all(GraphView._text_width(line) <= 120.0 for line in lines)
 
 def test_far_label_gets_a_leader_line() -> None:
     circle = (100.0, 100.0, 6.0, False)
@@ -250,3 +251,22 @@ def test_far_label_gets_a_leader_line() -> None:
     assert end_y < far.box[1]
     assert 0.0 < start_x < 200.0
     assert 0.0 < end_x < 200.0
+
+
+def test_render_cache_key_tracks_graph_state() -> None:
+    view = _dense_view()
+    view._edges = []
+    view._kind = "file"
+    view._entity_id = 1
+    view._root_source = None
+    view._file_mode = "both"
+    view._tag_mode = "both"
+    view._show_edge_info = True
+    view._highlight_groups = []
+    first = view._render_key()
+    assert first == view._render_key()
+    view._highlight_groups = [_Highlight("#abc", (0,))]
+    assert view._render_key() != first
+    view._highlight_groups = []
+    view._nodes[1] = _Node("a", "renamed", "tag")
+    assert view._render_key() != first
