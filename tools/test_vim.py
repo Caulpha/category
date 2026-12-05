@@ -114,6 +114,8 @@ keys(e,":","w","q","Return"); assert calls==["w","q"], calls
 keys(e,":","q","!","Return"); assert calls[-1]=="q!", calls
 keys(e,":","e","Return"); keys(e,":","e","!","Return"); assert calls[-2:]==[("e",False),("e",True)], calls
 
+v,e=make("a\nb\nc\nd"); e._set_cursor(0,0); keys(e,":","3","Return"); assert e.cursor()==(2,0), e.cursor()
+keys(e,":","0","Return"); assert e.cursor()==(0,0), e.cursor()
 v,e=make("abc"); keys(e,":","1","Return"); e.handle_key(":"); e.handle_key("Up"); assert e.command_text=="1"
 e.handle_key("Down"); assert e.command_text==""
 v,e=make("foo bar foo"); keys(e,"/","f","o","o","Return"); e.handle_key("/"); e.handle_key("Up"); assert e.command_text=="foo"

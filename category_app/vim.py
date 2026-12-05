@@ -224,6 +224,11 @@ class VimEngine(VimTextMixin):
             self._clear_search()
             self._status("已清除搜索高亮")
             return
+        if command.isdigit():
+            target = max(1, int(command))
+            self._goto_line(target - 1)
+            self._status(f"第 {self.cursor()[0] + 1} 行")
+            return
         if command[-1] in ("d", "y"):
             range_text = command[:-1].strip()
             rest = command[-1]
