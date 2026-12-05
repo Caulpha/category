@@ -4,8 +4,9 @@ The graph answers one question: "what is directly around this file or tag?"
 It is rendered as SVG in a WebView, which keeps the right pane lightweight and
 gives us the same hover/tooltip behaviour as the rest of the app.  Nodes are
 small circles with labels, laid out on one or two rings; labels are fitted and
-placed on collision-free sides of their nodes, and the SVG is pannable and can
-be zoomed over a wide range.  Clicking a node opens its file or tag through the
+placed on collision-free sides of their nodes; labels that must move farther
+away get a thin leader line.  The SVG is pannable and can be zoomed over a wide
+range.  Clicking a node opens its file or tag through the
 host callback; no force-directed movement and no general graph editor.
 """
 
@@ -34,16 +35,16 @@ _MAX_EDGES = 60
 _NODE_RADIUS = 6.0
 _CENTER_RADIUS = 6.0
 _NODE_HALF = 7.0
-_RING_SINGLE = 96.0
-_RING_OUTER = 104.0
-_RING_INNER = 66.0
-_VIEW_WIDTH = 320
-_VIEW_HEIGHT = 280
-_LABEL_FONT_SIZE = 16.0
-_LABEL_HEIGHT = 22.0
-_LABEL_ASCENT = 17.0
-_LABEL_GAP = 7.0
-_LABEL_MAX_WIDTH = 110.0
+_RING_SINGLE = 130.0
+_RING_OUTER = 138.0
+_RING_INNER = 88.0
+_VIEW_WIDTH = 360
+_VIEW_HEIGHT = 380
+_LABEL_FONT_SIZE = 14.0
+_LABEL_HEIGHT = 20.0
+_LABEL_ASCENT = 15.0
+_LABEL_GAP = 6.0
+_LABEL_MAX_WIDTH = 96.0
 _CHAR_EM = 0.5625
 _WIDE_CHAR_EM = 1.025
 _DEFAULT_HIGHLIGHT_COLOR = "#8b5cf6"
@@ -638,10 +639,18 @@ class GraphView(Gtk.Box):
             else:
                 ball = f'<circle class="ball" cx="{x:.1f}" cy="{y:.1f}" r="{radius:.1f}"/>'
                 hit = f'<circle class="hit" cx="{x:.1f}" cy="{y:.1f}" r="{max(14.0, radius + 8):.1f}"/>'
+            leader = self._label_leader(circle, placement)
+            leader_svg = ""
+            if leader is not None:
+                sx, sy, ex, ey = leader
+                leader_svg = (
+                    f'<line class="label-leader" x1="{sx:.1f}" y1="{sy:.1f}" '
+                    f'x2="{ex:.1f}" y2="{ey:.1f}"/>'
+                )
             parts.append(
                 f'<g class="{cls}" data-key="{html.escape(node.key, quote=True)}">'
                 f"<title>{full}</title>"
-                f"{hit}{ball}"
+                f"{leader_svg}{hit}{ball}"
                 f'<text class="label" x="{placement.x:.1f}" y="{placement.y:.1f}" '
                 f'text-anchor="{placement.anchor}" style="text-anchor:{placement.anchor}">'
                 f"{html.escape(display_label)}</text>"
@@ -860,6 +869,8 @@ class GraphView(Gtk.Box):
             ".edge-line{stroke:#8a8a8a;stroke-width:1.3;fill:none;"
             "marker-end:url(#arrow);transition:opacity .12s;}"
             ".edge-hit{stroke:transparent;stroke-width:14;fill:none;cursor:pointer;}"
+            ".label-leader{stroke:rgba(80,80,80,.4);stroke-width:.9;"
+            "stroke-dasharray:2 3;fill:none;pointer-events:none;}"
             ".edge.hover .edge-line{stroke:#2170c9;stroke-width:2.4;}"
             ".node .ball{fill:#f5f5f5;stroke:#8d8d8d;stroke-width:1.1;}"
             ".node{cursor:pointer;transition:opacity .12s;}"
@@ -1017,6 +1028,33 @@ class GraphView(Gtk.Box):
             left, right = x - width, x
         top = baseline - _LABEL_ASCENT
         return _LabelPlacement(x, baseline, anchor, (left, top, right, top + _LABEL_HEIGHT))
+
+    @staticmethod
+    def _label_leader(
+        circle: tuple[float, float, float, bool],
+        placement: _LabelPlacement,
+    ) -> tuple[float, float, float, float] | None:
+        """Return a thin leader from the node to a label that drifted away."""
+        x, y, radius, _square = circle
+        left, top, right, bottom = placement.box
+        label_x = (left + right) / 2.0
+        label_y = (top + bottom) / 2.0
+        nearest_x = min(max(x, left), right)
+        nearest_y = min(max(y, top), bottom)
+        distance = math.hypot(nearest_x - x, nearest_y - y)
+        if distance <= _LABEL_GAP * 2.5:
+            return None
+        dx, dy = label_x - x, label_y - y
+        length = math.hypot(dx, dy) or 1.0
+        start = (radius + 3.0) / length
+        start_x, start_y = x + dx * start, y + dy * start
+        if placement.anchor == "middle":
+            end_x = label_x
+            end_y = bottom + 2.0 if label_y < y else top - 2.0
+        else:
+            end_x = right + 2.0 if label_x < x else left - 2.0
+            end_y = label_y
+        return start_x, start_y, end_x, end_y
 
     @staticmethod
     def _boxes_overlap(

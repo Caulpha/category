@@ -235,5 +235,18 @@ def test_long_labels_are_fitted_but_keep_full_text_in_title() -> None:
     node = _Node("b", "caulpha_benifit_dynamics", "tag")
     fitted = GraphView._label_text(node)
     assert fitted.endswith("…")
-    assert GraphView._text_width(fitted) <= 110.0
+    assert GraphView._text_width(fitted) <= 96.0
     assert GraphView._display_label(node) == "caulpha_benifit_dynamics"
+
+def test_far_label_gets_a_leader_line() -> None:
+    circle = (100.0, 100.0, 6.0, False)
+    near = GraphView._make_label_placement(100.0, 88.0, "middle", 60.0)
+    far = GraphView._make_label_placement(100.0, 190.0, "middle", 60.0)
+    assert GraphView._label_leader(circle, near) is None
+    leader = GraphView._label_leader(circle, far)
+    assert leader is not None
+    start_x, start_y, end_x, end_y = leader
+    assert start_y > 100.0
+    assert end_y < far.box[1]
+    assert 0.0 < start_x < 200.0
+    assert 0.0 < end_x < 200.0
