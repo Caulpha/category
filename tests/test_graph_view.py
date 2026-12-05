@@ -329,3 +329,30 @@ def test_disconnected_components_keep_their_internal_spacing() -> None:
         first_x, first_y = circles[first][:2]
         second_x, second_y = circles[second][:2]
         assert math.hypot(first_x - second_x, first_y - second_y) > 50.0
+
+
+def test_layout_span_uses_labels_instead_of_a_fixed_size() -> None:
+    short = GraphView.__new__(GraphView)
+    short._center = None
+    short._nodes = [_Node("a", "a", "tag"), _Node("b", "b", "tag")]
+    short._edges = [_Edge("a", "b", "links", "")]
+    long = GraphView.__new__(GraphView)
+    long._center = None
+    long._nodes = [
+        _Node("a", "a_very_long_label_for_layout", "tag"),
+        _Node("b", "another_long_label_for_layout", "tag"),
+    ]
+    long._edges = [_Edge("a", "b", "links", "")]
+    assert long._layout_span() > short._layout_span()
+
+
+def test_layout_span_grows_with_the_number_of_nodes() -> None:
+    small = GraphView.__new__(GraphView)
+    small._center = None
+    small._nodes = [_Node(f"n{i}", f"caulpha_topic_{i}", "tag") for i in range(3)]
+    small._edges = []
+    large = GraphView.__new__(GraphView)
+    large._center = None
+    large._nodes = [_Node(f"n{i}", f"caulpha_topic_{i}", "tag") for i in range(12)]
+    large._edges = []
+    assert large._layout_span() > small._layout_span()

@@ -35,7 +35,6 @@ from . import diagnostics
 _MAX_NODES = 24
 _MAX_EDGES = 60
 _FORCE_ITERATIONS = 260
-_FORCE_NODE_SPAN = 480.0
 _FORCE_GRAVITY = 0.01
 _DISCONNECTED_GRAVITY = 1.5
 _NODE_RADIUS = 6.0
@@ -1046,7 +1045,7 @@ class GraphView(Gtk.Box):
         xs = [position[0] for position in positions.values()]
         ys = [position[1] for position in positions.values()]
         span = max(max(xs) - min(xs), max(ys) - min(ys), 1.0)
-        scale = _FORCE_NODE_SPAN / span
+        scale = self._layout_span() / span
         mid_x = (max(xs) + min(xs)) / 2.0
         mid_y = (max(ys) + min(ys)) / 2.0
         for key in keys:
@@ -1072,6 +1071,15 @@ class GraphView(Gtk.Box):
                         remaining.remove(neighbor)
                         stack.append(neighbor)
         return count
+
+    def _layout_span(self) -> float:
+        """Derive the canvas scale from the labels and the number of nodes."""
+        widths = sorted(
+            max(self._text_width(line) for line in self._label_lines(node))
+            for node in self._nodes
+        )
+        median = widths[len(widths) // 2] if widths else _LABEL_WRAP_WIDTH
+        return max(3.0 * median, 1.75 * median * math.sqrt(len(widths)))
 
     def _label_layout(
         self, circles: dict[str, tuple[float, float, float, bool]]
