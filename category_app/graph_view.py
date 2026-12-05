@@ -34,12 +34,11 @@ from . import diagnostics
 
 _MAX_NODES = 24
 _MAX_EDGES = 60
+_FORCE_ITERATIONS = 260
+_FORCE_NODE_SPAN = 280.0
 _NODE_RADIUS = 6.0
 _CENTER_RADIUS = 6.0
 _NODE_HALF = 7.0
-_RING_SINGLE = 130.0
-_RING_OUTER = 138.0
-_RING_INNER = 88.0
 _VIEW_WIDTH = 360
 _VIEW_HEIGHT = 380
 _LABEL_FONT_SIZE = 14.0
@@ -950,29 +949,103 @@ class GraphView(Gtk.Box):
         )
 
     def _layout(self) -> dict[str, tuple[float, float, float, bool]]:
+        """Compute the graph once; the result is fixed until the data changes."""
         center_node = next((node for node in self._nodes if node.key == self._center), None)
-        others = [node for node in self._nodes if center_node is None or node.key != center_node.key]
-        circles: dict[str, tuple[float, float, float, bool]] = {}
         cx, cy = _VIEW_WIDTH / 2, _VIEW_HEIGHT / 2
-        if center_node is not None:
-            circles[center_node.key] = (cx, cy, _CENTER_RADIUS, center_node.kind == "tag")
-        if len(others) <= 10:
-            rings = [(_RING_SINGLE if center_node is not None else _RING_OUTER, others)]
-        else:
-            rings = [
-                (_RING_OUTER, others[0::2]),
-                (_RING_INNER, others[1::2]),
+        if len(self._nodes) == 1:
+            node = self._nodes[0]
+            return {
+                node.key: (
+                    cx,
+                    cy,
+                    _CENTER_RADIUS if node.center else _NODE_RADIUS,
+                    node.kind == "tag",
+                )
+            }
+        positions: dict[str, list[float]] = {}
+        count = max(1, len(self._nodes))
+        seed_radius = min(_VIEW_WIDTH, _VIEW_HEIGHT) * 0.28
+        for index, node in enumerate(self._nodes):
+            angle = -math.pi / 2 + 2 * math.pi * index / count
+            positions[node.key] = [
+                cx + seed_radius * math.cos(angle),
+                cy + seed_radius * math.sin(angle),
             ]
-        for radius, group in rings:
-            count = max(1, len(group))
-            for index, node in enumerate(group):
-                angle = -math.pi / 2 + 2 * math.pi * index / count
-                if radius == _RING_INNER and len(rings) > 1:
-                    angle += 0.18
-                x = cx + radius * math.cos(angle)
-                y = cy + radius * math.sin(angle)
-                circles[node.key] = (x, y, _NODE_RADIUS, node.kind == "tag")
-        return circles
+        self._settle(positions, center_node.key if center_node else None)
+        return {
+            node.key: (
+                positions[node.key][0],
+                positions[node.key][1],
+                _CENTER_RADIUS if node.center else _NODE_RADIUS,
+                node.kind == "tag",
+            )
+            for node in self._nodes
+        }
+
+    def _settle(
+        self,
+        positions: dict[str, list[float]],
+        center_key: str | None,
+    ) -> None:
+        """Run a deterministic Fruchterman-Reingold layout with no animation."""
+        if len(positions) < 2:
+            return
+        keys = list(positions)
+        cx, cy = _VIEW_WIDTH / 2, _VIEW_HEIGHT / 2
+        area = _VIEW_WIDTH * (_VIEW_HEIGHT - 40.0)
+        k = math.sqrt(area / len(keys))
+        edges = set()
+        for edge in getattr(self, "_edges", ()):
+            if edge.src in positions and edge.dst in positions:
+                edges.add((edge.src, edge.dst))
+                edges.add((edge.dst, edge.src))
+        temperature = 0.1 * max(_VIEW_WIDTH, _VIEW_HEIGHT)
+        for _ in range(_FORCE_ITERATIONS):
+            disp = {key: [0.0, 0.0] for key in keys}
+            for index, first in enumerate(keys):
+                x1, y1 = positions[first]
+                for second in keys[index + 1 :]:
+                    x2, y2 = positions[second]
+                    dx, dy = x1 - x2, y1 - y2
+                    dist = max(1e-3, math.hypot(dx, dy))
+                    force = (k * k) / dist
+                    ux, uy = dx / dist, dy / dist
+                    disp[first][0] += ux * force
+                    disp[first][1] += uy * force
+                    disp[second][0] -= ux * force
+                    disp[second][1] -= uy * force
+            for src, dst in edges:
+                dx = positions[dst][0] - positions[src][0]
+                dy = positions[dst][1] - positions[src][1]
+                dist = max(1e-3, math.hypot(dx, dy))
+                force = (dist * dist) / k
+                ux, uy = dx / dist, dy / dist
+                disp[src][0] += ux * force
+                disp[src][1] += uy * force
+                disp[dst][0] -= ux * force
+                disp[dst][1] -= uy * force
+            for key in keys:
+                if key == center_key:
+                    continue
+                disp[key][0] += (cx - positions[key][0]) * 0.01
+                disp[key][1] += (cy - positions[key][1]) * 0.01
+                length = math.hypot(*disp[key]) or 1.0
+                step = min(length, temperature)
+                positions[key][0] += disp[key][0] / length * step
+                positions[key][1] += disp[key][1] / length * step
+            if center_key is not None:
+                positions[center_key] = [cx, cy]
+            cooling = (0.1 * max(_VIEW_WIDTH, _VIEW_HEIGHT) - 0.5) / _FORCE_ITERATIONS
+            temperature = max(0.5, temperature - cooling)
+        xs = [position[0] for position in positions.values()]
+        ys = [position[1] for position in positions.values()]
+        span = max(max(xs) - min(xs), max(ys) - min(ys), 1.0)
+        scale = min(1.0, _FORCE_NODE_SPAN / span)
+        mid_x = (max(xs) + min(xs)) / 2.0
+        mid_y = (max(ys) + min(ys)) / 2.0
+        for key in keys:
+            positions[key][0] = cx + (positions[key][0] - mid_x) * scale
+            positions[key][1] = cy + (positions[key][1] - mid_y) * scale
 
     def _label_layout(
         self, circles: dict[str, tuple[float, float, float, bool]]

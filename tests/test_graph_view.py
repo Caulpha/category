@@ -211,6 +211,23 @@ def _dense_view() -> GraphView:
         _Node("j", "Optimizer", "file"),
         _Node("k", "AdamW", "tag"),
     ]
+    view._edges = [
+        _Edge(src, dst, "links", "")
+        for src, dst in (
+            ("c", "a"),
+            ("c", "b"),
+            ("c", "d"),
+            ("b", "e"),
+            ("b", "f"),
+            ("a", "j"),
+            ("j", "k"),
+            ("d", "e"),
+            ("e", "f"),
+            ("c", "g"),
+            ("c", "h"),
+            ("c", "i"),
+        )
+    ]
     return view
 
 
@@ -270,3 +287,21 @@ def test_render_cache_key_tracks_graph_state() -> None:
     view._highlight_groups = []
     view._nodes[1] = _Node("a", "renamed", "tag")
     assert view._render_key() != first
+
+
+def test_static_layout_is_deterministic() -> None:
+    view = _dense_view()
+    view._edges = []
+    first = view._layout()
+    second = view._layout()
+    assert first == second
+    assert len({(round(x, 3), round(y, 3)) for x, y, _r, _s in first.values()}) > 1
+
+
+def test_force_layout_uses_edges() -> None:
+    view = _view()
+    view._center = "t1"
+    with_edges = view._layout()
+    view._edges = []
+    without_edges = view._layout()
+    assert with_edges != without_edges
