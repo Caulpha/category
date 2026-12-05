@@ -80,11 +80,48 @@ def data_home() -> Path:
     return platform_data_home()
 
 
+def find_postgres_bin() -> str | None:
+    """Locate a PostgreSQL bin directory bundled with the app.
+
+    The Windows one-folder build ships ``pgsql/bin``; a pip install may place
+    it under the package vendor directory.  Tests and advanced users can set
+    ``CATEGORY_PG_BIN`` to an explicit directory.
+    """
+    override = os.environ.get("CATEGORY_PG_BIN")
+    candidates: list[Path] = []
+    if override and override.strip():
+        candidates.append(Path(override.strip()).expanduser())
+    bundle = getattr(sys, "_MEIPASS", "")
+    if bundle:
+        candidates.append(Path(bundle) / "pgsql" / "bin")
+    candidates.extend(
+        [
+            Path(sys.executable).resolve().parent / "pgsql" / "bin",
+            Path(sys.executable).resolve().parent / "_internal" / "pgsql" / "bin",
+            SOURCE_ROOT / "pgsql" / "bin",
+            SOURCE_ROOT / "packaging" / "windows" / "pgsql" / "bin",
+            PACKAGE_DIR / "vendor" / "pgsql" / "bin",
+        ]
+    )
+    suffix = ".exe" if WINDOWS else ""
+    for candidate in candidates:
+        if (candidate / f"pg_ctl{suffix}").is_file() and (
+            candidate / f"postgres{suffix}"
+        ).is_file():
+            return str(candidate.resolve())
+    return None
+
+
 def find_pg_dump() -> str | None:
     """Locate pg_dump, including EDB installs outside PATH on Windows."""
     override = os.environ.get("CATEGORY_PG_DUMP")
     if override and Path(override).is_file():
         return override
+    bundled = find_postgres_bin()
+    if bundled:
+        candidate = Path(bundled) / ("pg_dump.exe" if WINDOWS else "pg_dump")
+        if candidate.is_file():
+            return str(candidate)
     found = shutil.which("pg_dump")
     if found:
         return found
@@ -113,6 +150,11 @@ def find_pg_restore() -> str | None:
         sibling = Path(dump).with_name("pg_restore.exe" if WINDOWS else "pg_restore")
         if sibling.is_file():
             return str(sibling)
+    bundled = find_postgres_bin()
+    if bundled:
+        candidate = Path(bundled) / ("pg_restore.exe" if WINDOWS else "pg_restore")
+        if candidate.is_file():
+            return str(candidate)
     found = shutil.which("pg_restore")
     if found:
         return found
@@ -154,3 +196,23 @@ def migrations_dir() -> Path:
         if candidate.is_dir():
             return candidate
     return local
+
+
+def postgres_data_dir() -> Path:
+    """Directory for the optional app-managed PostgreSQL cluster."""
+    override = os.environ.get("CATEGORY_PG_DATA")
+    if override and override.strip():
+        return Path(override.strip()).expanduser()
+    return platform_data_home() / "pgsql"
+
+
+def postgres_connection_path() -> Path:
+    """Connection metadata for the app-managed cluster (password/port)."""
+    data = postgres_data_dir()
+    return data.with_name(data.name + "-connection.json")
+
+
+def postgres_log_path() -> Path:
+    """Log next to the cluster so two clusters never fight over one file."""
+    data = postgres_data_dir()
+    return data.with_name(data.name + ".log")

@@ -13,6 +13,9 @@ DATAS = [
     (str(ROOT / "category_app" / "vendor"), "category_app/vendor"),
     (str(ROOT / "packaging" / "category.svg"), "."),
 ]
+PG_ROOT = ROOT / "pgsql"
+if (PG_ROOT / "bin").is_dir():
+    DATAS.append((str(PG_ROOT), "pgsql"))
 
 a = Analysis(
     [str(ROOT / "packaging" / "windows" / "entry_tk.py")],

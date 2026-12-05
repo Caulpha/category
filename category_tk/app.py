@@ -23,7 +23,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from category_app import actions, config as config_module
-from category_app import backup, db, migrate, openers, service
+from category_app import backup, db, embedded_db, migrate, openers, service
 from category_app.paths import SOURCE_ROOT
 
 from .content_search import ContentHit, search_contents
@@ -92,9 +92,11 @@ class TkApp:
         self.multae_preview: MultaePreview | None = None
         self.dirty = False
         self.restored_from: Path | None = None
+        self.embedded: embedded_db.EmbeddedPostgres | None = None
         if not offline:
-            self._apply_pending_restore()
-            self._connect()
+            if self._prepare_database():
+                self._apply_pending_restore()
+                self._connect()
         self._build()
         self.refresh()
         self._refresh_tags()
@@ -103,8 +105,151 @@ class TkApp:
             self._set_status(f"已从备份恢复：{self.restored_from}")
 
     # -- connection ---------------------------------------------------
+    def _prepare_database(self) -> bool:
+        """Start the bundled database or run the first-run setup.
+
+        Returns True when the caller should try to connect; False means the
+        user explicitly chose offline mode.
+        """
+        if os.environ.get("CATEGORY_DSN"):
+            return True
+        mode = self.config.database_mode()
+        if mode == "embedded":
+            if self._start_embedded_database():
+                return True
+            return self._first_run_setup(force_external=True)
+        if self.config.database_dsn():
+            return True
+        return self._first_run_setup()
+
+    def _start_embedded_database(self) -> bool:
+        try:
+            dsn, manager = embedded_db.start_embedded()
+        except embedded_db.EmbeddedDatabaseError as exc:
+            messagebox.showerror(
+                "内置数据库不可用",
+                f"无法启动内置 PostgreSQL：\n{exc}\n\n"
+                "你可以在下一步连接已有的 PostgreSQL，或先用离线模式。",
+                parent=self.root,
+            )
+            return False
+        self.embedded = manager
+        os.environ["CATEGORY_DSN"] = dsn
+        self.config.set_database("embedded", dsn)
+        try:
+            self.config.save()
+        except Exception as exc:
+            messagebox.showerror("保存配置失败", str(exc), parent=self.root)
+        return True
+
+    def _first_run_setup(self, *, force_external: bool = False) -> bool:
+        available = embedded_db.EmbeddedPostgres.is_available() and not force_external
+        choice = self._setup_wizard(available)
+        if choice == "exit":
+            self.root.destroy()
+            raise SystemExit(0)
+        if choice == "embedded":
+            if self._start_embedded_database():
+                return True
+            return self._first_run_setup(force_external=True)
+        if choice == "external":
+            return self._ask_external_database()
+        return False
+
+    def _setup_wizard(self, embedded_available: bool) -> str:
+        """Modal first-run choice; returns embedded / external / offline / exit."""
+        window = tk.Toplevel(self.root)
+        window.title("欢迎使用 Category")
+        window.transient(self.root)
+        window.resizable(False, False)
+        window.grab_set()
+        choice = tk.StringVar(value="embedded" if embedded_available else "external")
+
+        frame = ttk.Frame(window, padding=20)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(
+            frame,
+            text="欢迎使用 Category",
+            font=("TkDefaultFont", 15, "bold"),
+        ).pack(anchor="w")
+        ttk.Label(
+            frame,
+            text="这是第一次启动。请选择知识库的数据库：",
+            padding=(0, 8, 0, 12),
+        ).pack(anchor="w")
+
+        embedded = ttk.Radiobutton(
+            frame,
+            text="使用内置数据库（推荐，无需安装 PostgreSQL）",
+            variable=choice,
+            value="embedded",
+        )
+        embedded.pack(anchor="w")
+        if not embedded_available:
+            embedded.state(["disabled"])
+        ttk.Label(
+            frame,
+            text="    数据保存在本机用户目录，可随时备份。",
+            foreground="#5b6472",
+        ).pack(anchor="w", pady=(0, 10))
+
+        external = ttk.Radiobutton(
+            frame,
+            text="连接已有的 PostgreSQL",
+            variable=choice,
+            value="external",
+        )
+        external.pack(anchor="w")
+        ttk.Label(
+            frame,
+            text="    适合已经在运行 PostgreSQL 的用户。",
+            foreground="#5b6472",
+        ).pack(anchor="w", pady=(0, 16))
+
+        ttk.Label(
+            frame,
+            text="也可以先选择“稍后设置”，用离线模式浏览文件。",
+            foreground="#5b6472",
+        ).pack(anchor="w", pady=(0, 12))
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill="x")
+        ttk.Button(buttons, text="稍后设置", command=lambda: (choice.set("offline"), window.destroy())).pack(side="left")
+        ttk.Button(buttons, text="退出", command=lambda: (choice.set("exit"), window.destroy())).pack(side="right")
+        ttk.Button(buttons, text="继续", command=window.destroy).pack(side="right", padx=(0, 8))
+        window.wait_window()
+        return choice.get()
+
+    def _ask_external_database(self) -> bool:
+        while True:
+            value = simpledialog.askstring(
+                "连接 PostgreSQL",
+                "PostgreSQL DSN（例如 postgresql://postgres:密码@127.0.0.1:5432/category）",
+                parent=self.root,
+            )
+            if not value:
+                return False
+            if self._try_external_database(value.strip()):
+                return True
+
+    def _try_external_database(self, dsn: str) -> bool:
+        try:
+            with psycopg.connect(dsn, row_factory=dict_row) as conn:
+                migrate.apply_migrations(conn)
+        except Exception as exc:
+            messagebox.showerror("连接失败", str(exc), parent=self.root)
+            return False
+        os.environ["CATEGORY_DSN"] = dsn
+        self.config.set_database("external", dsn)
+        try:
+            self.config.save()
+        except Exception as exc:
+            messagebox.showerror("保存配置失败", str(exc), parent=self.root)
+            return False
+        return True
+
     def _connect(self) -> None:
-        dsn = db.dsn()
+        dsn = os.environ.get("CATEGORY_DSN") or db.dsn()
         try:
             self.conn = psycopg.connect(dsn, row_factory=dict_row)
             migrate.apply_migrations(self.conn)
@@ -250,7 +395,7 @@ class TkApp:
         if self.conn is not None:
             self.conn.close()
         self.conn = conn
-        self.config.data.setdefault("database", {})["dsn"] = value
+        self.config.set_database("external", value)
         try:
             self.config.save()
         except Exception as exc:
@@ -2049,11 +2194,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dsn", help="PostgreSQL DSN")
     parser.add_argument("--offline", action="store_true", help="不连接数据库，只浏览和编辑文件")
     parser.add_argument("--doctor", action="store_true", help="检查 Windows 运行环境")
+    parser.add_argument(
+        "--stop-embedded", action="store_true", help="停止内置 PostgreSQL 后退出"
+    )
     args = parser.parse_args(argv)
     if args.doctor:
         from category_app import doctor
 
         return doctor.main()
+    if args.stop_embedded:
+        manager = embedded_db.EmbeddedPostgres.discover()
+        if manager is None:
+            print("当前安装没有内置 PostgreSQL。", file=sys.stderr)
+            return 1
+        manager.stop()
+        return 0
     if args.dsn:
         os.environ["CATEGORY_DSN"] = args.dsn
     try:

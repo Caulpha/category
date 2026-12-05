@@ -5,14 +5,14 @@
 
 ## 前置
 
-1. 安装官方 Python 3.12（勾选 **tcl/tk**）。
-2. 安装 PostgreSQL 16 客户端/服务端，创建数据库：
-
-   ```sql
-   CREATE DATABASE category;
-   ```
-
-3. 安装 `pg_dump` 在 PATH，或设置 `CATEGORY_PG_DUMP`。
+构建机只需要官方 Python 3.12（勾选 **tcl/tk**），以及 Microsoft Visual C++
+2015-2022 Redistributable (x64)。最终用户不需要安装 PostgreSQL 或 VC++ 运行时：
+`build.ps1` 会下载并校验 PostgreSQL 17.5 的 Windows 二进制，并把
+`vcruntime140.dll`、`vcruntime140_1.dll`、`msvcp140.dll` 一并放入
+`_internal\pgsql\bin`。构建机需要能访问 `get.enterprisedb.com`；离线构建可先下载
+`postgresql-17.5-1-windows-x64-binaries.zip`，再运行
+`python packaging\windows\fetch_postgres.py --archive <zip>`。如果运行时 DLL 不在
+System32，可用 `--vc-runtime-dir` 指定包含它们的目录。
 
 ## 构建
 
@@ -22,21 +22,19 @@
 .\packaging\windows\build.ps1
 ```
 
-脚本会创建 `.venv-build`、安装项目本身和 PyInstaller，然后生成：
+脚本会创建 `.venv-build`、安装项目本身和 PyInstaller、下载 PostgreSQL 运行时，
+然后生成：
 
 ```text
 dist\category-tk\category-tk.exe
-dist\category-tk\_internal\
+dist\category-tk\_internal\pgsql\
+dist\category-tk-windows.zip
 ```
 
-这是 one-folder 发行包，**必须整目录分发**，不能只复制 exe。需要压缩时：
+这是 one-folder 发行包，**必须整目录（或整个 zip）分发**，不能只复制 exe。
 
-```powershell
-Compress-Archive -Path dist\category-tk -DestinationPath category-tk-windows.zip -Force
-```
-
-`category_tk.spec` 显式收集 `markdown_it` 和 `PIL`，因为共享的 `--doctor` 会检查它们；
-不要从 `hiddenimports` 删除这两项。
+`category_tk.spec` 显式收集 `markdown_it`、`PIL`，并在 `pgsql\bin` 存在时把整个
+`pgsql` 目录作为数据文件带进 `_internal`；不要从 `hiddenimports` 删除前两项。
 
 ## 首次运行
 
@@ -48,34 +46,41 @@ Get-Content doctor.txt
 
 `--doctor` 在旧版中文代码页（cp950）的终端中可能把部分中文显示为 `?`，但重定向到文件的内容是
 UTF-8，可用记事本或 VS Code 查看。测试时应额外在 `--doctor` 文件输出中确认：
-`Python packages: psycopg, markdown-it-py, Pillow`、`Tkinter`、`migrations` 三项为 `[ok]`。
+`Python packages: psycopg, markdown-it-py, Pillow`、`Tkinter`、`migrations`、
+`内置 PostgreSQL` 为 `[ok]`。
 
-首次启动若无法连接数据库，可在「数据库 → 设置数据库连接…」填写：
+第一次启动会显示首启向导：
 
-```text
-postgresql://postgres:密码@127.0.0.1:5432/category
-```
+- **使用内置数据库（推荐）**：在 `%LOCALAPPDATA%\category\pgsql` 初始化私有集群，
+  创建 `category` 数据库并应用迁移；只监听 `127.0.0.1` 的随机空闲端口。
+- **连接已有的 PostgreSQL**：输入 DSN，程序会先连接并应用迁移，成功后才保存。
+- **稍后设置**：进入离线模式，只浏览/编辑文件，不连接数据库。
 
-连接后会自动应用迁移。也可以先用 `--offline` 浏览/编辑受管文件。
+内置服务在关闭窗口后保留运行，方便下次启动直接复用；需要停止时运行
+`category-tk --stop-embedded`。卸载/迁移数据前也应先停止它。
+
+也可以先用 `--offline` 浏览/编辑受管文件；用 `CATEGORY_DSN` 可强制使用外部数据库，
+`CATEGORY_PG_BIN` 可覆盖内置 PostgreSQL 的 `bin` 目录，`CATEGORY_PG_DATA` 可覆盖数据目录。
 
 ## 已验收
 
-在 Windows 11 企业评估版 LTSC 26100.1742（zh-TW）中验证过：
+在 Windows 11 企业评估版 LTSC 26100.1742（zh-TW）的虚拟机中验证过：
 
-- 官方 Python 3.12 / Tk 8.6 安装；
-- 编辑器撤销/重做、查找/替换与自动换行；
-- one-folder exe 构建、`--doctor`（含 UTF-8 回退）、离线启动；
-- 连接 PostgreSQL 后导入外部文件、文件打开/编辑/保存、文件重命名（磁盘与数据库同步）、删除到系统回收站、标签新增、标签管理（普通/关系标签、重命名、删除），以及文件/标签/正文搜索；
-- 文件关系与反向链接：添加/移除关系、双向列表、双击关系目标打开文件；
-- 设置对话框增删实目录，保存后文件树和正文搜索使用新目录；
-- 删除当前文件到系统回收站，并移除数据库登记；
-- 轻量 Markdown 预览（标题/列表/代码/引用）；
-- 当前文件的 1–3 跳关系图（双击节点打开目标文件）；
-- `.multae` 只读预览：正文 Markdown + 媒体占位，图片缩略图/媒体打开，打开时不修改容器；
-- Windows 原生 `pg_dump` 备份、`pg_restore` 恢复、`verify_backup`，以及 Tk「数据库 → 立即备份…/恢复备份…」目录选择。
+- 首启向导默认选中「使用内置数据库」；继续后自动初始化 PostgreSQL 17.5、
+  创建 `category` 数据库并应用 `001`–`003` 迁移，窗口显示「已连接」。
+- 关闭后再次启动复用同一集群；`category-tk.exe --stop-embedded` 可停止服务，
+  再启动会重新拉起。
+- 打开文件并保存后，数据库中出现对应的 `category.file` 记录；中文 UI、
+  `--doctor`、UTF-8 报告输出正常。
+- 发行包内 `_internal\pgsql\bin` 含 `initdb.exe`、`pg_ctl.exe`、`pg_dump.exe`
+  以及 `vcruntime140.dll`、`vcruntime140_1.dll`、`msvcp140.dll`。
 
-未验证代码签名和 MSI/安装器。
+尚未验证代码签名、MSI 安装器和自动更新。
 
+内置启动由 Python 父进程调用 `pg_ctl start`；Windows 上不能让 postgres 子进程继承
+父进程的 stdout/stderr 管道，否则 `pg_ctl` 已退出、Python 的管道读取仍不会结束，
+启动会永久挂起。`embedded_db._start_server()` 因此用 `capture=False` 把输出接到
+`DEVNULL`，失败时只读取 `pgsql.log` 末尾作为诊断。
 
 ## 数据位置
 
@@ -83,10 +88,11 @@ postgresql://postgres:密码@127.0.0.1:5432/category
 - 受管文件：`%LOCALAPPDATA%\category\file`
 - 历史：`%LOCALAPPDATA%\category\history`
 - 日志：`%LOCALAPPDATA%\category\category.log`
+- 内置 PostgreSQL：`%LOCALAPPDATA%\category\pgsql`（数据目录与 `pgsql-connection.json`）
 
 ## 当前限制
 
-- 需要用户自行安装和启动 PostgreSQL（不捆绑数据库）。
+- 内置 PostgreSQL 当前为 one-folder 捆绑（约 130 MB 未压缩），还没有 MSI/安装器和代码签名；内置服务不会随窗口退出，需 `--stop-embedded` 停止。
 - Tk 前端的关系图只展示文件之间的 1–3 跳关系，不含标签图/虚目录图；Markdown 预览是轻量文本渲染，不包含 KaTeX/嵌入媒体。
 - `.multae` 在 Tk 前端只做只读预览；图片以缩略图展示，视频/PDF 用系统默认程序打开。Windows 版不做内嵌媒体编辑、不保存或改写容器，这是固定的产品范围。
 - 这不是完整的功能对等版本；GTK 版仍是主界面。

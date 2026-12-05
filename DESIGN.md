@@ -184,9 +184,11 @@ GUI 大模块按职责分层，新增功能不要重新堆回入口文件：
 
 `category_app` 的 core（`db`、`service`、`actions`、`operations`、`history`、`backup`、`migrate`、`paths`）不得导入 GTK、WebKit 或 Tkinter；GTK UI 在 Linux 入口 `category_app.app`，Windows 入口在独立的 `category_tk` 包。两者共享同一套数据库 schema、迁移文件、受管目录和备份格式。
 
-路径按平台解析：源码树继续使用仓库根下的 `file/`；安装版在 Linux 使用 XDG data/config/cache/state，在 Windows 使用 `%LOCALAPPDATA%\\category`（受管文件、历史、缓存、日志）和 `%APPDATA%\\category`（配置）。历史、模型和向量始终放在平台数据目录，不随源码树移动。数据库 DSN 优先级为 `CATEGORY_DSN` → `config.json` 的 `database.dsn` → 开发默认值；`pg_dump` 通过 PATH、`CATEGORY_PG_DUMP` 或 Windows PostgreSQL 安装目录发现。
+路径按平台解析：源码树继续使用仓库根下的 `file/`；安装版在 Linux 使用 XDG data/config/cache/state，在 Windows 使用 `%LOCALAPPDATA%\\category`（受管文件、历史、缓存、日志、内置 PostgreSQL 数据）和 `%APPDATA%\\category`（配置）。历史、模型和向量始终放在平台数据目录，不随源码树移动。数据库 DSN 优先级为 `CATEGORY_DSN` → `config.json` 的 `database.dsn` → 开发默认值；`pg_dump`/`pg_restore` 通过 PATH、`CATEGORY_PG_*`、内置 `pgsql/bin` 或 Windows PostgreSQL 安装目录发现。
 
-Tk 前端目前提供文件树、UTF-8 文本编辑（撤销/重做、查找/替换、自动换行）和原子保存、导入外部文件、文件重命名（磁盘与数据库同步）、删除到系统回收站、标签查看/增删与全局标签管理（新建普通/关系标签、重命名、删除）、文件/标签/正文搜索、文件关系/反向链接、轻量 Markdown 预览、可切换 1–3 跳的文件关系图、数据库备份/恢复、设置中增删实目录（只读挂载），以及 `.multae` 的只读 Markdown 预览（含媒体缩略图/打开）。Windows/Tk 版明确不实现 `.multae` 的内嵌媒体编辑，也不实现插件页面；这两项只由 GTK 版提供。新增 Windows 功能应优先沉到 `category_app` 的纯服务函数，再分别接两个 UI，不要把业务逻辑写进 `category_tk.app`。
+Windows one-folder 包在 `pgsql/bin`、`pgsql/lib`、`pgsql/share` 携带 PostgreSQL 运行时。`category_app.embedded_db.EmbeddedPostgres` 负责初始化（`initdb`，随机密码、`--locale C`）、启动（`pg_ctl`，仅 loopback + 随机空闲端口）、创建 `category` 数据库和状态查询；连接信息写在数据目录旁的 0600 JSON 文件，密码不进命令行。首次启动的 Tk 向导把选择写入 `config.json` 的 `database.mode`/`database.dsn`，之后直接启动内置集群；失败时回退到外部 DSN 或离线模式。内置服务跨窗口保留，`--stop-embedded` 显式停止。备份/恢复仍走普通 `pg_dump`/`pg_restore`，因此恢复时的客户端主版本必须匹配服务端。
+
+Tk 前端首次启动提供内置/外部数据库向导；主界面提供文件树、UTF-8 文本编辑（撤销/重做、查找/替换、自动换行）和原子保存、导入外部文件、文件重命名（磁盘与数据库同步）、删除到系统回收站、标签查看/增删与全局标签管理（新建普通/关系标签、重命名、删除）、文件/标签/正文搜索、文件关系/反向链接、轻量 Markdown 预览、可切换 1–3 跳的文件关系图、数据库备份/恢复、设置中增删实目录（只读挂载），以及 `.multae` 的只读 Markdown 预览（含媒体缩略图/打开）。Windows/Tk 版明确不实现 `.multae` 的内嵌媒体编辑，也不实现插件页面；这两项只由 GTK 版提供。新增 Windows 功能应优先沉到 `category_app` 的纯服务函数，再分别接两个 UI，不要把业务逻辑写进 `category_tk.app`。
 
 Tk 的标签管理对话框可新建普通标签或关系标签、重命名、删除；删除关系标签会提示并级联删除相关关系边。新建关系标签使用默认的非传递、非自反、非对称标志，标志的细调仍以 GTK 版为准。
 

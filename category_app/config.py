@@ -78,6 +78,7 @@ def _defaults() -> dict[str, Any]:
     return {
         "version": 1,
         "database": {
+            "mode": "external",
             "dsn": "",
         },
         "editor": {
@@ -248,6 +249,24 @@ class Config:
                 return value.strip()
         return ""
 
+    def database_mode(self) -> str:
+        database = self.data.get("database", {})
+        if isinstance(database, dict):
+            mode = database.get("mode", "external")
+            if mode in ("embedded", "external"):
+                return mode
+        return "external"
+
+    def set_database(self, mode: str, dsn: str) -> None:
+        if mode not in ("embedded", "external"):
+            raise ValueError(f"unknown database mode: {mode}")
+        database = self.data.setdefault("database", {})
+        if not isinstance(database, dict):
+            database = {}
+            self.data["database"] = database
+        database["mode"] = mode
+        database["dsn"] = dsn
+
     def plugin_settings(self, name: str) -> dict[str, Any]:
         plugins = self.data.get("plugins", {})
         value = plugins.get(name, {}) if isinstance(plugins, dict) else {}
@@ -283,6 +302,15 @@ class Config:
 
     # -- 校验 ---------------------------------------------------------
     def _validate(self) -> None:
+        database = self.data.setdefault("database", {})
+        if not isinstance(database, dict):
+            database = {}
+            self.data["database"] = database
+        if database.get("mode") not in ("embedded", "external"):
+            database["mode"] = "external"
+        if not isinstance(database.get("dsn"), str):
+            database["dsn"] = ""
+
         editor = self.data.setdefault("editor", {})
         if not isinstance(editor, dict):
             editor = {}

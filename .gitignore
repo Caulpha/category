@@ -6,3 +6,4 @@ file/
 build/
 dist/
 category.egg-info/
+pgsql/

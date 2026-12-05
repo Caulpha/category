@@ -73,6 +73,29 @@ def _pg_dump() -> Check:
     return Check("pg_dump", "fail", "安装 PostgreSQL，或设置 CATEGORY_PG_DUMP")
 
 
+def _embedded_postgres() -> Check:
+    from . import embedded_db
+
+    bin_dir = paths.find_postgres_bin()
+    if not bin_dir:
+        return Check(
+            "内置 PostgreSQL",
+            "warn",
+            "未捆绑；将使用外部 PostgreSQL",
+            required=False,
+        )
+    manager = embedded_db.EmbeddedPostgres(Path(bin_dir), paths.postgres_data_dir())
+    running, port = manager.status()
+    if running:
+        return Check("内置 PostgreSQL", "ok", f"{bin_dir}（端口 {port}）")
+    return Check(
+        "内置 PostgreSQL",
+        "ok",
+        f"{bin_dir}（尚未初始化或未启动）",
+        required=False,
+    )
+
+
 def _gtk() -> Check:
     vendor = paths.PACKAGE_DIR / "vendor" / "girepository-1.0"
     if vendor.is_dir():
@@ -167,6 +190,7 @@ def collect_checks() -> list[Check]:
     checks.extend(
         [
             _pg_dump(),
+            _embedded_postgres(),
             _binary("psql", required=False, hint="可选：命令行数据库检查"),
             _binary("ffmpeg", required=False, hint="可选：生成视频预览代理"),
             _binary("pdftotext", required=False, hint="可选：PDF 导入"),

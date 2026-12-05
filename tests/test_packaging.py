@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import sys
 import tomllib
 from pathlib import Path
@@ -96,3 +97,45 @@ def test_windows_spec_bundles_doctor_dependencies() -> None:
     )
     for name in ("psycopg_binary", "psycopg.rows", "markdown_it", "PIL"):
         assert f'"{name}"' in hidden
+
+
+def test_windows_spec_bundles_postgresql_when_present() -> None:
+    spec = (ROOT / "packaging/windows/category_tk.spec").read_text(encoding="utf-8")
+    assert 'PG_ROOT = ROOT / "pgsql"' in spec
+    assert 'DATAS.append((str(PG_ROOT), "pgsql"))' in spec
+    build = (ROOT / "packaging/windows/build.ps1").read_text(encoding="utf-8")
+    assert "fetch_postgres.py" in build
+    assert "category-tk-windows.zip" in build
+    # Compress-Archive can produce a zero-byte archive for this large tree.
+    assert "tar.exe -a -c -f" in build
+    assert "Compress-Archive -Path" not in build
+
+
+def _fetch_module():
+    path = ROOT / "packaging/windows/fetch_postgres.py"
+    spec = importlib.util.spec_from_file_location("fetch_postgres", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_fetch_postgres_bundles_vc_runtime(tmp_path: Path) -> None:
+    module = _fetch_module()
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    for name in module.VC_DLLS:
+        (runtime / name).write_bytes(b"dll")
+    output = tmp_path / "pgsql"
+    module._copy_vc_runtime(output, runtime)
+    for name in module.VC_DLLS:
+        assert (output / "bin" / name).read_bytes() == b"dll"
+
+
+def test_fetch_postgres_pins_the_binary_archive() -> None:
+    module = (ROOT / "packaging/windows/fetch_postgres.py").read_text(encoding="utf-8")
+    assert 'VERSION = "17.5-1"' in module
+    assert "795196df1b2855fd0c7fb52629c6cc16acaa85819912e732bd4c46863e77eb30" in module
+    assert '"pgsql/bin/"' in module
+    assert '"pgsql/lib/"' in module
+    assert '"pgsql/share/"' in module

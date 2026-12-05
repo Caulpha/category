@@ -18,7 +18,7 @@
 |---|---|
 | 语言 | Python 3.12 |
 | 界面 | Linux: GTK 4（PyGObject）；Windows: Tkinter（第一阶段） |
-| 数据库 | PostgreSQL 16，库名 `category`，结构由迁移管理 |
+| 数据库 | PostgreSQL 16+，库名 `category`，结构由迁移管理；Windows 发行包内置 PostgreSQL 17.5 |
 | 应用状态 | `~/.config/category/config.json`，`CATEGORY_CONFIG` 可覆盖 |
 | 语义向量 | LanceDB（可选依赖，未安装时自动降级） |
 
@@ -61,11 +61,18 @@ category-tk --doctor
 category-tk
 ```
 
-首次启动需要能连接 PostgreSQL（可先建空库 `category`，迁移会自动应用）。
-连接串可在启动失败时通过「数据库 → 设置数据库连接…」写入
-`%APPDATA%\category\config.json`，也可用 `CATEGORY_DSN` 覆盖；`pg_dump` 可设置
-`CATEGORY_PG_DUMP`。Windows 数据目录为 `%LOCALAPPDATA%\category`（受管文件、
-历史、日志），配置在 `%APPDATA%\category`。
+Windows 发行包内置 PostgreSQL 17，不需要用户单独安装数据库。第一次启动会显示
+首启向导，默认「使用内置数据库」：程序在 `%LOCALAPPDATA%\category\pgsql` 初始化
+私有集群、创建 `category` 数据库并自动应用迁移；数据只监听 `127.0.0.1` 的随机空闲端口，
+连接密码保存在同目录的 0600 连接文件中。也可以选择「连接已有的 PostgreSQL」，
+或先以离线模式浏览文件；之后可在「文件 → 设置…」查看配置位置并为知识库添加实目录。
+
+内置服务在关闭窗口后保留运行，方便下次秒开；需要停止时运行
+`category-tk --stop-embedded`。外部连接串仍可通过「数据库 → 设置数据库连接…」写入
+`%APPDATA%\category\config.json`，或用 `CATEGORY_DSN` 覆盖；`pg_dump`/`pg_restore`
+优先使用内置版本，也可用 `CATEGORY_PG_DUMP`/`CATEGORY_PG_RESTORE` 指定。Windows 数据目录为
+`%LOCALAPPDATA%\category`（受管文件、历史、日志、内置数据库），配置在
+`%APPDATA%\category`。
 
 Tk 前端目前覆盖文件树、文本编辑/原子保存（含撤销/重做、查找/替换、自动换行）、导入外部文件、文件重命名（磁盘与数据库同步）、删除到系统回收站、标签查看/增删与全局标签管理（新建普通/关系标签、重命名、删除）、文件/标签/正文搜索、文件
 关系与反向链接、轻量 Markdown 预览（标题/列表/代码/引用）、可切换 1–3 跳的文件关系图、数据库备份/恢复目录选择、设置中增删实目录（只读挂载），以及

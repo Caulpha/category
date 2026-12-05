@@ -108,3 +108,53 @@ def test_find_pg_restore_falls_back_to_path(
     monkeypatch.delenv("CATEGORY_PG_DUMP", raising=False)
     monkeypatch.setattr(paths.shutil, "which", lambda name: str(tool) if name == "pg_restore" else None)
     assert paths.find_pg_restore() == str(tool)
+
+
+def test_find_postgres_bin_uses_frozen_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle = tmp_path / "bundle"
+    binary_dir = bundle / "pgsql" / "bin"
+    binary_dir.mkdir(parents=True)
+    for name in ("pg_ctl", "postgres"):
+        (binary_dir / name).write_text("")
+    monkeypatch.delenv("CATEGORY_PG_BIN", raising=False)
+    monkeypatch.setattr(paths.sys, "_MEIPASS", str(bundle), raising=False)
+    assert paths.find_postgres_bin() == str(binary_dir.resolve())
+
+
+def test_find_pg_dump_prefers_the_bundled_binary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binary_dir = tmp_path / "bundle" / "pgsql" / "bin"
+    binary_dir.mkdir(parents=True)
+    for name in ("pg_ctl", "postgres", "pg_dump"):
+        (binary_dir / name).write_text("")
+    monkeypatch.delenv("CATEGORY_PG_DUMP", raising=False)
+    monkeypatch.setenv("CATEGORY_PG_BIN", str(binary_dir))
+    monkeypatch.setattr(
+        paths.shutil, "which", lambda name: str(tmp_path / "system" / name)
+    )
+    assert paths.find_pg_dump() == str(binary_dir / "pg_dump")
+
+
+def test_postgres_data_dir_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CATEGORY_PG_DATA", str(tmp_path / "pgdata"))
+    assert paths.postgres_data_dir() == tmp_path / "pgdata"
+    assert paths.postgres_connection_path() == tmp_path / "pgdata-connection.json"
+    assert paths.postgres_log_path() == tmp_path / "pgdata.log"
+
+
+def test_postgres_path_overrides_tolerate_trailing_spaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binary_dir = tmp_path / "pgsql" / "bin"
+    binary_dir.mkdir(parents=True)
+    for name in ("pg_ctl", "postgres"):
+        (binary_dir / name).write_text("")
+    monkeypatch.setenv("CATEGORY_PG_BIN", f" {binary_dir} ")
+    monkeypatch.setenv("CATEGORY_PG_DATA", f" {tmp_path / 'data'} ")
+    assert paths.find_postgres_bin() == str(binary_dir.resolve())
+    assert paths.postgres_data_dir() == tmp_path / "data"
