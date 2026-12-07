@@ -45,6 +45,7 @@ FONT_SIZE_MAX = 24
 FONT_SIZE_DEFAULT = 13
 NEW_FILE_FORMAT_DEFAULT = "md"
 NEW_FILE_FORMATS = ("md", "markdown", "txt", "multae")
+RECENT_FILES_LIMIT = 12
 SHORTCUT_DEFAULTS = {
     "command_palette": "<Control>k",
     "toggle_editor": "<Control>e",
@@ -122,6 +123,7 @@ def _defaults() -> dict[str, Any]:
         "openers": [],
         "opener_groups": [],
         "real_roots": [],
+        "recent_files": [],
         "virtual_roots": [],
         "graph_hidden_tags": [],
         "graph": {
@@ -454,6 +456,37 @@ class Config:
                     clean_real.append(path)
         self.data["real_roots"] = clean_real
 
+        recent = self.data.setdefault("recent_files", [])
+        clean_recent: list[dict[str, Any]] = []
+        seen_recent: set[str] = set()
+        for item in recent if isinstance(recent, list) else []:
+            if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+                continue
+            raw_path = item["path"].strip()
+            if not raw_path:
+                continue
+            try:
+                path = str(Path(raw_path).expanduser().resolve(strict=False))
+            except OSError:
+                continue
+            if path in seen_recent:
+                continue
+            seen_recent.add(path)
+            record: dict[str, Any] = {"path": path}
+            name = item.get("name")
+            if isinstance(name, str) and name.strip():
+                record["name"] = name.strip()
+            try:
+                file_id = int(item.get("file_id"))
+            except (TypeError, ValueError):
+                file_id = 0
+            if file_id > 0:
+                record["file_id"] = file_id
+            clean_recent.append(record)
+            if len(clean_recent) >= RECENT_FILES_LIMIT:
+                break
+        self.data["recent_files"] = clean_recent
+
         roots = self.data.setdefault("virtual_roots", [])
         seen: set[int] = set()
         unique: list[int] = []
@@ -490,6 +523,51 @@ class Config:
         ui["font_size"] = _clamp_int(
             ui.get("font_size"), FONT_SIZE_MIN, FONT_SIZE_MAX, FONT_SIZE_DEFAULT
         )
+
+    # -- 最近打开 -----------------------------------------------------
+    def remember_recent_file(
+        self, path: Path | str, name: str | None = None, file_id: int | None = None
+    ) -> bool:
+        """Move an opened file to the front of the recent list.
+
+        Returns True when the list changed.  The record stores the resolved
+        path as well as the database id (when known), so the sidebar can still
+        show an unregistered file after the database changes.
+        """
+        target = Path(path).expanduser().resolve(strict=False)
+        if not target.is_file():
+            return False
+        existing = self.data.get("recent_files", [])
+        if not isinstance(existing, list):
+            existing = []
+        kept = [
+            item
+            for item in existing
+            if isinstance(item, dict)
+            and isinstance(item.get("path"), str)
+            and item["path"] != str(target)
+        ]
+        record: dict[str, Any] = {"path": str(target)}
+        if isinstance(name, str) and name.strip():
+            record["name"] = name.strip()
+        if file_id is not None:
+            try:
+                fid = int(file_id)
+            except (TypeError, ValueError):
+                fid = 0
+            if fid > 0:
+                record["file_id"] = fid
+        updated = [record] + kept[: RECENT_FILES_LIMIT - 1]
+        if updated == existing:
+            return False
+        self.data["recent_files"] = updated
+        return True
+
+    def recent_files(self) -> list[dict[str, Any]]:
+        records = self.data.get("recent_files", [])
+        if not isinstance(records, list):
+            return []
+        return [dict(item) for item in records if isinstance(item, dict)]
 
     # -- 实目录根 -----------------------------------------------------
     def add_real_root(self, path: Path | str) -> None:

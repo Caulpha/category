@@ -137,3 +137,53 @@ def test_graph_highlight_colors_round_trip_and_validation(tmp_path):
     loaded.data["graph"]["highlight_colors"] = ["bad", 3, "red"]
     loaded._validate()
     assert loaded.graph_highlight_colors == ["bad", "red"]
+
+
+def test_recent_files_are_deduplicated_limited_and_persisted(tmp_path):
+    from category_app.config import RECENT_FILES_LIMIT
+
+    path = tmp_path / "config.json"
+    config = Config(path)
+    files = []
+    for index in range(RECENT_FILES_LIMIT + 2):
+        item = tmp_path / f"note-{index}.md"
+        item.write_text(str(index), encoding="utf-8")
+        files.append(item)
+        assert config.remember_recent_file(item, item.name, index + 1)
+    assert len(config.recent_files()) == RECENT_FILES_LIMIT
+    assert config.recent_files()[0]["path"] == str(files[-1].resolve())
+    assert config.recent_files()[-1]["path"] == str(files[2].resolve())
+
+    assert config.remember_recent_file(files[4], "renamed.md", 5)
+    assert config.recent_files()[0] == {
+        "path": str(files[4].resolve()),
+        "name": "renamed.md",
+        "file_id": 5,
+    }
+    config.save()
+
+    loaded = Config(path)
+    assert loaded.recent_files()[0]["name"] == "renamed.md"
+    assert len(loaded.recent_files()) == RECENT_FILES_LIMIT
+
+
+def test_recent_files_ignore_missing_and_invalid_paths(tmp_path):
+    path = tmp_path / "config.json"
+    config = Config(path)
+    missing = tmp_path / "missing.md"
+    assert not config.remember_recent_file(missing, missing.name)
+    config.data["recent_files"] = [
+        {"path": str(missing), "name": "gone"},
+        {"path": "", "name": "blank"},
+        {"path": 3},
+        {"path": str(tmp_path / "good.md"), "name": "good", "file_id": "7"},
+    ]
+    good = tmp_path / "good.md"
+    good.write_text("ok", encoding="utf-8")
+    config.save()
+    recent = config.recent_files()
+    assert [item["path"] for item in recent] == [
+        str(missing.resolve()),
+        str(good.resolve()),
+    ]
+    assert recent[1] == {"path": str(good.resolve()), "name": "good", "file_id": 7}

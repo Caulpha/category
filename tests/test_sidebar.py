@@ -122,3 +122,69 @@ def test_row_does_not_reuse_a_different_fingerprint():
 def test_mixin_declares_reconciler_state():
     assert sidebar.SidebarMixin._row_reconciler is None
     assert sidebar.SidebarMixin()._row_reconciler is None
+
+
+class _RecentSidebar(sidebar.SidebarMixin):
+    def __init__(self, records, details):
+        self.config = SimpleNamespace(recent_files=lambda: records)
+        self._details = details
+        self.rows = []
+
+    def _row(self, entry, _depth=0, **_kwargs):
+        return entry
+
+    def _append_row(self, row):
+        self.rows.append(row)
+
+
+def test_recent_section_renders_files_and_skips_missing(tmp_path, monkeypatch):
+    present = tmp_path / "present.md"
+    present.write_text("hello", encoding="utf-8")
+    missing = tmp_path / "gone.md"
+    records = [
+        {"path": str(present), "name": "present.md", "file_id": 7},
+        {"path": str(missing), "name": "gone.md"},
+    ]
+    details = {
+        7: {"file_id": 7, "mime": "text/markdown", "original_name": "present.md", "tag_count": 2}
+    }
+
+    @contextmanager
+    def fake_connect():
+        yield None
+
+    monkeypatch.setattr(sidebar.db, "connect", fake_connect)
+    monkeypatch.setattr(sidebar.db, "rows", lambda _conn, _sql, _params: list(details.values()))
+    owner = _RecentSidebar(records, details)
+
+    owner._render_recent_files()
+
+    assert len(owner.rows) == 1
+    entry = owner.rows[0]
+    assert entry["name"] == "present.md"
+    assert entry["path"] == str(present.resolve())
+    assert entry["is_dir"] is False
+    assert entry["registered"] is True
+    assert entry["file_id"] == 7
+    assert entry["tag_count"] == 2
+    assert entry["mime"] == "text/markdown"
+
+
+def test_recent_section_keeps_unregistered_files_clickable(tmp_path, monkeypatch):
+    present = tmp_path / "loose.md"
+    present.write_text("loose", encoding="utf-8")
+
+    @contextmanager
+    def fake_connect():
+        yield None
+
+    monkeypatch.setattr(sidebar.db, "connect", fake_connect)
+    monkeypatch.setattr(sidebar.db, "rows", lambda *_args: [])
+    owner = _RecentSidebar([{"path": str(present), "name": "loose.md"}], {})
+
+    owner._render_recent_files()
+
+    entry = owner.rows[0]
+    assert entry["registered"] is False
+    assert entry["file_id"] is None
+    assert entry["path"] == str(present.resolve())

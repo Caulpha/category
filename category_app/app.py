@@ -93,7 +93,7 @@ class Window(
         self.workspace = WorkspaceState(
             current_dir=service.MANAGED_ROOT,
             expanded={str(service.MANAGED_ROOT.resolve())},
-            section_open={"real": True, "virtual": True, "graph": True},
+            section_open={"real": True, "virtual": True, "graph": True, "recent": True},
         )
         self._tag_note_editors: list[weakref.ReferenceType[Any]] = []
         self._page_seq = 0
@@ -267,6 +267,7 @@ class Window(
 
     def _open_editor(self, path: Path | str) -> None:
         target = str(Path(path).expanduser().resolve(strict=False))
+        self._remember_recent_file(target, Path(target).name, self.file_id_for_path(target))
         for index, tab in enumerate(self.workspace.tabs):
             if tab.get("editor_path") == target:
                 self._switch_tab(index)
@@ -322,6 +323,7 @@ class Window(
 
     def _open_multae(self, path: Path | str) -> None:
         target = str(Path(path).expanduser().resolve(strict=False))
+        self._remember_recent_file(target, Path(target).name, self.file_id_for_path(target))
         for index, tab in enumerate(self.workspace.tabs):
             if tab.get("multae_path") == target:
                 page = tab.get("multae")

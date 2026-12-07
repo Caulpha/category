@@ -1382,11 +1382,13 @@ class SettingsPageMixin:
         self.config.data["real_roots"] = []
         self.config.data["virtual_roots"] = []
         self.config.data["search_trees"] = []
+        self.config.data["recent_files"] = []
         draft = getattr(self, "_settings_draft", None)
         if draft is not None:
             draft.data["real_roots"] = []
             draft.data["virtual_roots"] = []
             draft.data["search_trees"] = []
+            draft.data["recent_files"] = []
         try:
             self.config.save()
         except Exception as exc:

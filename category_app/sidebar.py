@@ -12,7 +12,7 @@ from typing import Any
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, Gtk  # noqa: E402
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 from . import db, service  # noqa: E402
 from .sidebar_rows import SidebarRowReconciler, entry_row_key  # noqa: E402
@@ -23,6 +23,7 @@ class SidebarMixin:
     """Render the real/virtual directory tree and resolve roots."""
 
     _row_reconciler: SidebarRowReconciler | None = None
+    _recent_refresh_pending = False
 
     # -- 目录 ---------------------------------------------------------
     def _root_paths(self) -> list[Path]:
@@ -78,6 +79,64 @@ class SidebarMixin:
             if target == root or root in target.parents:
                 return root
         return service.MANAGED_ROOT.resolve()
+
+    # -- 最近打开 -----------------------------------------------------
+    def _remember_recent_file(
+        self,
+        path: Path | str,
+        name: str | None = None,
+        file_id: int | None = None,
+    ) -> None:
+        try:
+            changed = self.config.remember_recent_file(path, name, file_id)
+            if not changed:
+                return
+            self.config.save()
+        except Exception as exc:
+            diagnostics.report_exception("SidebarMixin._remember_recent_file", exc, level="warning")
+            return
+        self._schedule_recent_refresh()
+
+    def _remember_recent_spec(self, spec: dict[str, Any]) -> None:
+        kind = spec.get("kind")
+        if kind == "file":
+            try:
+                file_id = int(spec["id"])
+            except (KeyError, TypeError, ValueError):
+                return
+            try:
+                with db.connect() as conn:
+                    data = service.file_page(conn, file_id)
+            except Exception as exc:
+                diagnostics.report_exception(
+                    "SidebarMixin._remember_recent_spec", exc, level="warning"
+                )
+                return
+            if data is None:
+                return
+            file_row = data["file"]
+            path = Path(str(file_row["root_key"])) / str(file_row["rel_path"])
+            self._remember_recent_file(path, file_row.get("original_name"), file_id)
+        elif kind == "unregistered":
+            path = spec.get("path")
+            if path:
+                self._remember_recent_file(str(path), spec.get("title"))
+
+    def _schedule_recent_refresh(self) -> None:
+        if self._recent_refresh_pending:
+            return
+        if not self.workspace.section_open.get("recent", True):
+            return
+        self._recent_refresh_pending = True
+        GLib.idle_add(self._flush_recent_refresh)
+
+    def _flush_recent_refresh(self) -> bool:
+        self._recent_refresh_pending = False
+        try:
+            self._render_tree()
+        except Exception as exc:
+            diagnostics.report_exception("SidebarMixin._flush_recent_refresh", exc, level="warning")
+        return GLib.SOURCE_REMOVE
 
     def _take_row(self, key: str, fingerprint: Any) -> Any | None:
         """Take a reusable row from the current render, if one exists."""
@@ -144,7 +203,69 @@ class SidebarMixin:
         self._section_row("图目录", 0, "graph")
         if self.workspace.section_open.get("graph", True):
             self._render_graph_roots()
+        self._section_row("最近打开", 0, "recent")
+        if self.workspace.section_open.get("recent", True):
+            self._render_recent_files()
         return visible_roots
+
+    def _render_recent_files(self) -> None:
+        records = self.config.recent_files()
+        ids: list[int] = []
+        for record in records:
+            try:
+                file_id = int(record.get("file_id", 0))
+            except (TypeError, ValueError):
+                file_id = 0
+            if file_id > 0 and file_id not in ids:
+                ids.append(file_id)
+        details: dict[int, dict[str, Any]] = {}
+        if ids:
+            try:
+                with db.connect() as conn:
+                    placeholders = ",".join(["%s"] * len(ids))
+                    rows = db.rows(
+                        conn,
+                        f"""
+                        select f.file_id, f.mime, f.original_name,
+                               count(ft.tag_id) as tag_count
+                        from category.file f
+                        left join category.file_tag ft on ft.file_id = f.file_id
+                        where f.file_id in ({placeholders})
+                        group by f.file_id, f.mime, f.original_name
+                        """,
+                        tuple(ids),
+                    )
+                details = {int(row["file_id"]): row for row in rows}
+            except Exception as exc:
+                diagnostics.report_exception(
+                    "SidebarMixin._render_recent_files", exc, level="warning"
+                )
+        for record in records:
+            try:
+                path = Path(str(record["path"])).expanduser()
+                if not path.is_file():
+                    continue
+                path = path.resolve()
+            except (OSError, KeyError, TypeError):
+                continue
+            file_id = record.get("file_id")
+            detail = None
+            if file_id is not None:
+                try:
+                    detail = details.get(int(file_id))
+                except (TypeError, ValueError):
+                    detail = None
+            entry = {
+                "name": path.name,
+                "path": str(path),
+                "is_dir": False,
+                "kind": "recent",
+                "registered": detail is not None,
+                "file_id": int(detail["file_id"]) if detail is not None else None,
+                "mime": detail.get("mime") if detail is not None else None,
+                "tag_count": int(detail.get("tag_count") or 0) if detail is not None else 0,
+            }
+            self._append_row(self._row(entry, 1))
 
     def _render_graph_roots(self) -> None:
         hidden = {int(x) for x in self.config.data.get("graph_hidden_tags", [])}

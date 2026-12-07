@@ -271,6 +271,8 @@ class TabsMixin:
         ), None
 
     def _navigate_to(self, spec: dict[str, Any], new_tab: bool) -> None:
+        if spec.get("kind") in {"file", "unregistered"}:
+            self._remember_recent_spec(spec)
         title, page, side = self._spec_page(spec)
         key = f"{spec.get('kind')}:{spec.get('id', spec.get('path', ''))}"
         if new_tab or self.workspace.current() is None:
