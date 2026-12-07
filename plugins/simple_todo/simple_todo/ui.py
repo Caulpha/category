@@ -67,15 +67,7 @@ class TodoPage(Gtk.Box):
         title = Gtk.Label(label="Simple Todo")
         title.add_css_class("title-3")
         title.set_xalign(0)
-        subtitle = Gtk.Label(
-            label="动作 + 时间；轻量版 per。任务保存在插件自己的 JSON 文件里。"
-        )
-        subtitle.add_css_class("dim-label")
-        subtitle.set_xalign(0)
-        subtitle.set_wrap(True)
-        subtitle.set_max_width_chars(60)
         title_box.append(title)
-        title_box.append(subtitle)
         header.append(title_box)
 
         self._undo_button = Gtk.Button(label="撤销")
