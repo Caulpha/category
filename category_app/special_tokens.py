@@ -129,8 +129,6 @@ def _parse_position(text: str, start: int) -> SpecialToken | None:
     sentence_end = -1
     while index < len(text):
         char = text[index]
-        if char == "\n":
-            return None
         if char == "{" and not _escaped(text, index):
             depth += 1
         elif char == "}" and not _escaped(text, index):

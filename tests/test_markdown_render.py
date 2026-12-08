@@ -1,4 +1,5 @@
 from category_app import markdown_render
+from category_app.special_tokens import scan_special_tokens
 
 
 def test_preview_font_px_matches_default_setting():
@@ -21,7 +22,7 @@ def test_render_document_applies_font_size_and_exposes_live_setter():
 
 def test_position_token_keeps_sentences_and_renders_inline_markdown():
     body = markdown_render.render_body("{{pos:intro}{**重点**位置}}")
-    assert "<strong>重点</strong>位置" in body
+    assert '<strong class="category-strong">重点</strong>位置' in body
     assert 'class="category-pos-target"' in body
     assert 'data-pos-target="intro"' in body
     assert body.count("intro") == 1
@@ -63,3 +64,50 @@ def test_katex_position_target_marks_article_as_having_targets():
     text = r"$x={{pos:p}{\mathbf{W}}}$"
     html = markdown_render.render_document(text)
     assert '<article class="has-pos-targets">' in html
+
+def test_strong_text_is_blue_instead_of_bold():
+    body = markdown_render.render_body("**重点** 普通文字")
+    assert '<strong class="category-strong">重点</strong>' in body
+    html = markdown_render.render_document("**重点**")
+    assert "strong.category-strong { color: #2767b1; font-weight: 400; }" in html
+
+
+def test_strong_wrapping_math_does_not_tint_the_formula():
+    body = markdown_render.render_body("**前面 $x^2$ 后面**")
+    assert '<strong class="category-strong">' in body
+    assert 'data-tex="x^2"' in body
+    html = markdown_render.render_document("**$x^2$**")
+    assert "strong.category-strong .math-inline" in html
+
+
+def test_position_sentence_can_span_multiple_lines():
+    body = markdown_render.render_body("{{pos:multi}{第一行\n第二行}}")
+    assert 'data-pos-target="multi"' in body
+    assert "第一行" in body and "第二行" in body
+
+
+def test_position_sentence_inside_math_flattens_newlines():
+    body = markdown_render.render_body("$$x={{pos:p}{a\nb}}$$")
+    assert r"\htmlData{pos-target=p}{a b}" in body
+
+
+def test_call_token_can_span_lines():
+    tokens = scan_special_tokens("{{call\npos:\nname}}")
+    assert len(tokens) == 1
+    assert tokens[0].kind == "call" and tokens[0].valid
+    assert tokens[0].name == "name"
+
+
+def test_strong_inside_inline_code_and_math_is_untouched():
+    body = markdown_render.render_body("`**代码**` 和 $a **b** c$")
+    assert "**代码**" in body
+    assert "data-tex=\"a **b** c\"" in body
+    assert "<strong" not in body
+
+
+def test_history_keeps_the_position_before_the_first_jump():
+    html = markdown_render.render_document(
+        "{{pos:a}{A}} {{pos:b}{B}} {{call pos: b}}"
+    )
+    assert "originScroll" in html
+    assert "names = [null]" in html

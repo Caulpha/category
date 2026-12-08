@@ -447,7 +447,7 @@ class AppSelfTestMixin:
         from . import markdown_render, vim
 
         body = markdown_render.render_body("**粗体** $a^2$\n\n```cpp\nint main() {}\n```")
-        assert "<strong>" in body and 'data-tex="a^2"' in body, "Markdown 渲染不完整"
+        assert '<strong class="category-strong">粗体</strong>' in body and 'data-tex="a^2"' in body, "Markdown 渲染不完整"
         assert 'class="code-block"' in body and 'class="kt"' in body, "代码块没有语法高亮"
         inline = markdown_render.render_body(
             "before {{multae:7}} after", {7: ("image/png", b"\x89PNG")}

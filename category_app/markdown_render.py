@@ -111,11 +111,30 @@ def _fence(tokens: list[Any], idx: int, options: dict[str, Any], env: Any) -> st
     )
 
 
+def _strong_open(
+    renderer: Any, tokens: list[Any], idx: int, options: dict[str, Any], env: Any
+) -> str:
+    """Render strong text as blue instead of bold.
+
+    The class is intentionally weak: special tokens and KaTeX inside it keep
+    their own colors, so ``**…**`` only tints plain text.
+    """
+    return '<strong class="category-strong">'
+
+
+def _strong_close(
+    renderer: Any, tokens: list[Any], idx: int, options: dict[str, Any], env: Any
+) -> str:
+    return "</strong>"
+
+
 def _make_parser() -> MarkdownIt:
     md = MarkdownIt("default", {"html": False, "linkify": False, "typographer": True})
     md.enable("table")
     md.enable("strikethrough")
     md.renderer.rules["fence"] = _fence
+    md.add_render_rule("strong_open", _strong_open)
+    md.add_render_rule("strong_close", _strong_close)
     return md
 
 
@@ -339,7 +358,9 @@ def _tex_text(value: str) -> str:
 
 def _position_macro(token: Any) -> str:
     name = _tex_data_name(token.name or "")
-    sentences = token.sentences or ""
+    # KaTeX has no source line breaks; outside math the original newline is
+    # kept, while a target inside a formula is flattened to spaces.
+    sentences = re.sub(r"\s*\n\s*", " ", token.sentences or "")
     return r"\htmlData{pos-target=" + name + "}{" + sentences + "}"
 
 
@@ -803,6 +824,7 @@ _POSITION_SCRIPT = """
 (function () {
   var names = [];
   var index = -1;
+  var originScroll = 0;
   var nav = document.getElementById('category-pos-nav');
   var backButton = document.getElementById('category-pos-back');
   var forwardButton = document.getElementById('category-pos-forward');
@@ -829,13 +851,17 @@ _POSITION_SCRIPT = """
   }
 
   function paint(name) {
+    document.querySelectorAll('.category-pos-target.is-highlighted').forEach(function (old) {
+      old.classList.remove('is-highlighted');
+    });
+    if (name === null) {
+      window.scrollTo(0, Math.max(0, originScroll));
+      return;
+    }
     var target = targetFor(name);
     if (!target) { return; }
     var article = document.querySelector('article');
     if (article) { article.classList.add('has-pos-targets'); }
-    document.querySelectorAll('.category-pos-target.is-highlighted').forEach(function (old) {
-      old.classList.remove('is-highlighted');
-    });
     target.classList.add('category-pos-target');
     target.classList.add('is-highlighted');
     var top = ensureScrollRoom(target) - 10;
@@ -852,7 +878,12 @@ _POSITION_SCRIPT = """
     var target = targetFor(name);
     if (!target) { return; }
     if (remember) {
-      if (index < 0 || names[index] !== name) {
+      if (index < 0) {
+        originScroll = window.pageYOffset || document.documentElement.scrollTop || 0;
+        names = [null];
+        index = 0;
+      }
+      if (names[index] !== name) {
         names = names.slice(0, index + 1);
         names.push(name);
         if (names.length > 100) { names.shift(); }
@@ -955,6 +986,11 @@ h1, h2, h3, h4 {{ line-height: 1.25; margin: 1.2em 0 0.55em; }}
 h1 {{ font-size: 1.75em; border-bottom: 1px solid #dcdcdc; padding-bottom: .25em; }}
 h2 {{ font-size: 1.4em; }}
 p, ul, ol, blockquote, table {{ margin: 0.65em 0; }}
+strong.category-strong {{ color: #2767b1; font-weight: 400; }}
+strong.category-strong code {{ color: #1d1d1d; background: #f2f2f2; }}
+strong.category-strong .math-inline,
+strong.category-strong .math-display {{ color: #1d1d1d; }}
+strong.category-strong [data-pos-target] {{ color: #1d1d1d; }}
 blockquote {{ margin-left: 0; padding: 0.2em 1em; color: #555; border-left: 4px solid #d0d0d0; }}
 code {{ font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; font-size: 0.9em;
         background: #f2f2f2; padding: .12em .3em; border-radius: 3px; }}
