@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -24,6 +23,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource, WebKit  # noqa: E402
 
 from . import markdown_render, vim  # noqa: E402
 from . import diagnostics
+from .special_tokens import CATEGORY_REF_RE, apply_token_tags  # noqa: E402
 
 CSS = """
 .editor-toolbar { background: alpha(currentColor, 0.04); border-bottom: 1px solid alpha(currentColor, 0.14); }
@@ -116,6 +116,7 @@ class CarpeEditor(Gtk.Box):
             self.buffer.set_style_scheme(scheme)
         self.buffer.set_text(self._saved_text)
         self.buffer.set_modified(False)
+        self._refresh_special_tokens()
 
         self.view = GtkSource.View(buffer=self.buffer)
         self.view.add_css_class("editor-source")
@@ -331,6 +332,7 @@ class CarpeEditor(Gtk.Box):
         return it.get_line(), it.get_line_offset()
 
     def _on_changed(self, *_args) -> None:
+        self._refresh_special_tokens()
         if self._loading:
             return
         text = self._text()
@@ -346,6 +348,9 @@ class CarpeEditor(Gtk.Box):
         return self.buffer.get_text(
             self.buffer.get_start_iter(), self.buffer.get_end_iter(), True
         )
+
+    def _refresh_special_tokens(self) -> None:
+        apply_token_tags(self.buffer, self._text())
 
     def _schedule_preview(self) -> None:
         if self._preview_timer is not None:
@@ -405,7 +410,7 @@ class CarpeEditor(Gtk.Box):
         if self._file_id is None:
             return []
         ids: list[int] = []
-        for match in re.finditer(r"\{\{category:(\d+)\}\}", text or ""):
+        for match in CATEGORY_REF_RE.finditer(text or ""):
             file_id = int(match.group(1))
             if file_id == self._file_id and file_id not in ids:
                 ids.append(file_id)

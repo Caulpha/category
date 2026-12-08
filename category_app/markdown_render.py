@@ -24,8 +24,10 @@ except Exception:  # pragma: no cover - Pygments 缺失时退化为纯文本
 VENDOR = Path(__file__).resolve().parent / "vendor" / "katex"
 _ASSET_CACHE: dict[str, str] = {}
 
-_EMBED_RE = re.compile(r"\{\{multae:(\d+)(?:\|([^{}]*))?\}\}")
-_FILE_REF_RE = re.compile(r"\{\{(?:file|category):(\d+)\}\}")
+from .special_tokens import EMBED_RE as _EMBED_RE
+from .special_tokens import FILE_REF_RE as _FILE_REF_RE
+from .special_tokens import POSITION_OR_CALL_RE as _POSITION_OR_CALL_RE
+
 Embed = tuple[str, bytes | None]
 FileRef = tuple[str, str, int]  # title, mime, size
 
@@ -306,12 +308,6 @@ def _restore_file_refs(
     return _FILE_REF_RE.sub(repl, body)
 
 
-_POSITION_OR_CALL_RE = re.compile(
-    r"\{\{\s*(?:"
-    r"pos\s*:\s*(?P<pos_name>[^\s{}]+)\s*\}\{(?P<sentences>[^{}\n]*)"
-    r"|call\s+pos\s*:\s*(?P<call_name>[^\s{}]+)"
-    r")\s*\}\}"
-)
 _POSITION_MARKER = "CATEGORYPOSITION{}TOKEN"
 _POSITION_CLOSE_MARKER = "CATEGORYPOSITIONEND{}TOKEN"
 _CALL_MARKER = "CATEGORYCALL{}TOKEN"

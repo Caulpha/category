@@ -63,6 +63,7 @@ from .multae_session import MultaeSession  # noqa: E402
 from .plugin_api import MultaeActionContext, MultaeActionSpec  # noqa: E402
 from .vim import VimEngine  # noqa: E402
 from . import diagnostics
+from .special_tokens import CATEGORY_REF_RE, EMBED_RE, apply_token_tags
 
 _CSS_INSTALLED = False
 _CSS = """
@@ -123,8 +124,8 @@ _CSS = """
 .multae-busy-detail { opacity: 0.65; font-size: 0.9em; }
 """
 
-_TOKEN_RE = re.compile(r"\{\{multae:(\d+)(?:\|([^{}]*))?\}\}")
-_CATEGORY_REF_RE = re.compile(r"\{\{category:(\d+)\}\}")
+_TOKEN_RE = EMBED_RE
+_CATEGORY_REF_RE = CATEGORY_REF_RE
 _BUSY_MEDIA_BYTES = 512 * 1024
 _BUSY_TEXTURE_PIXELS = 4_000_000
 _LAZY_MEDIA_BYTES = 32 * 1024 * 1024
@@ -1089,6 +1090,7 @@ class MultaeView(
                 buffer.get_iter_at_offset(match.start()),
                 buffer.get_iter_at_offset(match.end()),
             )
+        apply_token_tags(buffer, text)
 
     def _on_query_tooltip(self, _view, x, y, _keyboard, tooltip) -> bool:
         if self._text_view is None or self._source_buffer is None:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import threading
 import weakref
 from pathlib import Path
@@ -15,6 +14,7 @@ from gi.repository import Gdk, Gio, Gtk  # noqa: E402
 
 from . import db, operations, semantic, service  # noqa: E402
 from . import diagnostics
+from .special_tokens import CATEGORY_REF_RE, FILE_REF_RE
 
 
 class ContentActionsMixin:
@@ -379,7 +379,7 @@ class ContentActionsMixin:
         ids = sorted(
             {
                 int(m.group(1))
-                for m in re.finditer(r"\{\{(?:file|category):(\d+)\}\}", text or "")
+                for m in FILE_REF_RE.finditer(text or "")
             }
         )
         if exclude_file_id is not None:
@@ -394,7 +394,7 @@ class ContentActionsMixin:
         ids = sorted(
             {
                 int(m.group(1))
-                for m in re.finditer(r"\{\{category:(\d+)\}\}", text or "")
+                for m in CATEGORY_REF_RE.finditer(text or "")
             }
         )
         if exclude_file_id is not None:
