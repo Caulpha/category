@@ -14,9 +14,6 @@ from typing import Any
 EMBED_RE = re.compile(r"\{\{multae:(\d+)(?:\|([^{}]*))?\}\}")
 FILE_REF_RE = re.compile(r"\{\{(?:file|category):(\d+)\}\}")
 CATEGORY_REF_RE = re.compile(r"\{\{category:(\d+)\}\}")
-CALL_RE = re.compile(
-    r"\{\{\s*call\s+pos\s*:\s*(?P<call_name>[^\s{}]+)\s*\}\}"
-)
 
 
 @dataclass(frozen=True)
@@ -91,6 +88,25 @@ def _escaped(text: str, index: int) -> bool:
     return backslashes % 2 == 1
 
 
+def _parse_braced(text: str, index: int) -> tuple[str, int] | None:
+    """Read one balanced ``{...}`` group, returning its body and end offset."""
+    if index >= len(text) or text[index] != "{":
+        return None
+    start = index + 1
+    index = start
+    depth = 1
+    while index < len(text):
+        char = text[index]
+        if char == "{" and not _escaped(text, index):
+            depth += 1
+        elif char == "}" and not _escaped(text, index):
+            depth -= 1
+            if depth == 0:
+                return text[start:index], index + 1
+        index += 1
+    return None
+
+
 def _parse_position(text: str, start: int) -> SpecialToken | None:
     r"""Parse ``{{pos:name}{sentences}}`` with balanced inner braces.
 
@@ -120,26 +136,10 @@ def _parse_position(text: str, start: int) -> SpecialToken | None:
     if index >= len(text) or text[index] != "}":
         return None
     index = _skip_space(text, index + 1)
-    if index >= len(text) or text[index] != "{":
+    block = _parse_braced(text, index)
+    if block is None:
         return None
-
-    sentence_start = index + 1
-    index = sentence_start
-    depth = 1
-    sentence_end = -1
-    while index < len(text):
-        char = text[index]
-        if char == "{" and not _escaped(text, index):
-            depth += 1
-        elif char == "}" and not _escaped(text, index):
-            depth -= 1
-            if depth == 0:
-                sentence_end = index
-                index += 1
-                break
-        index += 1
-    if sentence_end < 0:
-        return None
+    sentences, index = block
     index = _skip_space(text, index)
     if index >= len(text) or text[index] != "}":
         return None
@@ -151,7 +151,69 @@ def _parse_position(text: str, start: int) -> SpecialToken | None:
         text[start:end],
         True,
         name=name,
-        sentences=text[sentence_start:sentence_end],
+        sentences=sentences,
+    )
+
+
+def _parse_call(text: str, start: int) -> SpecialToken | None:
+    r"""Parse ``{{call pos: name}{sentences}}`` or the legacy ``{{call pos: name}}``.
+
+    The sentence form hides ``name`` and displays the Markdown sentence.  The
+    legacy form is kept for existing notes and displays ``name`` instead.
+    """
+    if not text.startswith("{{", start):
+        return None
+    index = _skip_space(text, start + 2)
+    if text[index : index + 4] != "call":
+        return None
+    index += 4
+    if index < len(text) and text[index] not in " \t\r\n":
+        return None
+    index = _skip_space(text, index)
+    if text[index : index + 3] != "pos":
+        return None
+    index += 3
+    if index < len(text) and text[index] not in " \t\r\n:":
+        return None
+    index = _skip_space(text, index)
+    if index >= len(text) or text[index] != ":":
+        return None
+    index = _skip_space(text, index + 1)
+    name_start = index
+    while index < len(text) and text[index] not in " \t\r\n{}":
+        index += 1
+    if index == name_start:
+        return None
+    name = text[name_start:index]
+    index = _skip_space(text, index)
+    if index >= len(text) or text[index] != "}":
+        return None
+    index = _skip_space(text, index + 1)
+    sentences: str | None = None
+    if index < len(text) and text[index] == "{":
+        block = _parse_braced(text, index)
+        if block is None:
+            return None
+        sentences, index = block
+        if not sentences.strip():
+            return None
+        index = _skip_space(text, index)
+        if index >= len(text) or text[index] != "}":
+            return None
+        index += 1
+    elif index < len(text) and text[index] == "}":
+        index += 1
+    else:
+        return None
+    end = index
+    return SpecialToken(
+        "call",
+        start,
+        end,
+        text[start:end],
+        True,
+        name=name,
+        sentences=sentences,
     )
 
 
@@ -182,24 +244,12 @@ def _valid_tokens(text: str) -> list[SpecialToken]:
                 number=int(match.group(1)),
             )
         )
-    for match in CALL_RE.finditer(text):
-        tokens.append(
-            SpecialToken(
-                "call",
-                match.start(),
-                match.end(),
-                match.group(0),
-                True,
-                name=match.group("call_name"),
-            )
-        )
-
     cursor = 0
     while True:
         opening = text.find("{{", cursor)
         if opening < 0:
             break
-        token = _parse_position(text, opening)
+        token = _parse_position(text, opening) or _parse_call(text, opening)
         if token is None:
             cursor = opening + 2
             continue

@@ -111,3 +111,24 @@ def test_history_keeps_the_position_before_the_first_jump():
     )
     assert "originScroll" in html
     assert "names = [null]" in html
+
+
+def test_call_sentence_hides_the_name_and_keeps_markdown():
+    body = markdown_render.render_body(
+        "{{call pos: explain}{见 **这里**\n第二行}}"
+    )
+    assert 'data-pos-call="explain"' in body
+    assert ">explain<" not in body
+    assert '<strong class="category-strong">这里</strong>' in body
+    assert "第二行" in body
+
+
+def test_legacy_call_without_sentence_still_shows_the_name():
+    body = markdown_render.render_body("{{call pos: legacy}}")
+    assert 'data-pos-call="legacy"' in body
+    assert ">legacy</span>" in body
+
+
+def test_call_sentence_inside_math_uses_the_sentence():
+    body = markdown_render.render_body("${{call pos: m}{x+y}}$")
+    assert r"\htmlData{pos-call=m}{\text{x+y}}" in body

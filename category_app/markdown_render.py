@@ -330,6 +330,7 @@ def _restore_file_refs(
 _POSITION_MARKER = "CATEGORYPOSITION{}TOKEN"
 _POSITION_CLOSE_MARKER = "CATEGORYPOSITIONEND{}TOKEN"
 _CALL_MARKER = "CATEGORYCALL{}TOKEN"
+_CALL_CLOSE_MARKER = "CATEGORYCALLEND{}TOKEN"
 
 
 def _math_ranges(text: str) -> list[tuple[int, int]]:
@@ -366,11 +367,14 @@ def _position_macro(token: Any) -> str:
 
 def _call_macro(token: Any) -> str:
     name = _tex_data_name(token.name or "")
-    text = _tex_text(token.name or "")
+    visible = token.sentences if token.sentences is not None else token.name
+    text = _tex_text(re.sub(r"\s*\n\s*", " ", visible or ""))
     return r"\htmlData{pos-call=" + name + r"}{\text{" + text + "}}"
 
 
-def _extract_position_tokens(text: str) -> tuple[str, list[str], list[str]]:
+def _extract_position_tokens(
+    text: str,
+) -> tuple[str, list[str], list[tuple[str, str | None]]]:
     r"""Replace position/call tokens with plain markers before Markdown/KaTeX.
 
     Tokens are deliberately handled before math: a position target may itself
@@ -379,7 +383,7 @@ def _extract_position_tokens(text: str) -> tuple[str, list[str], list[str]]:
     ``\htmlData`` wrapper so the formula still renders as one expression.
     """
     positions: list[str] = []
-    calls: list[str] = []
+    calls: list[tuple[str, str | None]] = []
     maths = _math_ranges(text)
     parts: list[str] = []
     cursor = 0
@@ -404,15 +408,18 @@ def _extract_position_tokens(text: str) -> tuple[str, list[str], list[str]]:
             parts.append(_call_macro(token))
         else:
             index = len(calls)
-            calls.append(token.name or "")
+            calls.append((token.name or "", token.sentences))
             parts.append(_CALL_MARKER.format(index))
+            if token.sentences is not None:
+                parts.append(token.sentences)
+                parts.append(_CALL_CLOSE_MARKER.format(index))
         cursor = token.end
     parts.append(text[cursor:])
     return "".join(parts), positions, calls
 
 
 def _restore_position_tokens(
-    body: str, positions: list[str], calls: list[str]
+    body: str, positions: list[str], calls: list[tuple[str, str | None]]
 ) -> str:
     for index, name in enumerate(positions):
         safe_name = html.escape(name, quote=True)
@@ -421,13 +428,19 @@ def _restore_position_tokens(
             f'<span class="category-pos-target" data-pos-target="{safe_name}">',
         )
         body = body.replace(_POSITION_CLOSE_MARKER.format(index), "</span>")
-    for index, name in enumerate(calls):
+    for index, (name, sentences) in enumerate(calls):
         safe_name = html.escape(name, quote=True)
-        body = body.replace(
-            _CALL_MARKER.format(index),
+        opening = (
             '<span class="category-pos-call" role="link" tabindex="0" '
-            f'data-pos-call="{safe_name}">{safe_name}</span>',
+            f'data-pos-call="{safe_name}">'
         )
+        if sentences is None:
+            body = body.replace(
+                _CALL_MARKER.format(index), opening + safe_name + "</span>"
+            )
+        else:
+            body = body.replace(_CALL_MARKER.format(index), opening)
+            body = body.replace(_CALL_CLOSE_MARKER.format(index), "</span>")
     return body
 
 

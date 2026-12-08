@@ -113,3 +113,38 @@ def test_position_token_ignores_escaped_braces() -> None:
     tokens = scan_special_tokens(r"{{pos:escaped}{a\{b\}}}")
     assert len(tokens) == 1
     assert tokens[0].sentences == r"a\{b\}"
+
+
+def test_call_token_sentence_form_is_valid_and_multiline() -> None:
+    text = "{{call pos: name}{第一行\n第二行}}"
+    tokens = scan_special_tokens(text)
+    assert len(tokens) == 1
+    assert tokens[0].kind == "call"
+    assert tokens[0].valid is True
+    assert tokens[0].name == "name"
+    assert tokens[0].sentences == "第一行\n第二行"
+
+
+def test_call_token_sentence_must_not_be_empty() -> None:
+    for text in ("{{call pos: name}{}}", "{{call pos: name}{\n  }}"):
+        tokens = scan_special_tokens(text)
+        assert len(tokens) == 1
+        assert tokens[0].kind == "invalid"
+        assert tokens[0].valid is False
+
+
+def test_legacy_call_token_has_no_sentences() -> None:
+    tokens = scan_special_tokens("{{call pos: name}}")
+    assert len(tokens) == 1
+    assert tokens[0].valid is True
+    assert tokens[0].sentences is None
+
+
+def test_editor_highlights_a_multiline_call_sentence() -> None:
+    text = "{{call pos: name}{第一行\n第二行}}"
+    buffer = GtkSource.Buffer()
+    buffer.set_text(text)
+    apply_token_tags(buffer, text)
+
+    assert _tags_at(buffer, 0) == {"special-token"}
+    assert _tags_at(buffer, len(text) - 1) == {"special-token"}
