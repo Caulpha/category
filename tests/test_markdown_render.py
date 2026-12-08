@@ -65,11 +65,11 @@ def test_katex_position_target_marks_article_as_having_targets():
     html = markdown_render.render_document(text)
     assert '<article class="has-pos-targets">' in html
 
-def test_strong_text_is_blue_instead_of_bold():
+def test_strong_text_is_blue_and_bold():
     body = markdown_render.render_body("**重点** 普通文字")
     assert '<strong class="category-strong">重点</strong>' in body
     html = markdown_render.render_document("**重点**")
-    assert "strong.category-strong { color: #2767b1; font-weight: 400; }" in html
+    assert "strong.category-strong { color: #2767b1; font-weight: 700; }" in html
 
 
 def test_strong_wrapping_math_does_not_tint_the_formula():

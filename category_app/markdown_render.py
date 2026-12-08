@@ -114,10 +114,10 @@ def _fence(tokens: list[Any], idx: int, options: dict[str, Any], env: Any) -> st
 def _strong_open(
     renderer: Any, tokens: list[Any], idx: int, options: dict[str, Any], env: Any
 ) -> str:
-    """Render strong text as blue instead of bold.
+    """Render strong text blue and bold.
 
     The class is intentionally weak: special tokens and KaTeX inside it keep
-    their own colors, so ``**…**`` only tints plain text.
+    their own colors and weight, so ``**…**`` only styles plain text.
     """
     return '<strong class="category-strong">'
 
@@ -986,11 +986,13 @@ h1, h2, h3, h4 {{ line-height: 1.25; margin: 1.2em 0 0.55em; }}
 h1 {{ font-size: 1.75em; border-bottom: 1px solid #dcdcdc; padding-bottom: .25em; }}
 h2 {{ font-size: 1.4em; }}
 p, ul, ol, blockquote, table {{ margin: 0.65em 0; }}
-strong.category-strong {{ color: #2767b1; font-weight: 400; }}
-strong.category-strong code {{ color: #1d1d1d; background: #f2f2f2; }}
+strong.category-strong {{ color: #2767b1; font-weight: 700; }}
+strong.category-strong code {{ color: #1d1d1d; font-weight: 400; background: #f2f2f2; }}
 strong.category-strong .math-inline,
-strong.category-strong .math-display {{ color: #1d1d1d; }}
-strong.category-strong [data-pos-target] {{ color: #1d1d1d; }}
+strong.category-strong .math-display {{ color: #1d1d1d; font-weight: 400; }}
+strong.category-strong [data-pos-target] {{ color: #1d1d1d; font-weight: 400; }}
+strong.category-strong .category-pos-call,
+strong.category-strong [data-pos-call] {{ color: #7b3fa0; font-weight: 400; }}
 blockquote {{ margin-left: 0; padding: 0.2em 1em; color: #555; border-left: 4px solid #d0d0d0; }}
 code {{ font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; font-size: 0.9em;
         background: #f2f2f2; padding: .12em .3em; border-radius: 3px; }}
