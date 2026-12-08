@@ -402,8 +402,8 @@ class MultaeView(
         bar.append(self._save_button)
         self._status = Gtk.Label(xalign=1)
         self._status.add_css_class("multae-sub")
-        self._status.set_hexpand(False)
-        self._status.set_width_chars(2)
+        self._status.set_hexpand(True)
+        self._status.set_max_width_chars(30)
         self._status.set_ellipsize(Pango.EllipsizeMode.END)
 
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -421,11 +421,11 @@ class MultaeView(
         )
         actions.append(self._preview_button)
         bar.append(actions)
-        toolbar.append(bar)
         self._status.set_halign(Gtk.Align.END)
         self._status.set_margin_end(8)
         self._status.set_visible(False)
-        toolbar.append(self._status)
+        bar.append(self._status)
+        toolbar.append(bar)
         self._content.append(toolbar)
 
     def _plugin_action_enabled(self, spec: MultaeActionSpec) -> bool:
