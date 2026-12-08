@@ -158,3 +158,17 @@ def test_block_target_shrinks_to_its_content_width():
     text = r"{{pos: block}{one\n\ntwo}}"
     html = markdown_render.render_document(text)
     assert "div.category-pos-target { display: inline-block;" in html
+
+
+def test_strong_position_and_call_sentences_inherit_bold_blue():
+    body = markdown_render.render_body("**前 {{pos:p}{句子}} 后 {{call pos: p}{另一句}}**")
+    assert "category-pos-target" in body
+    assert "category-pos-call" in body
+    html = markdown_render.render_document(
+        "**前 {{pos:p}{句子}} 后 {{call pos: p}{另一句}}**"
+    )
+    assert (
+        "strong.category-strong [data-pos-target],\n"
+        "strong.category-strong .category-pos-call,\n"
+        "strong.category-strong [data-pos-call] { color: inherit; font-weight: inherit; }"
+    ) in html

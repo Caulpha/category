@@ -1066,9 +1066,9 @@ strong.category-strong {{ color: #2767b1; font-weight: 700; }}
 strong.category-strong code {{ color: #1d1d1d; font-weight: 400; background: #f2f2f2; }}
 strong.category-strong .math-inline,
 strong.category-strong .math-display {{ color: #1d1d1d; font-weight: 400; }}
-strong.category-strong [data-pos-target] {{ color: #1d1d1d; font-weight: 400; }}
+strong.category-strong [data-pos-target],
 strong.category-strong .category-pos-call,
-strong.category-strong [data-pos-call] {{ color: #7b3fa0; font-weight: 400; }}
+strong.category-strong [data-pos-call] {{ color: inherit; font-weight: inherit; }}
 blockquote {{ margin-left: 0; padding: 0.2em 1em; color: #555; border-left: 4px solid #d0d0d0; }}
 code {{ font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; font-size: 0.9em;
         background: #f2f2f2; padding: .12em .3em; border-radius: 3px; }}
