@@ -132,3 +132,29 @@ def test_legacy_call_without_sentence_still_shows_the_name():
 def test_call_sentence_inside_math_uses_the_sentence():
     body = markdown_render.render_body("${{call pos: m}{x+y}}$")
     assert r"\htmlData{pos-call=m}{\text{x+y}}" in body
+
+
+def test_multiline_block_target_wraps_all_paragraphs():
+    text = r"""{{pos: 特征与标签的更新规则}{
+$\tilde{\mathbf{X}}_{\ell+1} = \tilde{\mathbf{X}}_{\ell} + \alpha_\ell^{'}\mathbf{A}_{\ell} \mathbf{X}_{\ell+1}$
+
+$\tilde{\mathbf{Y}}_{\ell+1}=\tilde{\mathbf{Y}}_\ell+\gamma_\ell^{'}\mathbf{A}_\ell \mathbf{Y}_\ell^c$
+}}"""
+    body = markdown_render.render_body(text)
+
+    assert '<div class="category-pos-target" data-pos-target="特征与标签的更新规则">' in body
+    assert body.count("data-pos-target") == 1
+    assert body.count("math-inline") == 2
+    assert body.index("</div>") > body.rindex("math-inline")
+
+
+def test_single_line_target_stays_inline():
+    body = markdown_render.render_body("{{pos:x}{一行}}")
+    assert '<span class="category-pos-target" data-pos-target="x">一行</span>' in body
+    assert "<div class=\"category-pos-target\"" not in body
+
+
+def test_block_target_shrinks_to_its_content_width():
+    text = r"{{pos: block}{one\n\ntwo}}"
+    html = markdown_render.render_document(text)
+    assert "div.category-pos-target { display: inline-block;" in html

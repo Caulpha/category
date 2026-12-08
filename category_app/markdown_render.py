@@ -331,6 +331,7 @@ _POSITION_MARKER = "CATEGORYPOSITION{}TOKEN"
 _POSITION_CLOSE_MARKER = "CATEGORYPOSITIONEND{}TOKEN"
 _CALL_MARKER = "CATEGORYCALL{}TOKEN"
 _CALL_CLOSE_MARKER = "CATEGORYCALLEND{}TOKEN"
+_POSITION_BLOCK_MARKER = "CATEGORYPOSITIONBLOCK{}TOKEN"
 
 
 def _math_ranges(text: str) -> list[tuple[int, int]]:
@@ -372,9 +373,32 @@ def _call_macro(token: Any) -> str:
     return r"\htmlData{pos-call=" + name + r"}{\text{" + text + "}}"
 
 
+def _position_is_block(sentences: str) -> bool:
+    """Return True when a target's sentence contains block-level Markdown."""
+    if "\n\n" in sentences:
+        return True
+    return bool(
+        re.search(
+            r"(?m)^\s*(?:#{1,6}\s|[-*+]\s|\d+\.\s|>\s|```|~~~|\$\$)",
+            sentences,
+        )
+    )
+
+
+def _position_is_standalone(text: str, start: int, end: int) -> bool:
+    """Return True when a token occupies whole source lines by itself."""
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    if line_end < 0:
+        line_end = len(text)
+    return not text[line_start:start].strip() and not text[end:line_end].strip()
+
+
 def _extract_position_tokens(
     text: str,
-) -> tuple[str, list[str], list[tuple[str, str | None]]]:
+) -> tuple[
+    str, list[str], list[tuple[str, str | None]], list[tuple[str, str]]
+]:
     r"""Replace position/call tokens with plain markers before Markdown/KaTeX.
 
     Tokens are deliberately handled before math: a position target may itself
@@ -384,6 +408,7 @@ def _extract_position_tokens(
     """
     positions: list[str] = []
     calls: list[tuple[str, str | None]] = []
+    blocks: list[tuple[str, str]] = []
     maths = _math_ranges(text)
     parts: list[str] = []
     cursor = 0
@@ -396,6 +421,12 @@ def _extract_position_tokens(
         if token.kind == "pos":
             if in_math:
                 parts.append(_position_macro(token))
+            elif _position_is_block(token.sentences or "") and _position_is_standalone(
+                text, token.start, token.end
+            ):
+                index = len(blocks)
+                blocks.append((token.name or "", token.sentences or ""))
+                parts.append("\n\n" + _POSITION_BLOCK_MARKER.format(index) + "\n\n")
             else:
                 index = len(positions)
                 positions.append(token.name or "")
@@ -415,11 +446,14 @@ def _extract_position_tokens(
                 parts.append(_CALL_CLOSE_MARKER.format(index))
         cursor = token.end
     parts.append(text[cursor:])
-    return "".join(parts), positions, calls
+    return "".join(parts), positions, calls, blocks
 
 
 def _restore_position_tokens(
-    body: str, positions: list[str], calls: list[tuple[str, str | None]]
+    body: str,
+    positions: list[str],
+    calls: list[tuple[str, str | None]],
+    blocks: list[tuple[str, str]],
 ) -> str:
     for index, name in enumerate(positions):
         safe_name = html.escape(name, quote=True)
@@ -428,6 +462,20 @@ def _restore_position_tokens(
             f'<span class="category-pos-target" data-pos-target="{safe_name}">',
         )
         body = body.replace(_POSITION_CLOSE_MARKER.format(index), "</span>")
+    for index, (name, inner) in enumerate(blocks):
+        safe_name = html.escape(name, quote=True)
+        wrapper = (
+            f'<div class="category-pos-target" data-pos-target="{safe_name}">'
+            f"{inner}</div>"
+        )
+        marker = _POSITION_BLOCK_MARKER.format(index)
+        body, replaced = re.subn(
+            r"<p>\s*" + re.escape(marker) + r"\s*</p>",
+            lambda _match: wrapper,
+            body,
+        )
+        if replaced == 0:
+            body = body.replace(marker, wrapper)
     for index, (name, sentences) in enumerate(calls):
         safe_name = html.escape(name, quote=True)
         opening = (
@@ -456,14 +504,28 @@ def render_body(
     media_url: Callable[[int, str], str] | None = None,
     pending_media: set[int] | None = None,
 ) -> str:
-    protected, positions, calls = _extract_position_tokens(text)
+    protected, positions, calls, blocks = _extract_position_tokens(text)
     protected, maths = _extract_math(protected)
     body = _MD.render(protected)
     body = _restore_embeds(
         _restore_math(body, maths), embeds, options_by_id, media_url, pending_media
     )
     body = _restore_file_refs(body, file_refs)
-    return _restore_position_tokens(body, positions, calls)
+    rendered_blocks = [
+        (
+            name,
+            render_body(
+                sentences,
+                embeds,
+                options_by_id,
+                file_refs,
+                media_url,
+                pending_media,
+            ),
+        )
+        for name, sentences in blocks
+    ]
+    return _restore_position_tokens(body, positions, calls, rendered_blocks)
 
 
 def split_blocks(text: str) -> list[str] | None:
@@ -820,6 +882,7 @@ _POSITION_STYLES = """
                      border-bottom: 1px dashed #b58acb; padding: 0 1px; }
 .category-pos-call:hover, [data-pos-call]:hover { background: #f4e9fa; }
 .category-pos-call:focus { outline: 2px solid #b58acb; outline-offset: 1px; }
+div.category-pos-target { display: inline-block; max-width: 100%; }
 .category-pos-target.is-highlighted { background: #fff0a8; border-radius: 2px;
     box-shadow: 0 0 0 2px #f2dc72; transition: background .18s, box-shadow .18s; }
 .category-pos-nav { position: fixed; top: 10px; right: 14px; z-index: 30;
