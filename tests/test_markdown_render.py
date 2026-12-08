@@ -48,3 +48,18 @@ def test_render_document_exposes_position_navigation_history():
 def test_malformed_position_tokens_are_left_alone():
     text = "{{pos:a}{unclosed"
     assert "{{pos:a}{unclosed" in markdown_render.render_body(text)
+
+
+def test_position_target_inside_katex_uses_a_tex_wrapper():
+    text = (
+        r"$x={{pos:Transformer中的W}{\mathbf{W}_{P,\ell}}}$"
+    )
+    body = markdown_render.render_body(text)
+    assert r"\htmlData{pos-target=Transformer中的W}{\mathbf{W}_{P,\ell}}" in body
+    assert "trust: true" in markdown_render.render_document(text)
+
+
+def test_katex_position_target_marks_article_as_having_targets():
+    text = r"$x={{pos:p}{\mathbf{W}}}$"
+    html = markdown_render.render_document(text)
+    assert '<article class="has-pos-targets">' in html

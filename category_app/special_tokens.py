@@ -14,11 +14,8 @@ from typing import Any
 EMBED_RE = re.compile(r"\{\{multae:(\d+)(?:\|([^{}]*))?\}\}")
 FILE_REF_RE = re.compile(r"\{\{(?:file|category):(\d+)\}\}")
 CATEGORY_REF_RE = re.compile(r"\{\{category:(\d+)\}\}")
-POSITION_OR_CALL_RE = re.compile(
-    r"\{\{\s*(?:"
-    r"pos\s*:\s*(?P<pos_name>[^\s{}]+)\s*\}\{(?P<sentences>[^{}\n]*)"
-    r"|call\s+pos\s*:\s*(?P<call_name>[^\s{}]+)"
-    r")\s*\}\}"
+CALL_RE = re.compile(
+    r"\{\{\s*call\s+pos\s*:\s*(?P<call_name>[^\s{}]+)\s*\}\}"
 )
 
 
@@ -78,6 +75,88 @@ def apply_token_tags(buffer: Any, text: str) -> None:
         buffer.apply_tag(valid if token.valid else invalid, token_start, token_end)
 
 
+def _skip_space(text: str, index: int) -> int:
+    while index < len(text) and text[index] in " \t\r\n":
+        index += 1
+    return index
+
+
+def _escaped(text: str, index: int) -> bool:
+    """Return True when the brace at index is escaped by a backslash."""
+    backslashes = 0
+    cursor = index - 1
+    while cursor >= 0 and text[cursor] == "\\":
+        backslashes += 1
+        cursor -= 1
+    return backslashes % 2 == 1
+
+
+def _parse_position(text: str, start: int) -> SpecialToken | None:
+    r"""Parse ``{{pos:name}{sentences}}`` with balanced inner braces.
+
+    The sentence is often KaTeX, so a plain ``[^{}]*`` body stops at the first
+    ``\mathbf{...}`` group.  Counting balanced (non-escaped) braces keeps the
+    whole expression inside one token.
+    """
+    if not text.startswith("{{", start):
+        return None
+    index = _skip_space(text, start + 2)
+    if text[index : index + 3] != "pos":
+        return None
+    index += 3
+    if index < len(text) and text[index] not in " \t\r\n:":
+        return None
+    index = _skip_space(text, index)
+    if index >= len(text) or text[index] != ":":
+        return None
+    index = _skip_space(text, index + 1)
+    name_start = index
+    while index < len(text) and text[index] not in " \t\r\n{}":
+        index += 1
+    if index == name_start:
+        return None
+    name = text[name_start:index]
+    index = _skip_space(text, index)
+    if index >= len(text) or text[index] != "}":
+        return None
+    index = _skip_space(text, index + 1)
+    if index >= len(text) or text[index] != "{":
+        return None
+
+    sentence_start = index + 1
+    index = sentence_start
+    depth = 1
+    sentence_end = -1
+    while index < len(text):
+        char = text[index]
+        if char == "\n":
+            return None
+        if char == "{" and not _escaped(text, index):
+            depth += 1
+        elif char == "}" and not _escaped(text, index):
+            depth -= 1
+            if depth == 0:
+                sentence_end = index
+                index += 1
+                break
+        index += 1
+    if sentence_end < 0:
+        return None
+    index = _skip_space(text, index)
+    if index >= len(text) or text[index] != "}":
+        return None
+    end = index + 1
+    return SpecialToken(
+        "pos",
+        start,
+        end,
+        text[start:end],
+        True,
+        name=name,
+        sentences=text[sentence_start:sentence_end],
+    )
+
+
 def _valid_tokens(text: str) -> list[SpecialToken]:
     tokens: list[SpecialToken] = []
     for match in EMBED_RE.finditer(text):
@@ -105,22 +184,7 @@ def _valid_tokens(text: str) -> list[SpecialToken]:
                 number=int(match.group(1)),
             )
         )
-    for match in POSITION_OR_CALL_RE.finditer(text):
-        name = match.group("pos_name")
-        if name is not None:
-            tokens.append(
-                SpecialToken(
-                    "pos",
-                    match.start(),
-                    match.end(),
-                    match.group(0),
-                    True,
-                    name=name,
-                    sentences=match.group("sentences") or "",
-                )
-            )
-            continue
-        call_name = match.group("call_name") or ""
+    for match in CALL_RE.finditer(text):
         tokens.append(
             SpecialToken(
                 "call",
@@ -128,11 +192,31 @@ def _valid_tokens(text: str) -> list[SpecialToken]:
                 match.end(),
                 match.group(0),
                 True,
-                name=call_name,
+                name=match.group("call_name"),
             )
         )
+
+    cursor = 0
+    while True:
+        opening = text.find("{{", cursor)
+        if opening < 0:
+            break
+        token = _parse_position(text, opening)
+        if token is None:
+            cursor = opening + 2
+            continue
+        tokens.append(token)
+        cursor = token.end
+
     tokens.sort(key=lambda token: token.start)
-    return tokens
+    deduped: list[SpecialToken] = []
+    last_end = -1
+    for token in tokens:
+        if token.start < last_end:
+            continue
+        deduped.append(token)
+        last_end = token.end
+    return deduped
 
 
 def _invalid_tokens(

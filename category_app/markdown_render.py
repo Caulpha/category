@@ -26,7 +26,7 @@ _ASSET_CACHE: dict[str, str] = {}
 
 from .special_tokens import EMBED_RE as _EMBED_RE
 from .special_tokens import FILE_REF_RE as _FILE_REF_RE
-from .special_tokens import POSITION_OR_CALL_RE as _POSITION_OR_CALL_RE
+from .special_tokens import scan_special_tokens
 
 Embed = tuple[str, bytes | None]
 FileRef = tuple[str, str, int]  # title, mime, size
@@ -313,33 +313,81 @@ _POSITION_CLOSE_MARKER = "CATEGORYPOSITIONEND{}TOKEN"
 _CALL_MARKER = "CATEGORYCALL{}TOKEN"
 
 
-def _extract_position_tokens(text: str) -> tuple[str, list[str], list[str]]:
-    """Replace position/call tokens with plain markers.
+def _math_ranges(text: str) -> list[tuple[int, int]]:
+    return [(match.start(), match.end()) for match in _MATH_RE.finditer(text)]
 
-    The sentences are left in the document so markdown-it can render them
-    normally; the markers are converted to HTML after the Markdown pass.  This
-    keeps inline formatting and avoids feeding raw HTML to markdown-it.
+
+def _inside_ranges(start: int, end: int, ranges: list[tuple[int, int]]) -> bool:
+    return any(start >= left and end <= right for left, right in ranges)
+
+
+def _tex_data_name(value: str) -> str:
+    r"""Keep a position/call name safe inside a KaTeX ``\htmlData`` key."""
+    return (
+        value.replace("\\", "")
+        .replace("=", "")
+        .replace("{", "")
+        .replace("}", "")
+    )
+
+
+def _tex_text(value: str) -> str:
+    """Escape plain call text before putting it in a KaTeX ``\text`` group."""
+    special = "\\{}%&#_$^~"
+    return "".join("\\" + char if char in special else char for char in value)
+
+
+def _position_macro(token: Any) -> str:
+    name = _tex_data_name(token.name or "")
+    sentences = token.sentences or ""
+    return r"\htmlData{pos-target=" + name + "}{" + sentences + "}"
+
+
+def _call_macro(token: Any) -> str:
+    name = _tex_data_name(token.name or "")
+    text = _tex_text(token.name or "")
+    return r"\htmlData{pos-call=" + name + r"}{\text{" + text + "}}"
+
+
+def _extract_position_tokens(text: str) -> tuple[str, list[str], list[str]]:
+    r"""Replace position/call tokens with plain markers before Markdown/KaTeX.
+
+    Tokens are deliberately handled before math: a position target may itself
+    be a KaTeX fragment, and its inner ``{...}`` groups must not be mistaken
+    for the token's closing brace.  A token inside ``$...$`` becomes a KaTeX
+    ``\htmlData`` wrapper so the formula still renders as one expression.
     """
     positions: list[str] = []
     calls: list[str] = []
+    maths = _math_ranges(text)
+    parts: list[str] = []
+    cursor = 0
 
-    def repl(match: re.Match[str]) -> str:
-        name = match.group("pos_name")
-        if name is not None:
-            index = len(positions)
-            positions.append(name)
-            sentences = match.group("sentences") or ""
-            return (
-                _POSITION_MARKER.format(index)
-                + sentences
-                + _POSITION_CLOSE_MARKER.format(index)
-            )
-        call_name = match.group("call_name")
-        index = len(calls)
-        calls.append(call_name or "")
-        return _CALL_MARKER.format(index)
-
-    return _POSITION_OR_CALL_RE.sub(repl, text), positions, calls
+    for token in scan_special_tokens(text):
+        if not token.valid or token.kind not in ("pos", "call"):
+            continue
+        parts.append(text[cursor:token.start])
+        in_math = _inside_ranges(token.start, token.end, maths)
+        if token.kind == "pos":
+            if in_math:
+                parts.append(_position_macro(token))
+            else:
+                index = len(positions)
+                positions.append(token.name or "")
+                parts.append(
+                    _POSITION_MARKER.format(index)
+                    + (token.sentences or "")
+                    + _POSITION_CLOSE_MARKER.format(index)
+                )
+        elif in_math:
+            parts.append(_call_macro(token))
+        else:
+            index = len(calls)
+            calls.append(token.name or "")
+            parts.append(_CALL_MARKER.format(index))
+        cursor = token.end
+    parts.append(text[cursor:])
+    return "".join(parts), positions, calls
 
 
 def _restore_position_tokens(
@@ -374,8 +422,8 @@ def render_body(
     media_url: Callable[[int, str], str] | None = None,
     pending_media: set[int] | None = None,
 ) -> str:
-    protected, maths = _extract_math(text)
-    protected, positions, calls = _extract_position_tokens(protected)
+    protected, positions, calls = _extract_position_tokens(text)
+    protected, maths = _extract_math(protected)
     body = _MD.render(protected)
     body = _restore_embeds(
         _restore_math(body, maths), embeds, options_by_id, media_url, pending_media
@@ -734,9 +782,9 @@ def preview_font_px(font_size: int | None = None) -> float:
 
 
 _POSITION_STYLES = """
-.category-pos-call { color: #7b3fa0; cursor: pointer; border-bottom: 1px dashed #b58acb;
-                     padding: 0 1px; }
-.category-pos-call:hover { background: #f4e9fa; }
+.category-pos-call, [data-pos-call] { color: #7b3fa0; cursor: pointer;
+                     border-bottom: 1px dashed #b58acb; padding: 0 1px; }
+.category-pos-call:hover, [data-pos-call]:hover { background: #f4e9fa; }
 .category-pos-call:focus { outline: 2px solid #b58acb; outline-offset: 1px; }
 .category-pos-target.is-highlighted { background: #fff0a8; border-radius: 2px;
     box-shadow: 0 0 0 2px #f2dc72; transition: background .18s, box-shadow .18s; }
@@ -788,6 +836,7 @@ _POSITION_SCRIPT = """
     document.querySelectorAll('.category-pos-target.is-highlighted').forEach(function (old) {
       old.classList.remove('is-highlighted');
     });
+    target.classList.add('category-pos-target');
     target.classList.add('is-highlighted');
     var top = ensureScrollRoom(target) - 10;
     window.scrollTo(0, Math.max(0, top));
@@ -886,7 +935,10 @@ def render_document(
     preview_px = preview_font_px(font_size)
     pos_class = (
         ' class="has-pos-targets"'
-        if 'class="category-pos-target"' in body
+        if (
+            'data-pos-target="' in body
+            or "\\htmlData{pos-target=" in body
+        )
         else ""
     )
     return f"""<!doctype html>
@@ -999,7 +1051,7 @@ window.__multaeInitPreview = function () {{
   document.querySelectorAll('[data-tex]').forEach(function (el) {{
     var display = el.classList.contains('math-display');
     try {{
-      katex.render(el.getAttribute('data-tex'), el, {{displayMode: display, throwOnError: false}});
+      katex.render(el.getAttribute('data-tex'), el, {{displayMode: display, throwOnError: false, trust: true}});
     }} catch (e) {{ el.textContent = el.getAttribute('data-tex'); }}
   }});
   document.querySelectorAll('.copy-code').forEach(function (btn) {{

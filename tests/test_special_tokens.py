@@ -92,3 +92,24 @@ def test_editor_replaces_old_token_tags_when_text_changes() -> None:
     apply_token_tags(buffer, "plain")
 
     assert _tags_at(buffer, 0) == set()
+
+
+def test_position_token_accepts_nested_katex_braces() -> None:
+    text = (
+        r"$Attn(\mathbf{Z}_\ell)=\sigma(\frac{\mathbf{Q}_\ell "
+        r"\mathbf{K}_\ell^T}{\sqrt{d+K}+\mathbf M})\mathbf{V}_\ell "
+        r"{{pos: Transformer中的W}{\mathbf{W}_{P,\ell}}}$"
+    )
+    tokens = scan_special_tokens(text)
+
+    assert len(tokens) == 1
+    assert tokens[0].kind == "pos"
+    assert tokens[0].valid is True
+    assert tokens[0].name == "Transformer中的W"
+    assert tokens[0].sentences == r"\mathbf{W}_{P,\ell}"
+
+
+def test_position_token_ignores_escaped_braces() -> None:
+    tokens = scan_special_tokens(r"{{pos:escaped}{a\{b\}}}")
+    assert len(tokens) == 1
+    assert tokens[0].sentences == r"a\{b\}"
