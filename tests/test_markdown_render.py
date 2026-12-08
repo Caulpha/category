@@ -17,3 +17,34 @@ def test_render_document_applies_font_size_and_exposes_live_setter():
     default_html = markdown_render.render_document("正文")
     assert "font-size: 15px" in default_html
     assert "article { max-width: 1200px;" in default_html
+
+
+def test_position_token_keeps_sentences_and_renders_inline_markdown():
+    body = markdown_render.render_body("{{pos:intro}{**重点**位置}}")
+    assert "<strong>重点</strong>位置" in body
+    assert 'class="category-pos-target"' in body
+    assert 'data-pos-target="intro"' in body
+    assert body.count("intro") == 1
+
+
+def test_call_token_renders_the_name_and_escapes_attributes():
+    body = markdown_render.render_body('{{call pos: a"b}}')
+    assert 'class="category-pos-call"' in body
+    assert 'data-pos-call="a&quot;b"' in body
+    assert ">a&quot;b</span>" in body
+
+
+def test_render_document_exposes_position_navigation_history():
+    html = markdown_render.render_document("{{pos:a}{x}} {{call pos: a}}")
+    assert "category-pos-nav" in html
+    assert "category-pos-back" in html
+    assert "category-pos-forward" in html
+    assert "Alt+←" in html
+    assert "window.__categoryPosBack" in html
+    assert "window.__categoryPosForward" in html
+    assert "is-highlighted" in html
+
+
+def test_malformed_position_tokens_are_left_alone():
+    text = "{{pos:a}{unclosed"
+    assert "{{pos:a}{unclosed" in markdown_render.render_body(text)

@@ -306,6 +306,66 @@ def _restore_file_refs(
     return _FILE_REF_RE.sub(repl, body)
 
 
+_POSITION_OR_CALL_RE = re.compile(
+    r"\{\{\s*(?:"
+    r"pos\s*:\s*(?P<pos_name>[^\s{}]+)\s*\}\{(?P<sentences>[^{}\n]*)"
+    r"|call\s+pos\s*:\s*(?P<call_name>[^\s{}]+)"
+    r")\s*\}\}"
+)
+_POSITION_MARKER = "CATEGORYPOSITION{}TOKEN"
+_POSITION_CLOSE_MARKER = "CATEGORYPOSITIONEND{}TOKEN"
+_CALL_MARKER = "CATEGORYCALL{}TOKEN"
+
+
+def _extract_position_tokens(text: str) -> tuple[str, list[str], list[str]]:
+    """Replace position/call tokens with plain markers.
+
+    The sentences are left in the document so markdown-it can render them
+    normally; the markers are converted to HTML after the Markdown pass.  This
+    keeps inline formatting and avoids feeding raw HTML to markdown-it.
+    """
+    positions: list[str] = []
+    calls: list[str] = []
+
+    def repl(match: re.Match[str]) -> str:
+        name = match.group("pos_name")
+        if name is not None:
+            index = len(positions)
+            positions.append(name)
+            sentences = match.group("sentences") or ""
+            return (
+                _POSITION_MARKER.format(index)
+                + sentences
+                + _POSITION_CLOSE_MARKER.format(index)
+            )
+        call_name = match.group("call_name")
+        index = len(calls)
+        calls.append(call_name or "")
+        return _CALL_MARKER.format(index)
+
+    return _POSITION_OR_CALL_RE.sub(repl, text), positions, calls
+
+
+def _restore_position_tokens(
+    body: str, positions: list[str], calls: list[str]
+) -> str:
+    for index, name in enumerate(positions):
+        safe_name = html.escape(name, quote=True)
+        body = body.replace(
+            _POSITION_MARKER.format(index),
+            f'<span class="category-pos-target" data-pos-target="{safe_name}">',
+        )
+        body = body.replace(_POSITION_CLOSE_MARKER.format(index), "</span>")
+    for index, name in enumerate(calls):
+        safe_name = html.escape(name, quote=True)
+        body = body.replace(
+            _CALL_MARKER.format(index),
+            '<span class="category-pos-call" role="link" tabindex="0" '
+            f'data-pos-call="{safe_name}">{safe_name}</span>',
+        )
+    return body
+
+
 def has_math(text: str) -> bool:
     return bool(_MATH_RE.search(text))
 
@@ -319,11 +379,13 @@ def render_body(
     pending_media: set[int] | None = None,
 ) -> str:
     protected, maths = _extract_math(text)
+    protected, positions, calls = _extract_position_tokens(protected)
     body = _MD.render(protected)
     body = _restore_embeds(
         _restore_math(body, maths), embeds, options_by_id, media_url, pending_media
     )
-    return _restore_file_refs(body, file_refs)
+    body = _restore_file_refs(body, file_refs)
+    return _restore_position_tokens(body, positions, calls)
 
 
 def split_blocks(text: str) -> list[str] | None:
@@ -675,6 +737,133 @@ def preview_font_px(font_size: int | None = None) -> float:
     return round(PREVIEW_FONT_BASE_PX * size / PREVIEW_FONT_SETTING_DEFAULT, 2)
 
 
+_POSITION_STYLES = """
+.category-pos-call { color: #7b3fa0; cursor: pointer; border-bottom: 1px dashed #b58acb;
+                     padding: 0 1px; }
+.category-pos-call:hover { background: #f4e9fa; }
+.category-pos-call:focus { outline: 2px solid #b58acb; outline-offset: 1px; }
+.category-pos-target.is-highlighted { background: #fff0a8; border-radius: 2px;
+    box-shadow: 0 0 0 2px #f2dc72; transition: background .18s, box-shadow .18s; }
+.category-pos-nav { position: fixed; top: 10px; right: 14px; z-index: 30;
+    display: inline-flex; gap: 4px; padding: 4px; border: 1px solid #d8d8d8;
+    border-radius: 7px; background: #ffffffdd; box-shadow: 0 2px 7px #0001; }
+.category-pos-nav[hidden] { display: none; }
+.category-pos-nav button { border: 1px solid #c9c9c9; border-radius: 4px; min-width: 26px;
+    height: 24px; padding: 0 5px; background: #fff; color: #555; cursor: pointer;
+    font-size: 14px; line-height: 1; }
+.category-pos-nav button:hover:not(:disabled) { background: #f1f1f1; }
+.category-pos-nav button:disabled { opacity: .35; cursor: default; }
+"""
+
+_POSITION_SCRIPT = """
+(function () {
+  var names = [];
+  var index = -1;
+  var nav = document.getElementById('category-pos-nav');
+  var backButton = document.getElementById('category-pos-back');
+  var forwardButton = document.getElementById('category-pos-forward');
+  if (!nav || !backButton || !forwardButton) { return; }
+
+  function targetFor(name) {
+    var nodes = document.querySelectorAll('[data-pos-target]');
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].getAttribute('data-pos-target') === name) { return nodes[i]; }
+    }
+    return null;
+  }
+
+  function ensureScrollRoom(target) {
+    var current = window.pageYOffset || document.documentElement.scrollTop || 0;
+    var top = target.getBoundingClientRect().top + current;
+    var maxScroll = document.documentElement.scrollHeight - window.innerHeight;
+    if (top > maxScroll) {
+      var extra = top - maxScroll + 12;
+      var padding = parseFloat(window.getComputedStyle(document.body).paddingBottom) || 0;
+      document.body.style.paddingBottom = (padding + extra) + 'px';
+    }
+    return top;
+  }
+
+  function paint(name) {
+    var target = targetFor(name);
+    if (!target) { return; }
+    var article = document.querySelector('article');
+    if (article) { article.classList.add('has-pos-targets'); }
+    document.querySelectorAll('.category-pos-target.is-highlighted').forEach(function (old) {
+      old.classList.remove('is-highlighted');
+    });
+    target.classList.add('is-highlighted');
+    var top = ensureScrollRoom(target) - 10;
+    window.scrollTo(0, Math.max(0, top));
+  }
+
+  function updateButtons() {
+    nav.hidden = names.length === 0;
+    backButton.disabled = index <= 0;
+    forwardButton.disabled = index < 0 || index >= names.length - 1;
+  }
+
+  function jump(name, remember) {
+    var target = targetFor(name);
+    if (!target) { return; }
+    if (remember) {
+      if (index < 0 || names[index] !== name) {
+        names = names.slice(0, index + 1);
+        names.push(name);
+        if (names.length > 100) { names.shift(); }
+        index = names.length - 1;
+      }
+    }
+    paint(name);
+    updateButtons();
+  }
+
+  function go(delta) {
+    var next = index + delta;
+    if (next < 0 || next >= names.length) { return; }
+    index = next;
+    paint(names[index]);
+    updateButtons();
+  }
+
+  window.__categoryPosBack = function () { go(-1); };
+  window.__categoryPosForward = function () { go(1); };
+  backButton.addEventListener('click', function () { go(-1); });
+  forwardButton.addEventListener('click', function () { go(1); });
+
+  document.addEventListener('click', function (event) {
+    var node = event.target;
+    var call = node && node.closest ? node.closest('[data-pos-call]') : null;
+    if (!call) { return; }
+    event.preventDefault();
+    event.stopPropagation();
+    jump(call.getAttribute('data-pos-call'), true);
+  }, true);
+
+  document.addEventListener('keydown', function (event) {
+    if (event.altKey && event.key === 'ArrowLeft') {
+      event.preventDefault();
+      go(-1);
+      return;
+    }
+    if (event.altKey && event.key === 'ArrowRight') {
+      event.preventDefault();
+      go(1);
+      return;
+    }
+    var node = event.target;
+    var call = node && node.closest ? node.closest('[data-pos-call]') : null;
+    if (call && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      jump(call.getAttribute('data-pos-call'), true);
+    }
+  });
+
+  updateButtons();
+})();
+"""
+
+
 def render_document(
     text: str,
     embeds: Mapping[int, Embed] | None = None,
@@ -699,6 +888,11 @@ def render_document(
     math_css = _inline_katex_css() if math else ""
     math_js = _inline_katex_js() if math else ""
     preview_px = preview_font_px(font_size)
+    pos_class = (
+        ' class="has-pos-targets"'
+        if 'class="category-pos-target"' in body
+        else ""
+    )
     return f"""<!doctype html>
 <html><head><meta charset="utf-8">
 <style>{math_css}</style>
@@ -708,6 +902,7 @@ body {{ margin: 0; padding: 22px 28px; font-family: system-ui, "Noto Sans CJK SC
         font-size: {preview_px:g}px; line-height: 1.65; color: #1d1d1d; background: #ffffff; }}
 article {{ max-width: 1200px; margin: 0 auto; }}
 article > * {{ content-visibility: auto; contain-intrinsic-size: auto 140px; }}
+article.has-pos-targets > * {{ content-visibility: visible; }}
 h1, h2, h3, h4 {{ line-height: 1.25; margin: 1.2em 0 0.55em; }}
 h1 {{ font-size: 1.75em; border-bottom: 1px solid #dcdcdc; padding-bottom: .25em; }}
 h2 {{ font-size: 1.4em; }}
@@ -790,8 +985,13 @@ a {{ color: #2767b1; }}
 .math-display {{ display: block; margin: 0.7em 0; overflow-x: auto; }}
 .math-inline {{ display: inline-block; }}
 {_pygments_css()}
+{_POSITION_STYLES}
 </style></head>
-<body><article>{body}</article>
+<body><article{pos_class}>{body}</article>
+<div class="category-pos-nav" id="category-pos-nav" hidden>
+  <button type="button" id="category-pos-back" aria-label="上一个跳转" title="上一个跳转 (Alt+←)">←</button>
+  <button type="button" id="category-pos-forward" aria-label="下一个跳转" title="下一个跳转 (Alt+→)">→</button>
+</div>
 <script>{math_js}</script>
 <script>
 window.__categorySetFontSize = function (px) {{
@@ -844,6 +1044,7 @@ window.__multaeInitPreview = function () {{
 }};
 </script>
 <script>{_EMBED_SCRIPT}</script>
+<script>{_POSITION_SCRIPT}</script>
 <script>
 window.__multaeInitFileCards = function () {{
   document.querySelectorAll('.category-file-card').forEach(function (card) {{
