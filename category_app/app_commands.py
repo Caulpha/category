@@ -19,12 +19,6 @@ from . import diagnostics
 class CommandsMixin:
     """Command and shortcut actions for :class:`category_app.app.Window`."""
 
-    # These keys only change modifier state.  Consuming them at the window's
-    # capture controller keeps GTK's input-method filter in text widgets from
-    # treating a bare Ctrl press as an input-method shortcut.  Ctrl+C and the
-    # like still arrive as separate key events with CONTROL_MASK set.
-    _BARE_MODIFIER_KEYS = frozenset((Gdk.KEY_Control_L, Gdk.KEY_Control_R))
-
     def _shortcut_matches(self, action: str, keyval: int, state: int) -> bool:
         shortcuts = self.config.data.get("shortcuts", {})
         raw = shortcuts.get(action) if isinstance(shortcuts, dict) else None
@@ -250,8 +244,6 @@ class CommandsMixin:
 
 
     def _on_app_shortcut(self, _controller, keyval: int, _keycode: int, state: int) -> bool:
-        if keyval in self._BARE_MODIFIER_KEYS:
-            return True
         if keyval == Gdk.KEY_Escape and self.result_batch.mode:
             self._exit_result_batch_mode()
             return True
@@ -271,9 +263,6 @@ class CommandsMixin:
                 return True
         return False
 
-
-    def _on_app_shortcut_release(self, _controller, keyval: int, _keycode: int, _state: int) -> bool:
-        return keyval in self._BARE_MODIFIER_KEYS
 
 
     def _run_shortcut(self, action: str) -> None:
