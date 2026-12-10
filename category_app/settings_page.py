@@ -21,6 +21,7 @@ from . import (  # noqa: E402
     backup as backup_mod,
     config as cfg,
     db,
+    mask as mask_mod,
     history,
     operations,
     semantic,
@@ -174,6 +175,63 @@ class SettingsPageMixin:
         font_row.append(font_spin)
         font_row.append(Gtk.Label(label="pt", xalign=0))
         box.append(font_row)
+
+        mask_head = Gtk.Label(label="Mask 模式", xalign=0)
+        mask_head.add_css_class("heading")
+        box.append(mask_head)
+        mask_default_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        mask_default_row.append(Gtk.Label(label="新标签页默认开启", xalign=0))
+        mask_default_switch = Gtk.Switch()
+        mask_default_switch.set_active(draft.mask_default_enabled)
+        mask_default_switch.set_halign(Gtk.Align.START)
+        mask_default_switch.set_tooltip_text(
+            "只决定新打开的标签页；每个标签页打开后保留自己的开关状态"
+        )
+        mask_default_row.append(mask_default_switch)
+        box.append(mask_default_row)
+
+        mask_color_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        mask_color_row.append(Gtk.Label(label="色块颜色", xalign=0))
+        mask_color_button = Gtk.ColorButton()
+        mask_color_button.set_rgba(self._graph_color_rgba(draft.mask_color))
+        mask_color_button.set_use_alpha(False)
+        mask_color_button.set_tooltip_text("遮罩使用不透明纯色；建议接近编辑器背景")
+        mask_color_row.append(mask_color_button)
+        box.append(mask_color_row)
+
+        mask_mode_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        mask_mode_row.append(Gtk.Label(label="窗口方向", xalign=0))
+        mask_mode_labels = [
+            mask_mod.MASK_MODE_LABELS[mode] for mode in mask_mod.MASK_MODES
+        ]
+        mask_mode = Gtk.DropDown.new_from_strings(mask_mode_labels)
+        try:
+            mask_mode.set_selected(mask_mod.MASK_MODES.index(draft.mask_mode))
+        except ValueError:
+            mask_mode.set_selected(0)
+        mask_mode.set_tooltip_text("向上、向下或围绕光标居中")
+        mask_mode_row.append(mask_mode)
+        box.append(mask_mode_row)
+
+        mask_window_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        mask_window_row.append(Gtk.Label(label="窗口大小", xalign=0))
+        mask_window_spin = Gtk.SpinButton.new_with_range(
+            mask_mod.MASK_WINDOW_MIN, mask_mod.MASK_WINDOW_MAX, 1
+        )
+        mask_window_spin.set_value(draft.mask_window)
+        mask_window_spin.set_tooltip_text(
+            "光标行之外保留的行数；居中模式向两侧各扩展一半"
+        )
+        mask_window_row.append(mask_window_spin)
+        mask_window_row.append(Gtk.Label(label="行", xalign=0))
+        box.append(mask_window_row)
+        mask_hint = Gtk.Label(
+            label="遮罩只改变显示，不会修改正文；光标行始终在窗口内。",
+            xalign=0,
+        )
+        mask_hint.add_css_class("dim-label")
+        mask_hint.set_wrap(True)
+        box.append(mask_hint)
 
         recent_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         recent_row.append(Gtk.Label(label="最近输入高亮", xalign=0))
@@ -677,6 +735,12 @@ class SettingsPageMixin:
             draft.vim_clipboard = clipboard_switch.get_active()
             draft.new_file_format = format_entry.get_text()
             draft.font_size = int(font_spin.get_value())
+            draft.mask_default_enabled = mask_default_switch.get_active()
+            draft.mask_color = self._graph_color_hex(mask_color_button.get_rgba())
+            selected_mode = int(mask_mode.get_selected())
+            if 0 <= selected_mode < len(mask_mod.MASK_MODES):
+                draft.mask_mode = mask_mod.MASK_MODES[selected_mode]
+            draft.mask_window = int(mask_window_spin.get_value())
             multae_cfg = draft.data.setdefault("multae", {})
             multae_cfg["recent_highlight_count"] = int(recent_count.get_value())
             multae_cfg["recent_highlight_mode"] = (
@@ -702,8 +766,16 @@ class SettingsPageMixin:
                 if editor is not None and getattr(editor, "vim", None) is not None:
                     editor.vim.clipboard = bool(draft.vim_clipboard)
                 view = tab.get("multae")
-                if view is not None and getattr(view, "_vim", None) is not None:
-                    view._vim.clipboard = bool(draft.vim_clipboard)
+                if view is not None:
+                    if getattr(view, "_vim", None) is not None:
+                        view._vim.clipboard = bool(draft.vim_clipboard)
+                    apply_mask = getattr(view, "apply_mask_settings", None)
+                    if callable(apply_mask):
+                        apply_mask()
+                if editor is not None:
+                    apply_mask = getattr(editor, "apply_mask_settings", None)
+                    if callable(apply_mask):
+                        apply_mask()
             self._apply_font_size()
             self.semantic_state.backoff_until = 0.0
             self.semantic_state.last_error = ""

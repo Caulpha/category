@@ -10,6 +10,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("GtkSource", "5")
 from gi.repository import Gdk, Gtk, GtkSource, Pango  # noqa: E402
 
+from .editor_mask import MaskOverlay  # noqa: E402
 from .multae_preview import MultaePreview  # noqa: E402
 from .vim import VimEngine  # noqa: E402
 from . import diagnostics
@@ -97,7 +98,21 @@ class MultaeEditorMixin:
         scroller.set_child(view)
         scroller.set_vexpand(True)
         scroller.set_min_content_width(360)
-        panel.append(scroller)
+        try:
+            mask_color = self.app.config.mask_color
+            mask_mode = self.app.config.mask_mode
+            mask_window = self.app.config.mask_window
+        except Exception:
+            mask_color, mask_mode, mask_window = "#3f3f46", "center", 6
+        self._mask_overlay = MaskOverlay(
+            scroller,
+            view,
+            color=mask_color,
+            mode=mask_mode,
+            window=mask_window,
+            enabled=self._mask_enabled,
+        )
+        panel.append(self._mask_overlay)
 
         buffer.connect("changed", self._on_body_changed)
         buffer.connect("notify::cursor-position", self._on_cursor_moved)
@@ -197,6 +212,28 @@ class MultaeEditorMixin:
         finally:
             self._renaming_title = False
 
+
+    def _on_mask_toggled(self, button) -> None:
+        self._mask_enabled = bool(button.get_active())
+        if self._mask_overlay is not None:
+            self._mask_overlay.set_enabled(self._mask_enabled)
+        if self._mask_enabled and not self._editor_expanded:
+            self._toggle_editor_expanded()
+
+    def apply_mask_settings(self) -> None:
+        """Pick up colour/mode/window changes without changing this tab's switch."""
+        if self._mask_overlay is None:
+            return
+        try:
+            self._mask_overlay.set_settings(
+                color=self.app.config.mask_color,
+                mode=self.app.config.mask_mode,
+                window=self.app.config.mask_window,
+            )
+        except Exception as exc:
+            diagnostics.report_exception(
+                "MultaeEditorMixin.apply_mask_settings", exc, level="warning"
+            )
 
     def _toggle_editor_expanded(self) -> None:
         """Show the editor beside the preview, or fold it away."""

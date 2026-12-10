@@ -23,6 +23,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource, WebKit  # noqa: E402
 
 from . import markdown_render, vim  # noqa: E402
 from . import diagnostics
+from .editor_mask import MaskOverlay  # noqa: E402
 from .special_tokens import CATEGORY_REF_RE, apply_token_tags  # noqa: E402
 
 CSS = """
@@ -58,6 +59,10 @@ class CarpeEditor(Gtk.Box):
         self._draft_timer: int | None = None
         self._preview_timer: int | None = None
         self._split_position = 420
+        try:
+            self._mask_enabled = bool(app.config.mask_default_enabled)
+        except Exception:
+            self._mask_enabled = False
         self._saved_text = ""
         self._read_file()
         self._build()
@@ -140,6 +145,21 @@ class CarpeEditor(Gtk.Box):
         source_scroller.set_vexpand(True)
         source_scroller.set_min_content_width(320)
         self.source_scroller = source_scroller
+        try:
+            mask_color = self.app.config.mask_color
+            mask_mode = self.app.config.mask_mode
+            mask_window = self.app.config.mask_window
+        except Exception:
+            mask_color, mask_mode, mask_window = "#3f3f46", "center", 6
+        self.mask_overlay = MaskOverlay(
+            source_scroller,
+            self.view,
+            color=mask_color,
+            mode=mask_mode,
+            window=mask_window,
+            enabled=self._mask_enabled,
+        )
+        self.source_pane = self.mask_overlay
 
         self.preview = WebKit.WebView()
         self.preview.set_hexpand(True)
@@ -164,7 +184,7 @@ class CarpeEditor(Gtk.Box):
 
         self.split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         self.split.set_wide_handle(False)
-        self.split.set_start_child(source_scroller)
+        self.split.set_start_child(self.source_pane)
         self.split.set_end_child(preview_scroller)
         self.split.set_resize_start_child(True)
         self.split.set_resize_end_child(False)
@@ -186,6 +206,11 @@ class CarpeEditor(Gtk.Box):
         spacer = Gtk.Box()
         spacer.set_hexpand(True)
         toolbar.append(spacer)
+        self.mask_button = Gtk.ToggleButton(label="mask")
+        self.mask_button.set_active(self._mask_enabled)
+        self.mask_button.set_tooltip_text("遮住光标窗口以外的行（不改变内容）")
+        self.mask_button.connect("toggled", self._on_mask_toggled)
+        toolbar.append(self.mask_button)
         self.expand_button = Gtk.Button(label="展开编辑")
         self.expand_button.set_tooltip_text("显示 Markdown 原文")
         self.expand_button.connect("clicked", lambda _b: self._toggle_source())
@@ -202,7 +227,7 @@ class CarpeEditor(Gtk.Box):
 
         # Reading is the common case: start with the source pane folded away
         # and let the reader reveal it only when they want to edit.
-        self.source_scroller.set_visible(False)
+        self.source_pane.set_visible(False)
 
         self.banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.banner.add_css_class("draft-banner")
@@ -357,13 +382,32 @@ class CarpeEditor(Gtk.Box):
             GLib.source_remove(self._preview_timer)
         self._preview_timer = GLib.timeout_add(250, self._update_preview)
 
+    def _on_mask_toggled(self, button) -> None:
+        self._mask_enabled = bool(button.get_active())
+        self.mask_overlay.set_enabled(self._mask_enabled)
+        if self._mask_enabled and not self.source_pane.get_visible():
+            self._toggle_source()
+
+    def apply_mask_settings(self) -> None:
+        """Pick up colour/mode/window changes without changing this tab's switch."""
+        try:
+            self.mask_overlay.set_settings(
+                color=self.app.config.mask_color,
+                mode=self.app.config.mask_mode,
+                window=self.app.config.mask_window,
+            )
+        except Exception as exc:
+            diagnostics.report_exception(
+                "CarpeEditor.apply_mask_settings", exc, level="warning"
+            )
+
     def _toggle_source(self) -> None:
-        visible = not self.source_scroller.get_visible()
+        visible = not self.source_pane.get_visible()
         if not visible:
             self._remember_split()
         if not visible and not self.preview_scroller.get_visible():
             self.preview_scroller.set_visible(True)
-        self.source_scroller.set_visible(visible)
+        self.source_pane.set_visible(visible)
         self._apply_pane_state(focus_source=visible)
 
     def _toggle_preview(self) -> None:
@@ -371,21 +415,21 @@ class CarpeEditor(Gtk.Box):
         if not visible:
             self._remember_split()
         focus_source = False
-        if not visible and not self.source_scroller.get_visible():
-            self.source_scroller.set_visible(True)
+        if not visible and not self.source_pane.get_visible():
+            self.source_pane.set_visible(True)
             focus_source = True
         self.preview_scroller.set_visible(visible)
         self._apply_pane_state(focus_source=focus_source)
 
     def _remember_split(self) -> None:
-        if not self.source_scroller.get_visible() or not self.preview_scroller.get_visible():
+        if not self.source_pane.get_visible() or not self.preview_scroller.get_visible():
             return
         position = self.split.get_position()
         if position > 0:
             self._split_position = position
 
     def _apply_pane_state(self, *, focus_source: bool = False) -> None:
-        source = self.source_scroller.get_visible()
+        source = self.source_pane.get_visible()
         preview = self.preview_scroller.get_visible()
         if source and preview:
             self.split.set_position(self._split_position)

@@ -51,6 +51,36 @@ def test_invalid_new_file_format_falls_back_to_md(tmp_path: Path) -> None:
     assert loaded.new_file_format == "md"
 
 
+def test_mask_settings_defaults_and_normalization(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    config = Config(path)
+    assert config.mask_default_enabled is False
+    assert config.mask_color == "#3f3f46"
+    assert config.mask_mode == "center"
+    assert config.mask_window == 6
+
+    config.mask_default_enabled = True
+    config.mask_color = "#ABCDEF"
+    config.mask_mode = "down"
+    config.mask_window = 999
+    config.save()
+
+    loaded = Config(path)
+    assert loaded.mask_default_enabled is True
+    assert loaded.mask_color == "#abcdef"
+    assert loaded.mask_mode == "down"
+    assert loaded.mask_window == 50
+
+    loaded.data["editor"]["mask_color"] = "red"
+    loaded.data["editor"]["mask_mode"] = "sideways"
+    loaded.data["editor"]["mask_window"] = "bad"
+    loaded.save()
+    normalized = Config(path)
+    assert normalized.mask_color == "#3f3f46"
+    assert normalized.mask_mode == "center"
+    assert normalized.mask_window == 6
+
+
 def test_vim_clipboard_defaults_off_and_round_trips(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     config = Config(path)

@@ -321,6 +321,12 @@ class MultaeView(
         self._status: Gtk.Label | None = None
         self._text_view: GtkSource.View | None = None
         self._source_buffer: GtkSource.Buffer | None = None
+        self._mask_overlay = None
+        self._mask_button: Gtk.ToggleButton | None = None
+        try:
+            self._mask_enabled = bool(self.app.config.mask_default_enabled)
+        except Exception:
+            self._mask_enabled = False
 
         if self.path.is_file() and self.path.stat().st_size == 0:
             try:
@@ -374,6 +380,11 @@ class MultaeView(
         )
         self._auto_check.connect("toggled", self._on_auto_preview_toggled)
         bar.append(self._auto_check)
+        self._mask_button = Gtk.ToggleButton(label="mask")
+        self._mask_button.set_active(self._mask_enabled)
+        self._mask_button.set_tooltip_text("遮住光标窗口以外的行（不改变内容）")
+        self._mask_button.connect("toggled", self._on_mask_toggled)
+        bar.append(self._mask_button)
         self._refresh_button = Gtk.Button()
         self._refresh_button.set_icon_name("view-refresh-symbolic")
         self._refresh_button.set_tooltip_text("刷新预览")

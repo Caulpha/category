@@ -18,6 +18,14 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from .mask import (
+    MASK_COLOR_DEFAULT,
+    MASK_DEFAULT_ENABLED,
+    MASK_MODE_DEFAULT,
+    MASK_WINDOW_DEFAULT,
+    normalize_mask_mode,
+    normalize_mask_window,
+)
 from .paths import config_dir
 
 TOP_K_MIN = 5
@@ -86,6 +94,10 @@ def _defaults() -> dict[str, Any]:
             "vim_mode": False,
             "vim_clipboard": False,
             "new_file_format": NEW_FILE_FORMAT_DEFAULT,
+            "mask_default_enabled": MASK_DEFAULT_ENABLED,
+            "mask_color": MASK_COLOR_DEFAULT,
+            "mask_mode": MASK_MODE_DEFAULT,
+            "mask_window": MASK_WINDOW_DEFAULT,
         },
         "multae": {
             "auto_preview": False,
@@ -163,6 +175,7 @@ def _clamp_int(value: Any, low: int, high: int, default: int) -> int:
 _MIME_RE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*")
 _TYPE_RE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]*")
 _EXT_RE = re.compile(r"[a-z0-9][a-z0-9._+-]*")
+_HEX_COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}")
 
 
 def normalize_opener_key(raw: str) -> str:
@@ -304,6 +317,19 @@ class Config:
             raw_format = NEW_FILE_FORMAT_DEFAULT
         raw_format = raw_format.strip().lower().lstrip(".")
         editor["new_file_format"] = raw_format if _EXT_RE.fullmatch(raw_format) else NEW_FILE_FORMAT_DEFAULT
+        editor["mask_default_enabled"] = bool(
+            editor.get("mask_default_enabled", MASK_DEFAULT_ENABLED)
+        )
+        raw_color = editor.get("mask_color", MASK_COLOR_DEFAULT)
+        if not isinstance(raw_color, str) or not _HEX_COLOR_RE.fullmatch(raw_color.strip()):
+            raw_color = MASK_COLOR_DEFAULT
+        editor["mask_color"] = raw_color.strip().lower()
+        editor["mask_mode"] = normalize_mask_mode(
+            editor.get("mask_mode", MASK_MODE_DEFAULT)
+        )
+        editor["mask_window"] = normalize_mask_window(
+            editor.get("mask_window", MASK_WINDOW_DEFAULT)
+        )
 
         plugins = self.data.setdefault("plugins", {})
         if not isinstance(plugins, dict):
@@ -671,6 +697,41 @@ class Config:
         self.data["editor"]["new_file_format"] = (
             raw if _EXT_RE.fullmatch(raw) else NEW_FILE_FORMAT_DEFAULT
         )
+
+    @property
+    def mask_default_enabled(self) -> bool:
+        return bool(self.data["editor"].get("mask_default_enabled", False))
+
+    @mask_default_enabled.setter
+    def mask_default_enabled(self, value: bool) -> None:
+        self.data["editor"]["mask_default_enabled"] = bool(value)
+
+    @property
+    def mask_color(self) -> str:
+        return str(self.data["editor"].get("mask_color", MASK_COLOR_DEFAULT))
+
+    @mask_color.setter
+    def mask_color(self, value: str) -> None:
+        raw = str(value).strip().lower()
+        self.data["editor"]["mask_color"] = (
+            raw if _HEX_COLOR_RE.fullmatch(raw) else MASK_COLOR_DEFAULT
+        )
+
+    @property
+    def mask_mode(self) -> str:
+        return normalize_mask_mode(self.data["editor"].get("mask_mode"))
+
+    @mask_mode.setter
+    def mask_mode(self, value: str) -> None:
+        self.data["editor"]["mask_mode"] = normalize_mask_mode(value)
+
+    @property
+    def mask_window(self) -> int:
+        return normalize_mask_window(self.data["editor"].get("mask_window"))
+
+    @mask_window.setter
+    def mask_window(self, value: int) -> None:
+        self.data["editor"]["mask_window"] = normalize_mask_window(value)
 
     @property
     def font_size(self) -> int:
