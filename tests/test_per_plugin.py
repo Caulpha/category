@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import sys
-import urllib.request
 from pathlib import Path
 
 import pytest
@@ -159,47 +158,64 @@ def test_broken_existing_data_is_not_overwritten(
     assert broken.read_text(encoding="utf-8") == "{broken"
 
 
-def test_server_serves_the_web_app_and_its_data(
+def test_store_roundtrip_and_diary(tmp_path: Path) -> None:
+    from category_per.model import Model
+    from category_per.store import Store
+
+    home = tmp_path / "home"
+    store = Store(home)
+    model = Model(store.load())
+    model.add_item({"action": "写测试", "kind": "day", "value": "2026-12-15"})
+    assert store.save(model.data)
+
+    file_store = Store(home)
+    loaded = file_store.load()
+    assert [item["action"] for item in loaded["items"]] == ["写测试"]
+    file_store.write_diary("2026-12-15", "今天的事")
+    assert file_store.read_diary("2026-12-15") == "今天的事"
+    assert file_store.diary_days() == ["2026-12-15"]
+
+
+def test_migration_does_not_scan_a_source_checkout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from category_per.runtime import PerServer
+    from category_per import migration
 
-    source = _source_per(tmp_path)
-    tasks = tmp_path / "tasks.json"
-    _source_tasks(tasks)
+    fake_module = tmp_path / "category" / "plugins" / "per_board" / "category_per" / "migration.py"
+    fake_module.parent.mkdir(parents=True)
+    _write_json(
+        tmp_path / "per" / "data.json",
+        {"version": 1, "availability": {"weekly": {}, "overrides": {}}, "items": []},
+    )
+    monkeypatch.setattr(migration, "__file__", str(fake_module))
+    for key in ("CATEGORY_PER_IMPORT", "PER_HOME", "SIMPLE_TODO_DATA"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+
     home = tmp_path / "home"
-    monkeypatch.setenv("CATEGORY_PER_IMPORT", str(source))
-    monkeypatch.setenv("SIMPLE_TODO_DATA", str(tasks))
-    server = PerServer(home=home)
-    server.start()
-    try:
-        with urllib.request.urlopen(server.url) as response:
-            assert response.status == 200
-            assert b"per" in response.read().lower()
-        with urllib.request.urlopen(server.url + "api/ping") as response:
-            ping = json.load(response)
-        assert ping["app"] == "per"
-        assert ping["auth"] is False
-        assert ping["port"] == server.port
+    report = migration.migrate_once(home)
+    assert report["seeded_from"] == ""
+    assert report["simple_imported"] == 0
+    assert not (home / "data.json").exists()
 
-        with urllib.request.urlopen(server.url + "api/data") as response:
-            data = json.load(response)
-        assert [item["id"] for item in data["items"]] == ["p1", "s1", "s2"]
 
-        changed = {"version": 1, "availability": {"weekly": {}, "overrides": {}}, "items": []}
-        request = urllib.request.Request(
-            server.url + "api/data",
-            data=json.dumps(changed).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="PUT",
-        )
-        with urllib.request.urlopen(request) as response:
-            assert response.status == 200
-        saved = json.loads((home / "data.json").read_text(encoding="utf-8"))
-        assert saved["items"] == []
-    finally:
-        server.stop()
-    assert server.port is None
+def test_reading_is_scheduled_as_a_week_item() -> None:
+    from category_per.model import Model, blank_data
+
+    model = Model(blank_data())
+    added = model.schedule_reading("p1", "x1", "读 X", "2026-W51")
+    assert added is not None
+    assert added["kind"] == "week"
+    assert added["value"] == "2026-W51"
+    assert added["ref"] == "reading:p1/x1"
+    assert model.schedule_reading("p1", "x1", "读 X", "2026-W51") is None
+
+
+def test_native_page_defers_font_size_to_the_application() -> None:
+    from category_per import ui
+
+    assert "font-size" not in ui._CSS
+    assert "font:" not in ui._CSS
 
 
 def test_plugin_registers_the_per_page() -> None:

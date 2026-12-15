@@ -1,4 +1,4 @@
-"""Category plugin wiring the complete per planner into a page."""
+"""Category plugin wiring the native per planner into a page."""
 
 from .plugin import activate, deactivate
 

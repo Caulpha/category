@@ -16,6 +16,3 @@ per = "category_per"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["category_per*"]
-
-[tool.setuptools.package-data]
-category_per = ["web/*"]

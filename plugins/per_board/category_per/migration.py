@@ -1,9 +1,10 @@
 """First-run data import for the full per plugin.
 
 The plugin owns its copy of per's ``data.json``.  On the first page build it
-seeds that copy from the adjacent standalone per project (when present) and
+can seed that copy from an explicitly configured legacy data location and
 merges the old Simple Todo tasks.  The source files are read-only: both the
-original per data and the old tasks.json stay untouched.
+original per data and the old tasks.json stay untouched.  The native plugin
+never imports from a source checkout at runtime.
 """
 
 from __future__ import annotations
@@ -108,14 +109,6 @@ def _legacy_candidates() -> list[Path]:
     base = os.environ.get("XDG_DATA_HOME")
     root = Path(base).expanduser() if base else Path.home() / ".local" / "share"
     add(root / "per" / "data.json")
-
-    # In the source checkout Category sits next to per under the same parent
-    # (caulpha/category and caulpha/per).  Installing the plugin elsewhere
-    # simply means this candidate does not exist.
-    package = Path(__file__).resolve().parent
-    ancestors = [package, *list(package.parents)[:8]]
-    for ancestor in ancestors:
-        add(ancestor / "per" / "data.json")
 
     return [path for path in candidates if path.is_file()]
 
