@@ -162,6 +162,10 @@ class Window(
         self._shortcut_controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         self._shortcut_controller.connect("key-pressed", self._on_app_shortcut)
         self.add_controller(self._shortcut_controller)
+        self._save_controller = Gtk.EventControllerKey()
+        self._save_controller.set_propagation_phase(Gtk.PropagationPhase.BUBBLE)
+        self._save_controller.connect("key-pressed", self._on_save_shortcut)
+        self.add_controller(self._save_controller)
         self.connect("close-request", self._on_close)
         self.refresh()
 

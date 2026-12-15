@@ -1215,13 +1215,14 @@ class MultaeView(
             self._remove_recent(self._recent_marks[0])
 
     def _on_key(self, _controller, keyval, _keycode, state) -> bool:
-        if self._busy:
-            return True
         ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
         alt = bool(state & Gdk.ModifierType.ALT_MASK)
         name = Gdk.keyval_name(keyval) or ""
         if ctrl and name.lower() == "s":
-            self._save_text()
+            # Let the input method see the full Ctrl+S combination; the window
+            # save controller handles saving in its bubble phase.
+            return False
+        if self._busy:
             return True
         if ctrl and name.lower() == "v" and not alt:
             self._paste_clipboard()

@@ -243,6 +243,22 @@ class CommandsMixin:
         self.status.set_text(f"字体大小：{size}")
 
 
+    def _on_save_shortcut(self, _controller, keyval: int, _keycode: int, state: int) -> bool:
+        """Save after the focused editor's input method has seen Ctrl+S.
+
+        This handler is installed on the window in the bubble phase.  Editors
+        let Ctrl+S pass through their capture controllers, so the input method
+        receives a full combination rather than a lone Ctrl press and does not
+        switch the input method.
+        """
+
+        if not (state & Gdk.ModifierType.CONTROL_MASK):
+            return False
+        if keyval not in (Gdk.KEY_s, Gdk.KEY_S):
+            return False
+        self._save_current()
+        return True
+
     def _on_app_shortcut(self, _controller, keyval: int, _keycode: int, state: int) -> bool:
         if keyval == Gdk.KEY_Escape and self.result_batch.mode:
             self._exit_result_batch_mode()

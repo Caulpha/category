@@ -311,8 +311,9 @@ class CarpeEditor(Gtk.Box):
         alt = bool(state & Gdk.ModifierType.ALT_MASK)
         name = Gdk.keyval_name(keyval) or ""
         if ctrl and name.lower() == "s":
-            self.save()
-            return True
+            # Let the input method see the full Ctrl+S combination; the window
+            # save controller handles saving in its bubble phase.
+            return False
         if self.vim is None:
             return False
         if name in ("Escape", "Return", "BackSpace", "Delete", "Tab"):

@@ -54,3 +54,35 @@ def test_control_shortcuts_are_still_consumed() -> None:
         None, Gdk.KEY_e, 0, Gdk.ModifierType.CONTROL_MASK
     ) is True
     assert window.executed == ["toggle_editor"]
+
+
+def test_save_shortcut_runs_after_the_input_method() -> None:
+    window = _Window()
+    saved: list[bool] = []
+    window._save_current = lambda: saved.append(True)  # type: ignore[method-assign]
+
+    assert window._on_save_shortcut(
+        None, Gdk.KEY_s, 0, Gdk.ModifierType.CONTROL_MASK
+    ) is True
+    assert saved == [True]
+    assert window._on_save_shortcut(None, Gdk.KEY_s, 0, 0) is False
+    assert saved == [True]
+
+
+def test_editors_leave_ctrl_s_for_the_window_bubble_handler() -> None:
+    from category_app.editor import CarpeEditor
+    from category_app.multae_view import MultaeView
+
+    saved: list[str] = []
+    editor = CarpeEditor.__new__(CarpeEditor)
+    editor.vim = None
+    editor.save = lambda: saved.append("carpe")  # type: ignore[method-assign]
+    assert editor._on_key(None, Gdk.KEY_s, 0, Gdk.ModifierType.CONTROL_MASK) is False
+    assert saved == []
+
+    view = MultaeView.__new__(MultaeView)
+    view._busy = False
+    view._vim = None
+    view._save_text = lambda: saved.append("multae")  # type: ignore[method-assign]
+    assert view._on_key(None, Gdk.KEY_s, 0, Gdk.ModifierType.CONTROL_MASK) is False
+    assert saved == []
