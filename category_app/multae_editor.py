@@ -10,9 +10,11 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("GtkSource", "5")
 from gi.repository import Gdk, Gtk, GtkSource, Pango  # noqa: E402
 
+from .editor_assist import EditorAssist  # noqa: E402
 from .editor_mask import MaskOverlay  # noqa: E402
 from .multae_preview import MultaePreview  # noqa: E402
 from .vim import VimEngine  # noqa: E402
+from .vim_constants import INSERT  # noqa: E402
 from . import diagnostics
 
 
@@ -128,7 +130,22 @@ class MultaeEditorMixin:
                 clipboard=bool(getattr(self.app.config, "vim_clipboard", False)),
             )
             self._update_vim_status()
+        self._assist = EditorAssist(
+            view,
+            buffer,
+            lambda: self.app.config,
+            typing_allowed=self._assist_typing_allowed,
+        )
         return panel
+
+    def _assist_typing_allowed(self) -> bool:
+        vim = getattr(self, "_vim", None)
+        return vim is None or vim.mode == INSERT
+
+    def apply_editor_assist_settings(self) -> None:
+        assist = getattr(self, "_assist", None)
+        if assist is not None:
+            assist.apply_settings()
 
 
     def _reset_title_entry(self) -> None:

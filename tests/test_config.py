@@ -255,3 +255,40 @@ def test_recent_files_can_be_removed_and_cleared(tmp_path):
     assert config.recent_files() == []
     config.save()
     assert Config(path).recent_files() == []
+
+
+def test_quick_input_settings_defaults_and_normalization(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    config = Config(path)
+    assert config.quick_input_enabled is True
+    assert config.quick_input_key == "Tab"
+    assert config.quick_input_items == []
+    assert config.auto_pair_enabled is True
+
+    config.quick_input_enabled = False
+    config.quick_input_key = "ctrl+j"
+    config.quick_input_items = [
+        {"from": "sig", "to": "signature"},
+        {"from": "SIG", "to": "shadowed"},
+        {"from": "", "to": "ignored"},
+    ]
+    config.auto_pair_enabled = False
+    config.save()
+
+    loaded = Config(path)
+    assert loaded.quick_input_enabled is False
+    assert loaded.quick_input_key == "ctrl+j"
+    assert loaded.quick_input_items == [{"from": "sig", "to": "signature"}]
+    assert loaded.auto_pair_enabled is False
+
+    loaded.data["editor"]["quick_input_key"] = 123
+    loaded.data["editor"]["quick_input_items"] = "not-a-list"
+    loaded.data["editor"]["quick_input_enabled"] = 0
+    loaded.data["editor"]["auto_pair_enabled"] = 0
+    loaded.save()
+
+    normalised = Config(path)
+    assert normalised.quick_input_key == "Tab"
+    assert normalised.quick_input_items == []
+    assert normalised.quick_input_enabled is False
+    assert normalised.auto_pair_enabled is False

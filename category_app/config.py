@@ -18,6 +18,13 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from .editor_input import (
+    AUTO_PAIR_ENABLED_DEFAULT,
+    QUICK_INPUT_DEFAULT_KEY,
+    QUICK_INPUT_ENABLED_DEFAULT,
+    normalize_quick_input_items,
+    normalize_quick_input_key,
+)
 from .mask import (
     MASK_COLOR_DEFAULT,
     MASK_DEFAULT_ENABLED,
@@ -98,6 +105,10 @@ def _defaults() -> dict[str, Any]:
             "mask_color": MASK_COLOR_DEFAULT,
             "mask_mode": MASK_MODE_DEFAULT,
             "mask_window": MASK_WINDOW_DEFAULT,
+            "quick_input_enabled": QUICK_INPUT_ENABLED_DEFAULT,
+            "quick_input_key": QUICK_INPUT_DEFAULT_KEY,
+            "quick_input_items": [],
+            "auto_pair_enabled": AUTO_PAIR_ENABLED_DEFAULT,
         },
         "multae": {
             "auto_preview": False,
@@ -329,6 +340,18 @@ class Config:
         )
         editor["mask_window"] = normalize_mask_window(
             editor.get("mask_window", MASK_WINDOW_DEFAULT)
+        )
+        editor["quick_input_enabled"] = bool(
+            editor.get("quick_input_enabled", QUICK_INPUT_ENABLED_DEFAULT)
+        )
+        editor["quick_input_key"] = normalize_quick_input_key(
+            editor.get("quick_input_key", QUICK_INPUT_DEFAULT_KEY)
+        )
+        editor["quick_input_items"] = normalize_quick_input_items(
+            editor.get("quick_input_items", [])
+        )
+        editor["auto_pair_enabled"] = bool(
+            editor.get("auto_pair_enabled", AUTO_PAIR_ENABLED_DEFAULT)
         )
 
         plugins = self.data.setdefault("plugins", {})
@@ -764,6 +787,42 @@ class Config:
     @mask_window.setter
     def mask_window(self, value: int) -> None:
         self.data["editor"]["mask_window"] = normalize_mask_window(value)
+
+    @property
+    def quick_input_enabled(self) -> bool:
+        return bool(self.data["editor"].get("quick_input_enabled", True))
+
+    @quick_input_enabled.setter
+    def quick_input_enabled(self, value: bool) -> None:
+        self.data["editor"]["quick_input_enabled"] = bool(value)
+
+    @property
+    def quick_input_key(self) -> str:
+        return normalize_quick_input_key(
+            self.data["editor"].get("quick_input_key", QUICK_INPUT_DEFAULT_KEY)
+        )
+
+    @quick_input_key.setter
+    def quick_input_key(self, value: str) -> None:
+        self.data["editor"]["quick_input_key"] = normalize_quick_input_key(value)
+
+    @property
+    def quick_input_items(self) -> list[dict[str, str]]:
+        return normalize_quick_input_items(
+            self.data["editor"].get("quick_input_items", [])
+        )
+
+    @quick_input_items.setter
+    def quick_input_items(self, value: list[dict[str, str]]) -> None:
+        self.data["editor"]["quick_input_items"] = normalize_quick_input_items(value)
+
+    @property
+    def auto_pair_enabled(self) -> bool:
+        return bool(self.data["editor"].get("auto_pair_enabled", True))
+
+    @auto_pair_enabled.setter
+    def auto_pair_enabled(self, value: bool) -> None:
+        self.data["editor"]["auto_pair_enabled"] = bool(value)
 
     @property
     def font_size(self) -> int:

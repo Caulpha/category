@@ -28,7 +28,7 @@ from . import (  # noqa: E402
     service,
 )
 from .search_model import SearchTree  # noqa: E402
-from . import diagnostics
+from . import diagnostics, editor_input
 
 _DEFAULT_GRAPH_HIGHLIGHT = "#8b5cf6"
 _GRAPH_COLOR_PALETTE = ("#8b5cf6", "#0891b2", "#ea580c", "#16a34a", "#db2777")
@@ -232,6 +232,97 @@ class SettingsPageMixin:
         mask_hint.add_css_class("dim-label")
         mask_hint.set_wrap(True)
         box.append(mask_hint)
+
+        quick_head = Gtk.Label(label="快捷输入", xalign=0)
+        quick_head.add_css_class("heading")
+        box.append(quick_head)
+
+        quick_enabled_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        quick_enabled_row.append(Gtk.Label(label="启用快捷输入", xalign=0))
+        quick_input_switch = Gtk.Switch()
+        quick_input_switch.set_active(bool(draft.quick_input_enabled))
+        quick_input_switch.set_halign(Gtk.Align.START)
+        quick_enabled_row.append(quick_input_switch)
+        box.append(quick_enabled_row)
+
+        quick_key_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        quick_key_row.append(Gtk.Label(label="候选确认键", xalign=0))
+        quick_key_entry = Gtk.Entry()
+        quick_key_entry.set_text(draft.quick_input_key)
+        quick_key_entry.set_width_chars(16)
+        quick_key_entry.set_tooltip_text(
+            "默认 Tab；支持 Ctrl+J、<Control>j 等组合键。候选存在时该键不会插入字面输入"
+        )
+        quick_key_row.append(quick_key_entry)
+        quick_key_row.append(Gtk.Label(label="默认 Tab", xalign=0))
+        box.append(quick_key_row)
+
+        quick_hint = Gtk.Label(
+            label="输入缩写时显示候选；确认后原子替换。候选存在时确认键会被消费。",
+            xalign=0,
+        )
+        quick_hint.add_css_class("dim-label")
+        quick_hint.set_wrap(True)
+        box.append(quick_hint)
+
+        quick_rows_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        quick_rows: list[tuple[Gtk.Box, Gtk.Entry, Gtk.Entry]] = []
+
+        def add_quick_row(source: str = "", target: str = "") -> None:
+            row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            row_box.append(Gtk.Label(label="缩写", xalign=0))
+            source_entry = Gtk.Entry()
+            source_entry.set_width_chars(14)
+            source_entry.set_text(source)
+            source_entry.set_placeholder_text("例如 sig")
+            row_box.append(source_entry)
+            arrow = Gtk.Label(label="→", xalign=0)
+            row_box.append(arrow)
+            target_entry = Gtk.Entry()
+            target_entry.set_hexpand(True)
+            target_entry.set_text(target)
+            target_entry.set_placeholder_text("展开后的文本")
+            row_box.append(target_entry)
+            remove = Gtk.Button(label="删除")
+            remove.add_css_class("flat")
+            remove.set_tooltip_text("移除这一条快捷输入")
+            row_box.append(remove)
+            quick_rows_box.append(row_box)
+            entry_pair = (row_box, source_entry, target_entry)
+            quick_rows.append(entry_pair)
+
+            def remove_row(_button, pair=entry_pair) -> None:
+                box_widget, _source, _target = pair
+                parent = box_widget.get_parent()
+                if parent is not None:
+                    parent.remove(box_widget)
+                try:
+                    quick_rows.remove(pair)
+                except ValueError:
+                    pass
+
+            remove.connect("clicked", remove_row)
+
+        for quick_item in draft.quick_input_items:
+            add_quick_row(
+                str(quick_item.get("from", "")), str(quick_item.get("to", ""))
+            )
+        box.append(quick_rows_box)
+        add_quick_row_button = Gtk.Button(label="添加快捷输入")
+        add_quick_row_button.set_halign(Gtk.Align.START)
+        add_quick_row_button.connect("clicked", lambda _b: add_quick_row())
+        box.append(add_quick_row_button)
+
+        pair_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        pair_row.append(Gtk.Label(label="自动补全引号与括号", xalign=0))
+        auto_pair_switch = Gtk.Switch()
+        auto_pair_switch.set_active(bool(draft.auto_pair_enabled))
+        auto_pair_switch.set_halign(Gtk.Align.START)
+        auto_pair_switch.set_tooltip_text(
+            "输入引号或左括号时自动补全并配对；输入闭合符号时跳过已存在的字符"
+        )
+        pair_row.append(auto_pair_switch)
+        box.append(pair_row)
 
         recent_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         recent_row.append(Gtk.Label(label="最近输入高亮", xalign=0))
@@ -717,6 +808,27 @@ class SettingsPageMixin:
                 if normalized:
                     seen_shortcuts[normalized] = action
                 draft.data.setdefault("shortcuts", {})[action] = normalized
+            quick_items: list[dict[str, str]] = []
+            quick_seen: set[str] = set()
+            for _row_box, source_entry, target_entry in quick_rows:
+                source = source_entry.get_text().strip()
+                if not source:
+                    continue
+                folded = source.casefold()
+                if folded in quick_seen:
+                    self._error(f"快捷输入缩写重复：{source}")
+                    return
+                quick_seen.add(folded)
+                quick_items.append(
+                    {"from": source, "to": target_entry.get_text()}
+                )
+            quick_key = self._normalize_quick_key_input(quick_key_entry.get_text())
+            if quick_key is None:
+                self._error(
+                    f"确认键无效：{quick_key_entry.get_text().strip() or '（空）'}；"
+                    "使用 Tab、Return 或 Ctrl+J 等非单字符快捷键"
+                )
+                return
             draft.graph_highlight_colors = [
                 self._graph_color_hex(button.get_rgba()) for button in color_buttons
             ]
@@ -741,6 +853,10 @@ class SettingsPageMixin:
             if 0 <= selected_mode < len(mask_mod.MASK_MODES):
                 draft.mask_mode = mask_mod.MASK_MODES[selected_mode]
             draft.mask_window = int(mask_window_spin.get_value())
+            draft.quick_input_enabled = quick_input_switch.get_active()
+            draft.quick_input_key = quick_key
+            draft.quick_input_items = quick_items
+            draft.auto_pair_enabled = auto_pair_switch.get_active()
             multae_cfg = draft.data.setdefault("multae", {})
             multae_cfg["recent_highlight_count"] = int(recent_count.get_value())
             multae_cfg["recent_highlight_mode"] = (
@@ -776,6 +892,17 @@ class SettingsPageMixin:
                     apply_mask = getattr(editor, "apply_mask_settings", None)
                     if callable(apply_mask):
                         apply_mask()
+                    apply_assist = getattr(
+                        editor, "apply_editor_assist_settings", None
+                    )
+                    if callable(apply_assist):
+                        apply_assist()
+                if view is not None:
+                    apply_assist = getattr(
+                        view, "apply_editor_assist_settings", None
+                    )
+                    if callable(apply_assist):
+                        apply_assist()
             self._apply_font_size()
             self.semantic_state.backoff_until = 0.0
             self.semantic_state.last_error = ""
@@ -1053,6 +1180,43 @@ class SettingsPageMixin:
             row.append(reset)
             body.append(row)
         return body, entries
+
+    def _normalize_quick_key_input(self, raw: str) -> str | None:
+        """Validate the quick-input confirm key (bare Tab/Return are allowed)."""
+        text = (raw or "").strip()
+        if not text:
+            return editor_input.QUICK_INPUT_DEFAULT_KEY
+        valid, key, mods = Gtk.accelerator_parse(text)
+        if valid and key:
+            name = Gdk.keyval_name(key) or ""
+            if mods or len(name) > 1:
+                return Gtk.accelerator_name(key, Gdk.ModifierType(mods))
+            return None
+        parts = [part.strip() for part in text.split("+") if part.strip()]
+        if not parts:
+            return None
+        key_token = parts[-1]
+        mods = 0
+        for part in parts[:-1]:
+            lowered = part.lower()
+            if lowered in ("ctrl", "control"):
+                mods |= Gdk.ModifierType.CONTROL_MASK
+            elif lowered == "shift":
+                mods |= Gdk.ModifierType.SHIFT_MASK
+            elif lowered in ("alt", "mod1"):
+                mods |= Gdk.ModifierType.ALT_MASK
+            elif lowered in ("super", "meta", "win"):
+                mods |= Gdk.ModifierType.SUPER_MASK
+            else:
+                return None
+        canonical_key = editor_input.normalize_quick_input_key(key_token)
+        valid, key, parsed_mods = Gtk.accelerator_parse(canonical_key)
+        if not valid or not key or parsed_mods:
+            return None
+        name = Gdk.keyval_name(key) or ""
+        if mods == 0 and len(name) <= 1:
+            return None
+        return Gtk.accelerator_name(key, Gdk.ModifierType(mods))
 
     def _normalize_shortcut_input(self, raw: str) -> str | None:
         """Accept friendly ``Ctrl+E`` as well as GTK ``<Control>e`` syntax."""

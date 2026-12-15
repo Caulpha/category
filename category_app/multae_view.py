@@ -299,6 +299,7 @@ class MultaeView(
         except Exception as exc:
             diagnostics.report_exception("MultaeView.__init__", exc, level="warning")
         self._vim: VimEngine | None = None
+        self._assist = None
         self._vim_status: Gtk.Label | None = None
         self._monitor: Gio.FileMonitor | None = None
         self._monitor_timer: int | None = None
@@ -1226,6 +1227,9 @@ class MultaeView(
             return True
         if ctrl and name.lower() == "v" and not alt:
             self._paste_clipboard()
+            return True
+        assist = getattr(self, "_assist", None)
+        if assist is not None and assist.handle_key(keyval, state):
             return True
         if self._vim is None:
             return False

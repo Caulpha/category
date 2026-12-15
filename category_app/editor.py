@@ -22,6 +22,7 @@ gi.require_version("WebKit", "6.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource, WebKit  # noqa: E402
 
 from . import markdown_render, vim  # noqa: E402
+from .editor_assist import EditorAssist  # noqa: E402
 from . import diagnostics
 from .editor_mask import MaskOverlay  # noqa: E402
 from .special_tokens import CATEGORY_REF_RE, apply_token_tags  # noqa: E402
@@ -276,6 +277,12 @@ class CarpeEditor(Gtk.Box):
         self.buffer.connect("mark-set", lambda *_a: self._update_status())
         self.buffer.connect("notify::modified", lambda *_a: self._update_status())
         self._setup_keys()
+        self._assist = EditorAssist(
+            self.view,
+            self.buffer,
+            lambda: self.app.config,
+            typing_allowed=self._assist_typing_allowed,
+        )
         # 工具栏在顶部、状态栏在底部；split 占满剩余空间。
         for child in (self.split, toolbar, self.banner, status, self.command_bar):
             self.remove(child)
@@ -306,6 +313,14 @@ class CarpeEditor(Gtk.Box):
         else:
             self.mode_label.set_text("普通编辑")
 
+    def _assist_typing_allowed(self) -> bool:
+        return self.vim is None or self.vim.mode == vim.INSERT
+
+    def apply_editor_assist_settings(self) -> None:
+        assist = getattr(self, "_assist", None)
+        if assist is not None:
+            assist.apply_settings()
+
     def _on_key(self, _controller, keyval, _keycode, state) -> bool:
         ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
         alt = bool(state & Gdk.ModifierType.ALT_MASK)
@@ -314,6 +329,9 @@ class CarpeEditor(Gtk.Box):
             # Let the input method see the full Ctrl+S combination; the window
             # save controller handles saving in its bubble phase.
             return False
+        assist = getattr(self, "_assist", None)
+        if assist is not None and assist.handle_key(keyval, state):
+            return True
         if self.vim is None:
             return False
         if name in ("Escape", "Return", "BackSpace", "Delete", "Tab"):
