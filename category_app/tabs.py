@@ -264,11 +264,76 @@ class TabsMixin:
             built = self._tag_page(tag_id)
             page, side = built if isinstance(built, tuple) else (built, None)
             return title, page, side
+        if kind == "root":
+            from .graph_view import GraphView
+
+            page = GraphView(on_activate=self._activate_graph_node, config=self.config)
+            return "关系图", page, None
+        if kind in {"editor", "multae"}:
+            from pathlib import Path
+
+            target = Path(str(spec["path"]))
+            if kind == "editor":
+                from .editor import CarpeEditor
+
+                page = CarpeEditor(self, target)
+                return page.tab_title(), page, None
+            from .multae_view import MultaeView
+
+            page = MultaeView(
+                self,
+                target,
+                plugin_actions=self._plugin_manager.multae_actions.all(),
+            )
+            return page.tab_title(), page, self._multae_detail_side(page)
         title = str(spec.get("title") or spec.get("path") or "文件")
         return title, self._plain_page(
             title,
             ["未登记", f"路径：{spec.get('path', '')}", "这个文件还没有进入数据库。"],
         ), None
+
+    def _spec_refresh(self, spec: dict[str, Any], page: Gtk.Widget):
+        """Refresh callback appropriate for a reconstructed history page."""
+        if spec.get("kind") in {"editor", "multae"}:
+            return None
+        if spec.get("kind") == "root":
+            return getattr(page, "refresh", None)
+        return self._refresh_spec_tab
+
+    def _finish_spec_page(self, spec: dict[str, Any], page: Gtk.Widget) -> None:
+        """Attach page bookkeeping and load root contexts once mapped."""
+        kind = spec.get("kind")
+        if kind not in {"root", "editor", "multae"}:
+            return
+        tab = self.workspace.current()
+        if tab is None or tab.get("page") is not page:
+            return
+        if kind == "root":
+            tag_id = int(spec["id"])
+            source = str(spec.get("source") or "virtual")
+            page.set_root_context(tag_id, source)
+            tab["title"] = page.tab_title()
+            tab["graph_spec"] = {"kind": "root", "id": tag_id, "source": source}
+            self._refresh_tabbar()
+            return
+        target = str(spec["path"])
+        if kind == "editor":
+            tab["editor_path"] = target
+            tab["editor"] = page
+            page.on_title_changed = lambda title, p=target: self._set_editor_tab_title(p, title)
+            self._set_editor_tab_title(target, page.tab_title())
+            self._set_current_graph_spec(self._graph_spec_for_path(target))
+            return
+        tab["multae_path"] = target
+        tab["multae"] = page
+        page.on_title_changed = lambda title, p=page: self._set_multae_tab_title(p, title)
+        page.on_path_changed = lambda path, p=page: self._set_multae_tab_path(p, path)
+        self._set_multae_tab_title(page, page.tab_title())
+        side = self._multae_detail_side(page)
+        if side is not None:
+            tab["side"] = side
+        tab["graph_spec"] = self._multae_graph_spec(page)
+        self._refresh_graph()
 
     def _navigate_to(self, spec: dict[str, Any], new_tab: bool) -> None:
         if spec.get("kind") in {"file", "unregistered"}:
@@ -276,14 +341,28 @@ class TabsMixin:
         title, page, side = self._spec_page(spec)
         key = f"{spec.get('kind')}:{spec.get('id', spec.get('path', ''))}"
         if new_tab or self.workspace.current() is None:
+            before = self.workspace.tab_count()
             self._new_tab(
-                title, key, page, spec=spec, side=side, on_refresh=self._refresh_spec_tab
+                title,
+                key,
+                page,
+                spec=spec,
+                side=side,
+                on_refresh=self._spec_refresh(spec, page),
             )
+            if self.workspace.tab_count() == before:
+                return
         else:
             side = self._reuse_side(side)
             self._replace_current(
-                title, key, page, spec=spec, side=side, on_refresh=self._refresh_spec_tab
+                title,
+                key,
+                page,
+                spec=spec,
+                side=side,
+                on_refresh=self._spec_refresh(spec, page),
             )
+        self._finish_spec_page(spec, page)
 
     def _refresh_spec_tab(self) -> None:
         tab = self.workspace.current()
@@ -304,8 +383,9 @@ class TabsMixin:
             page,
             record=False,
             side=side,
-            on_refresh=self._refresh_spec_tab,
+            on_refresh=self._spec_refresh(spec, page),
         )
+        self._finish_spec_page(spec, page)
         self.status.set_text("已刷新当前标签页")
 
     def _refresh_current_tab(self) -> None:
@@ -353,6 +433,6 @@ class TabsMixin:
             page,
             record=False,
             side=side,
-            on_refresh=self._refresh_spec_tab,
+            on_refresh=self._spec_refresh(spec, page),
         )
-
+        self._finish_spec_page(spec, page)

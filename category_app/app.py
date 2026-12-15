@@ -292,21 +292,7 @@ class Window(
                 self._switch_tab(index)
                 self._set_current_graph_spec(self._graph_spec_for_path(target))
                 return
-        from .editor import CarpeEditor
-
-        page = CarpeEditor(self, Path(target))
-        before = self.workspace.tab_count()
-        self._new_tab(page.tab_title(), f"editor:{target}", page)
-        if self.workspace.tab_count() == before:
-            return
-        tab = self.workspace.current()
-        if tab is None:
-            return
-        tab["editor_path"] = target
-        tab["editor"] = page
-        page.on_title_changed = lambda title, p=target: self._set_editor_tab_title(p, title)
-        self._set_editor_tab_title(target, page.tab_title())
-        self._set_current_graph_spec(self._graph_spec_for_path(target))
+        self._navigate_to({"kind": "editor", "path": target}, new_tab=True)
 
     def _graph_spec_for_path(self, path: Path | str) -> dict[str, Any] | None:
         file_id = self.file_id_for_path(path)
@@ -359,31 +345,9 @@ class Window(
                 self._refresh_graph()
                 return
         try:
-            from .multae_view import MultaeView
-
-            page = MultaeView(
-                self,
-                Path(target),
-                plugin_actions=self._plugin_manager.multae_actions.all(),
-            )
+            self._navigate_to({"kind": "multae", "path": target}, new_tab=True)
         except Exception as exc:
             self._error(f"打开 .multae 失败：{exc}")
-            return
-        side = self._multae_detail_side(page)
-        before = self.workspace.tab_count()
-        self._new_tab(page.tab_title(), f"multae:{target}", page, side=side)
-        if self.workspace.tab_count() == before:
-            return
-        tab = self.workspace.current()
-        if tab is None:
-            return
-        tab["multae_path"] = target
-        tab["multae"] = page
-        page.on_title_changed = lambda title, page=page: self._set_multae_tab_title(page, title)
-        page.on_path_changed = lambda path, page=page: self._set_multae_tab_path(page, path)
-        self._set_multae_tab_title(page, page.tab_title())
-        tab["graph_spec"] = self._multae_graph_spec(page)
-        self._refresh_graph()
 
     def _set_multae_tab_title(self, page, title: str) -> None:
         for tab in self.workspace.tabs:

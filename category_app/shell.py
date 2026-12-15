@@ -495,7 +495,9 @@ class ShellMixin:
             "path": path,
             "mime": node.get("mime", ""),
         }
-        if path and self._open_quick_entry(entry):
+        if path and self._open_quick_entry(
+            entry, history_origin=self._current_graph_spec()
+        ):
             return
         if isinstance(file_id, int):
             self._open_file(file_id)
@@ -504,25 +506,8 @@ class ShellMixin:
         """Open a standalone graph tab for a virtual/graph directory root."""
         if source not in {"virtual", "graph"}:
             return
-        page = GraphView(on_activate=self._activate_graph_node, config=self.config)
-        before = len(self.workspace.tabs)
-        self._new_tab(
-            "关系图",
-            f"rootgraph:{source}:{tag_id}",
-            page,
-            on_refresh=page.refresh,
-        )
-        if len(self.workspace.tabs) == before:
-            return
-        # Load only after the page is in the stack; WebKit can drop the first
-        # HTML load if it happens before the new page is mapped.
-        page.set_root_context(int(tag_id), source)
-        tab = self.workspace.current()
-        if tab is not None:
-            tab["title"] = page.tab_title()
-        self._refresh_tabbar()
-        self._set_current_graph_spec(
-            {"kind": "root", "id": int(tag_id), "source": source}
+        self._navigate_to(
+            {"kind": "root", "id": int(tag_id), "source": source}, new_tab=True
         )
 
     def _set_current_graph_spec(self, spec: dict[str, Any] | None) -> None:

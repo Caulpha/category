@@ -604,7 +604,7 @@ class GraphView(Gtk.Box):
             f'<svg viewBox="{view_left:.1f} {view_top:.1f} {view_width:.1f} {view_height:.1f}" '
             'preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">',
             "<defs><marker id=\"arrow\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" "
-            "markerWidth=\"5\" markerHeight=\"5\" orient=\"auto-start-reverse\">"
+            "markerWidth=\"9\" markerHeight=\"9\" orient=\"auto-start-reverse\">"
             '<path d="M 0 0 L 10 5 L 0 10 z" fill="#8a8a8a"/></marker></defs>',
         ]
         pair_count: dict[tuple[str, str], int] = {}
@@ -832,7 +832,7 @@ class GraphView(Gtk.Box):
             "    const m=document.createElementNS('http://www.w3.org/2000/svg','marker');"
             "    m.setAttribute('id',id);m.setAttribute('viewBox','0 0 10 10');"
             "    m.setAttribute('refX','9');m.setAttribute('refY','5');"
-            "    m.setAttribute('markerWidth','5');m.setAttribute('markerHeight','5');"
+            "    m.setAttribute('markerWidth','9');m.setAttribute('markerHeight','9');"
             "    m.setAttribute('orient','auto-start-reverse');"
             "    const path=document.createElementNS('http://www.w3.org/2000/svg','path');"
             "    path.setAttribute('d','M 0 0 L 10 5 L 0 10 z');path.setAttribute('fill',color);"
@@ -1079,7 +1079,7 @@ class GraphView(Gtk.Box):
             for node in self._nodes
         )
         median = widths[len(widths) // 2] if widths else _LABEL_WRAP_WIDTH
-        return max(3.0 * median, 1.75 * median * math.sqrt(len(widths)))
+        return max(4.0 * median, 2.5 * median * math.sqrt(len(widths)))
 
     def _label_layout(
         self, circles: dict[str, tuple[float, float, float, bool]]

@@ -59,7 +59,12 @@ class ContentActionsMixin:
         return match.get("builtin") if match else None
 
 
-    def _open_quick_entry(self, entry: dict[str, Any]) -> bool:
+    def _open_quick_entry(
+        self,
+        entry: dict[str, Any],
+        *,
+        history_origin: dict[str, Any] | None = None,
+    ) -> bool:
         target = self._quick_target_for_entry(entry)
         if target is None:
             return False
@@ -72,7 +77,41 @@ class ContentActionsMixin:
             self._open_external(path, self._entry_mime(entry))
         else:
             return False
+        if history_origin is not None and target in {"carpe", "multae"}:
+            self._seed_quick_open_history(history_origin, target, path)
         return True
+
+    def _seed_quick_open_history(
+        self,
+        origin: dict[str, Any],
+        target: str,
+        path: Path,
+    ) -> None:
+        """Put the graph page behind a freshly quick-opened editor tab."""
+        tab = self.workspace.current()
+        if tab is None:
+            return
+        resolved = str(path.expanduser().resolve(strict=False))
+        if target == "carpe":
+            if tab.get("editor_path") != resolved:
+                return
+            spec = {"kind": "editor", "path": resolved}
+        else:
+            if tab.get("multae_path") != resolved:
+                return
+            spec = {"kind": "multae", "path": resolved}
+        history = tab.get("history") or []
+        if not history:
+            tab["history"] = [spec]
+            tab["hindex"] = 0
+            history = tab["history"]
+        # A graph click replaces the untracked initial entry with the graph
+        # origin plus the editor entry; history restored from disk already has
+        # its own chain and is left untouched.
+        if history == [spec]:
+            tab["history"] = [dict(origin), spec]
+            tab["hindex"] = 1
+            self._refresh_tabbar()
 
 
     def _open_content_entry(self, entry: dict[str, Any], new_tab: bool) -> None:
