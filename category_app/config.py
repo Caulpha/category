@@ -595,6 +595,34 @@ class Config:
             return []
         return [dict(item) for item in records if isinstance(item, dict)]
 
+    def remove_recent_file(self, path: Path | str) -> bool:
+        """Remove one path from the recent list.
+
+        Returns True when a record was removed.  The path is compared in the
+        same resolved form used by ``_validate`` so a row rendered from the
+        config always matches its stored record.
+        """
+        target = str(Path(path).expanduser().resolve(strict=False))
+        records = self.data.get("recent_files", [])
+        if not isinstance(records, list):
+            records = []
+        kept = [
+            item
+            for item in records
+            if not (isinstance(item, dict) and item.get("path") == target)
+        ]
+        if len(kept) == len(records):
+            return False
+        self.data["recent_files"] = kept
+        return True
+
+    def clear_recent_files(self) -> int:
+        """Drop every recent record, including rows for missing files."""
+        records = self.data.get("recent_files", [])
+        count = len(records) if isinstance(records, list) else 0
+        self.data["recent_files"] = []
+        return count
+
     # -- 实目录根 -----------------------------------------------------
     def add_real_root(self, path: Path | str) -> None:
         item = str(Path(path).expanduser().resolve())

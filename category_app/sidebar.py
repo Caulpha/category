@@ -97,6 +97,29 @@ class SidebarMixin:
             return
         self._schedule_recent_refresh()
 
+    def _remove_recent_file(self, path: str) -> None:
+        try:
+            removed = self.config.remove_recent_file(path)
+            if not removed:
+                return
+            self.config.save()
+        except Exception as exc:
+            diagnostics.report_exception("SidebarMixin._remove_recent_file", exc, level="warning")
+            return
+        self.refresh()
+        self.status.set_text(f"已从最近打开移除「{Path(path).name}」")
+
+    def _clear_recent_files(self) -> None:
+        try:
+            count = self.config.clear_recent_files()
+            if count:
+                self.config.save()
+        except Exception as exc:
+            diagnostics.report_exception("SidebarMixin._clear_recent_files", exc, level="warning")
+            return
+        self.refresh()
+        self.status.set_text("已清空最近打开" if count else "最近打开为空")
+
     def _remember_recent_spec(self, spec: dict[str, Any]) -> None:
         kind = spec.get("kind")
         if kind == "file":
@@ -203,7 +226,7 @@ class SidebarMixin:
         self._section_row("图目录", 0, "graph")
         if self.workspace.section_open.get("graph", True):
             self._render_graph_roots()
-        self._section_row("最近打开", 0, "recent")
+        self._section_row("最近打开", 0, "recent", on_clear=self._clear_recent_files)
         if self.workspace.section_open.get("recent", True):
             self._render_recent_files()
         return visible_roots

@@ -188,3 +188,50 @@ def test_recent_section_keeps_unregistered_files_clickable(tmp_path, monkeypatch
     assert entry["registered"] is False
     assert entry["file_id"] is None
     assert entry["path"] == str(present.resolve())
+
+
+class _StatusStub:
+    def __init__(self):
+        self.text = ""
+
+    def set_text(self, value):
+        self.text = value
+
+
+class _RemovableSidebar(sidebar.SidebarMixin):
+    def __init__(self, config):
+        self.config = config
+        self.status = _StatusStub()
+        self.refreshed = 0
+
+    def refresh(self, path=None):
+        self.refreshed += 1
+
+
+def test_recent_files_can_be_removed_and_cleared_from_sidebar(tmp_path):
+    from category_app.config import Config
+
+    config = Config(tmp_path / "config.json")
+    first = tmp_path / "first.md"
+    second = tmp_path / "second.md"
+    first.write_text("first", encoding="utf-8")
+    second.write_text("second", encoding="utf-8")
+    config.remember_recent_file(first, first.name, 1)
+    config.remember_recent_file(second, second.name, 2)
+    config.data["recent_files"].append(
+        {"path": str(tmp_path / "missing.md"), "name": "gone"}
+    )
+    owner = _RemovableSidebar(config)
+
+    owner._remove_recent_file(str(second))
+    assert [item["path"] for item in Config(tmp_path / "config.json").recent_files()] == [
+        str(first.resolve()),
+        str((tmp_path / "missing.md").resolve()),
+    ]
+    assert owner.status.text == "已从最近打开移除「second.md」"
+
+    owner._clear_recent_files()
+    assert config.recent_files() == []
+    assert Config(tmp_path / "config.json").recent_files() == []
+    assert owner.status.text == "已清空最近打开"
+    assert owner.refreshed == 2

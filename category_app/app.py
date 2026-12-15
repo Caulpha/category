@@ -182,7 +182,15 @@ class Window(
 
 
     # -- 标题栏 -------------------------------------------------------
-    def _section_row(self, text: str, depth: int, key: str | None = None, on_add=None, on_new=None) -> None:
+    def _section_row(
+        self,
+        text: str,
+        depth: int,
+        key: str | None = None,
+        on_add=None,
+        on_new=None,
+        on_clear=None,
+    ) -> None:
         ident = f"section:{key or text}"
         fingerprint = (
             text,
@@ -191,6 +199,7 @@ class Window(
             self.workspace.section_open.get(key, True) if key else None,
             on_new is not None,
             on_add is not None,
+            on_clear is not None,
         )
         row = self._take_row(ident, fingerprint)
         if row is not None:
@@ -213,6 +222,13 @@ class Window(
         label.add_css_class("heading")
         label.set_hexpand(True)
         box.append(label)
+        if on_clear is not None:
+            clear = Gtk.Button(label="清空")
+            clear.add_css_class("flat")
+            clear.set_tooltip_text("清空最近打开记录")
+            clear.set_can_focus(False)
+            clear.connect("clicked", lambda _b, fn=on_clear: fn())
+            box.append(clear)
         if on_new is not None:
             new = Gtk.Button(icon_name="folder-new-symbolic")
             new.add_css_class("flat")

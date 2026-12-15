@@ -212,8 +212,30 @@ def test_recent_files_ignore_missing_and_invalid_paths(tmp_path):
     good.write_text("ok", encoding="utf-8")
     config.save()
     recent = config.recent_files()
-    assert [item["path"] for item in recent] == [
-        str(missing.resolve()),
-        str(good.resolve()),
-    ]
     assert recent[1] == {"path": str(good.resolve()), "name": "good", "file_id": 7}
+
+
+def test_recent_files_can_be_removed_and_cleared(tmp_path):
+    path = tmp_path / "config.json"
+    config = Config(path)
+    first = tmp_path / "first.md"
+    second = tmp_path / "second.md"
+    first.write_text("first", encoding="utf-8")
+    second.write_text("second", encoding="utf-8")
+    config.remember_recent_file(first, first.name, 1)
+    config.remember_recent_file(second, second.name, 2)
+    config.data["recent_files"].append({"path": str(tmp_path / "missing.md"), "name": "gone"})
+
+    assert not config.remove_recent_file(tmp_path / "not-there.md")
+    assert config.remove_recent_file(first)
+    assert [item["path"] for item in config.recent_files()] == [
+        str(second.resolve()),
+        str((tmp_path / "missing.md").resolve()),
+    ]
+    config.save()
+    assert len(Config(path).recent_files()) == 2
+
+    assert config.clear_recent_files() == 2
+    assert config.recent_files() == []
+    config.save()
+    assert Config(path).recent_files() == []

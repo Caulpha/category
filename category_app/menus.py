@@ -40,6 +40,8 @@ class MenusMixin:
         box.set_margin_top(6); box.set_margin_bottom(6)
         box.set_margin_start(6); box.set_margin_end(6)
         items: list[tuple[str, Any]] = []
+        if entry.get("kind") == "recent":
+            items.append(("从最近打开移除", lambda: self._remove_recent_file(entry["path"])))
         if entry.get("kind") == "gtag":
             items += [
                 ("查看该标签", lambda: self._open_tag(entry["tag_id"])),
