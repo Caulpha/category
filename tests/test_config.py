@@ -32,8 +32,10 @@ def test_new_file_format_and_font_size_are_normalized(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     config = Config(path)
     config.new_file_format = ".MULTAE"
-    config.font_size = 999
+    config.font_size = 30
     assert config.new_file_format == "multae"
+    assert config.font_size == 30
+    config.font_size = 999
     assert config.font_size == FONT_SIZE_MAX
     config.save()
 

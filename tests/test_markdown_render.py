@@ -8,6 +8,9 @@ def test_preview_font_px_matches_default_setting():
     assert markdown_render.preview_font_px(20) == 23.08
     assert markdown_render.preview_font_px(8) == 9.23
     assert markdown_render.preview_font_px(24) == 27.69
+    assert markdown_render.preview_font_px(30) == 34.62
+    assert markdown_render.preview_font_px(48) == 55.38
+    assert markdown_render.preview_font_px(999) == 55.38
 
 
 def test_render_document_applies_font_size_and_exposes_live_setter():

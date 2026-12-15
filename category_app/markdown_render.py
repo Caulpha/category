@@ -24,6 +24,7 @@ except Exception:  # pragma: no cover - Pygments 缺失时退化为纯文本
 VENDOR = Path(__file__).resolve().parent / "vendor" / "katex"
 _ASSET_CACHE: dict[str, str] = {}
 
+from .config import FONT_SIZE_MAX, FONT_SIZE_MIN
 from .special_tokens import EMBED_RE as _EMBED_RE
 from .special_tokens import FILE_REF_RE as _FILE_REF_RE
 from .special_tokens import scan_special_tokens
@@ -873,7 +874,7 @@ def preview_font_px(font_size: int | None = None) -> float:
         size = int(font_size)
     except (TypeError, ValueError):
         size = PREVIEW_FONT_SETTING_DEFAULT
-    size = max(8, min(24, size))
+    size = max(FONT_SIZE_MIN, min(FONT_SIZE_MAX, size))
     return round(PREVIEW_FONT_BASE_PX * size / PREVIEW_FONT_SETTING_DEFAULT, 2)
 
 
