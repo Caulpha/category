@@ -65,6 +65,29 @@ def test_edited_body_only_changes_that_block() -> None:
     assert document.render() == SAMPLE.replace("beta body.", "BETA BODY.")
 
 
+def test_body_without_trailing_newline_is_separated_from_next_heading() -> None:
+    document = parse_blocks("# A\nbody\n# B\nnext\n")
+    first = document.blocks[0]
+    assert first.body == "body\n"
+    document.set_body(first, "body")
+    assert document.render() == "# A\nbody\n# B\nnext\n"
+    assert [block.title for block in parse_blocks(document.render()).blocks] == ["A", "B"]
+
+
+def test_nested_body_without_newline_is_separated_from_next_sibling() -> None:
+    document = parse_blocks("# A\n## B\nbody\n## C\nnext\n")
+    first_child = document.find_by_path((0, 0))
+    assert first_child is not None
+    document.set_body(first_child, "body")
+    assert document.render() == "# A\n## B\nbody\n## C\nnext\n"
+
+
+def test_last_body_without_newline_is_not_padded() -> None:
+    document = parse_blocks("# A\nbody")
+    document.set_body(document.blocks[0], "body")
+    assert document.render() == "# A\nbody"
+
+
 def test_edited_title_normalizes_only_that_heading() -> None:
     document = parse_blocks(SAMPLE)
     alpha = document.blocks[0]

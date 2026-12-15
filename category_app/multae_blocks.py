@@ -90,6 +90,7 @@ class BlockTree:
         if parts[0] and not parts[0].endswith("\n") and self.top:
             parts.append("\n")
         for block in self.top:
+            _ensure_block_separator(parts)
             _render_block(block, parts)
         return "".join(parts)
 
@@ -308,13 +309,19 @@ def parse_blocks(text: str) -> BlockTree:
     return BlockTree(source=text, preamble=preamble, top=top, blocks=blocks)
 
 
+def _ensure_block_separator(parts: list[str]) -> None:
+    """Keep the next heading on a fresh line after a body without a newline."""
+
+    if parts and parts[-1] and not parts[-1].endswith("\n"):
+        parts.append("\n")
+
+
 def _render_block(block: Block, parts: list[str]) -> None:
     level = max(1, min(MAX_LEVEL, int(block.level)))
     parts.append("#" * level + " " + block.title + "\n")
     parts.append(block.body)
-    if block.children and block.body and not block.body.endswith("\n"):
-        parts.append("\n")
     for child in block.children:
+        _ensure_block_separator(parts)
         _render_block(child, parts)
 
 
