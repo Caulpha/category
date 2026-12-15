@@ -15,6 +15,7 @@ from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 from .graph_view import GraphView  # noqa: E402
 from .page_side import PageSide  # noqa: E402
+from .webview_lifecycle import cleanup_widget_tree  # noqa: E402
 
 
 WINDOW_MIN_WIDTH = 1200
@@ -569,6 +570,7 @@ class ShellMixin:
         child = self.right_detail.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
+            cleanup_widget_tree(child)
             self.right_detail.remove(child)
             child = nxt
         if side is None:

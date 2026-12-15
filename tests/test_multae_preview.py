@@ -129,3 +129,44 @@ def test_heading_jump_requires_ready():
     controller.ready = True
     assert controller.jump_to_heading(0, "Title")
     assert "scrollIntoView" in views[0].scripts[-1]
+
+
+def test_replacement_disposes_the_previous_webview():
+    controller, container, views = make_preview()
+    controller.attach()
+    controller.ready = True
+    controller.set_text("old")
+    controller._render_body = lambda text: '<span data-tex="x"></span>'
+
+    old = controller.webview
+    controller.refresh()
+    pending = controller.pending
+    assert pending is not None
+    pending.emit_load_finished()
+
+    assert controller.webview is pending
+    assert old in views
+    assert getattr(old, "_category_webview_disposed", False)
+    assert old not in container.overlays
+    assert container.overlays == [pending]
+
+
+def test_destroy_disposes_current_and_pending_webviews():
+    controller, container, _views = make_preview()
+    controller.attach()
+    controller.ready = True
+    controller.set_text("old")
+    controller._render_body = lambda text: '<span data-tex="x"></span>'
+    controller.refresh()
+
+    current = controller.webview
+    pending = controller.pending
+    assert current is not None
+    assert pending is not None
+    controller.destroy()
+
+    assert controller.webview is None
+    assert controller.pending is None
+    assert container.overlays == []
+    assert getattr(current, "_category_webview_disposed", False)
+    assert getattr(pending, "_category_webview_disposed", False)

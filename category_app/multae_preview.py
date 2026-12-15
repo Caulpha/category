@@ -18,6 +18,7 @@ gi.require_version("WebKit", "6.0")
 from gi.repository import GLib, Gtk, WebKit  # noqa: E402
 
 from .markdown_render import has_math, preview_font_px  # noqa: E402
+from .webview_lifecycle import dispose_webview  # noqa: E402
 from . import diagnostics
 
 
@@ -102,6 +103,28 @@ class MultaePreview:
             GLib.source_remove(self.timer)
             self.timer = None
 
+    def _discard_view(self, view: WebKit.WebView | None) -> None:
+        if view is None:
+            return
+        attached = True
+        get_parent = getattr(view, "get_parent", None)
+        if callable(get_parent):
+            try:
+                attached = get_parent() is self.container
+            except Exception as exc:
+                diagnostics.report_exception(
+                    "MultaePreview.discard_view.parent", exc, level="debug"
+                )
+                attached = False
+        if attached:
+            try:
+                self.container.remove_overlay(view)
+            except Exception as exc:
+                diagnostics.report_exception(
+                    "MultaePreview.discard_view.remove_overlay", exc, level="debug"
+                )
+        dispose_webview(view)
+
     def _flush(self) -> bool:
         self.timer = None
         self.stale = False
@@ -126,8 +149,9 @@ class MultaePreview:
                 else:
                     return False
         if self.pending is not None:
-            self.container.remove_overlay(self.pending)
+            old_pending = self.pending
             self.pending = None
+            self._discard_view(old_pending)
         replacement = self._make_webview()
         replacement.set_opacity(0.0)
         replacement.set_can_target(False)
@@ -151,7 +175,7 @@ class MultaePreview:
         webview.set_can_target(True)
         self.ready = True
         if old is not None and old is not webview:
-            self.container.remove_overlay(old)
+            self._discard_view(old)
         self._on_ready()
 
     def _on_initial_loaded(self, _webview: WebKit.WebView, event) -> None:
@@ -211,4 +235,14 @@ class MultaePreview:
 
     def destroy(self) -> None:
         self._cancel_timer()
+        self.generation += 1
+        views = (self.webview, self.pending)
+        self.webview = None
         self.pending = None
+        self.ready = False
+        seen: set[int] = set()
+        for view in views:
+            if view is None or id(view) in seen:
+                continue
+            seen.add(id(view))
+            self._discard_view(view)

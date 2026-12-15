@@ -18,6 +18,7 @@ from gi.repository import Gtk  # noqa: E402
 
 from . import actions, db, operations, service  # noqa: E402
 from .page_side import PageSide  # noqa: E402
+from .webview_lifecycle import cleanup_widget_tree  # noqa: E402
 
 
 class PagesMixin:
@@ -445,6 +446,7 @@ class PagesMixin:
         child = box.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
+            cleanup_widget_tree(child)
             box.remove(child)
             child = nxt
 

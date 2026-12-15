@@ -23,6 +23,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource, WebKit  # noqa: E402
 
 from . import markdown_render, vim  # noqa: E402
 from .editor_assist import EditorAssist  # noqa: E402
+from .webview_lifecycle import dispose_webview  # noqa: E402
 from . import diagnostics
 from .editor_mask import MaskOverlay  # noqa: E402
 from .special_tokens import CATEGORY_REF_RE, apply_token_tags  # noqa: E402
@@ -59,6 +60,7 @@ class CarpeEditor(Gtk.Box):
         self.dirty = False
         self._draft_timer: int | None = None
         self._preview_timer: int | None = None
+        self._webview_cleaned = False
         self._split_position = 420
         try:
             self._mask_enabled = bool(app.config.mask_default_enabled)
@@ -481,6 +483,8 @@ class CarpeEditor(Gtk.Box):
 
     def _update_preview(self) -> bool:
         self._preview_timer = None
+        if self._webview_cleaned:
+            return False
         text = self._text()
         try:
             refs = self.app.file_refs_for_text(
@@ -495,6 +499,16 @@ class CarpeEditor(Gtk.Box):
         base = None
         self.preview.load_html(html, base)
         return False
+
+    def cleanup_webviews(self) -> None:
+        """Stop preview timers and release the WebView when this page leaves."""
+        self._webview_cleaned = True
+        for name in ("_draft_timer", "_preview_timer"):
+            timer = getattr(self, name)
+            if timer is not None:
+                GLib.source_remove(timer)
+                setattr(self, name, None)
+        dispose_webview(self.preview)
 
     def apply_preview_font_size(self, font_size: int | None = None) -> None:
         """Apply the configured size to an already-loaded Markdown preview."""

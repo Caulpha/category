@@ -17,6 +17,7 @@ from gi.repository import Gtk  # noqa: E402
 from . import db, service  # noqa: E402
 from .page_side import PageSide  # noqa: E402
 from .workspace import MAX_TABS  # noqa: E402
+from .webview_lifecycle import cleanup_widget_tree  # noqa: E402
 
 
 class TabsMixin:
@@ -91,6 +92,8 @@ class TabsMixin:
         for stale in ("editor", "editor_path", "multae", "multae_path"):
             tab.pop(stale, None)
         old = tab["page"]
+        if old is not page:
+            cleanup_widget_tree(old)
         name = self._unique_name()
         self.stack.add_named(page, name)
         if old.get_parent() is self.stack:
@@ -190,6 +193,7 @@ class TabsMixin:
         if tab is None:
             return
         page = tab["page"]
+        cleanup_widget_tree(page)
         if page.get_parent() is self.stack:
             self.stack.remove(page)
         current = self.workspace.current()

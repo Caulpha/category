@@ -22,6 +22,7 @@ from .multae_blocks import (
     parse_blocks,
 )
 from .multae_outline import MAX_LEVEL
+from .webview_lifecycle import cleanup_widget_tree, dispose_webview  # noqa: E402
 from . import diagnostics
 
 MAX_COMPARE_BLOCKS = 3
@@ -330,6 +331,7 @@ class _BlockCard(Gtk.Box):
             "点击选中该块；用「收起/展开预览」命令（默认 Ctrl+Q）在主编辑器中编辑当前块；拖动卡间分隔条调整宽度"
         )
         self._block = block
+        self.webview = None
 
         def select(*_args) -> None:
             if on_select is not None:
@@ -414,6 +416,7 @@ class _BlockCard(Gtk.Box):
                     None,
                 )
                 manager.add_script(script)
+            self.webview = view
             view.load_html(html, None)
             self.append(view)
         except Exception:
@@ -424,6 +427,10 @@ class _BlockCard(Gtk.Box):
             body.set_margin_start(4)
             body.set_margin_end(4)
             self.append(body)
+
+    def cleanup_webviews(self) -> None:
+        dispose_webview(self.webview)
+        self.webview = None
 
     def set_current(self, current: bool) -> None:
         if current:
@@ -516,6 +523,9 @@ class MultaeTreeView(Gtk.Box):
         split.set_shrink_start_child(False)
         self._split = split
         self.append(split)
+
+    def cleanup_webviews(self) -> None:
+        cleanup_widget_tree(self._cards)
 
     def set_text(self, text: str) -> None:
         document = parse_blocks(text)
@@ -891,6 +901,7 @@ class MultaeTreeView(Gtk.Box):
             old_positions = self._collect_split_positions(self._cards.get_first_child())
             if old_positions:
                 self._split_positions = old_positions
+        cleanup_widget_tree(self._cards)
         self._card_widgets = {}
         child = self._cards.get_first_child()
         while child is not None:

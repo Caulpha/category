@@ -31,6 +31,7 @@ from gi.repository import Gdk, GLib, Gtk, Pango, WebKit  # noqa: E402
 
 from . import db, service  # noqa: E402
 from . import diagnostics
+from .webview_lifecycle import dispose_webview  # noqa: E402
 
 _MAX_NODES = 24
 _MAX_EDGES = 60
@@ -106,6 +107,7 @@ def _new_webview() -> WebKit.WebView:
     global _PRIMARY_WEBVIEW
     if _PRIMARY_WEBVIEW is None:
         _PRIMARY_WEBVIEW = WebKit.WebView()
+        _PRIMARY_WEBVIEW._category_keep_webview = True
         return _PRIMARY_WEBVIEW
     try:
         return WebKit.WebView(related_view=_PRIMARY_WEBVIEW)
@@ -189,6 +191,9 @@ class GraphView(Gtk.Box):
         self._show_empty("当前页面没有关系图")
 
     # -- public API ----------------------------------------------------
+    def cleanup_webviews(self) -> None:
+        dispose_webview(self._webview)
+
     def _install_node_bridge(self) -> None:
         manager = self._webview.get_user_content_manager()
         manager.register_script_message_handler("graphNode")

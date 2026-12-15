@@ -46,6 +46,7 @@ from .migrate import apply_migrations  # noqa: E402
 from .directory_actions import DirectoryActionsMixin  # noqa: E402
 from .file_actions import FileActionsMixin  # noqa: E402
 from .page_side import PageSide  # noqa: E402
+from .webview_lifecycle import cleanup_widget_tree  # noqa: E402
 from .pages import PagesMixin  # noqa: E402
 from .search_page import SearchPageMixin  # noqa: E402
 from .shell import (  # noqa: E402
@@ -413,6 +414,8 @@ class Window(
         for index, tab in enumerate(self.workspace.tabs):
             if tab.get("search"):
                 old = tab["page"]
+                if old is not page:
+                    cleanup_widget_tree(old)
                 name = self._unique_name()
                 self.stack.add_named(page, name)
                 if old.get_parent() is self.stack:

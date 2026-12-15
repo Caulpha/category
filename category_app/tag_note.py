@@ -25,6 +25,7 @@ gi.require_version("WebKit", "6.0")
 from gi.repository import Gdk, GLib, Gtk, WebKit  # noqa: E402
 
 from . import markdown_render  # noqa: E402
+from .webview_lifecycle import dispose_webview  # noqa: E402
 from . import diagnostics
 
 CSS = """
@@ -53,6 +54,7 @@ class TagNoteEditor(Gtk.Box):
         self._font_size = font_size
         self._timer: int | None = None
         self._height_timer: int | None = None
+        self._webview_cleaned = False
         self._loading = True
         self._install_css()
 
@@ -195,6 +197,8 @@ class TagNoteEditor(Gtk.Box):
 
     def _render_preview(self) -> bool:
         self._timer = None
+        if self._webview_cleaned:
+            return False
         text = self.get_text()
         refs = self.file_refs(text) if self.file_refs is not None else None
         html = markdown_render.render_document(
@@ -212,7 +216,19 @@ class TagNoteEditor(Gtk.Box):
         self.preview.load_html(html, None)
         return False
 
+    def cleanup_webviews(self) -> None:
+        """Stop preview timers and release the WebView when this page leaves."""
+        self._webview_cleaned = True
+        for name in ("_timer", "_height_timer"):
+            timer = getattr(self, name)
+            if timer is not None:
+                GLib.source_remove(timer)
+                setattr(self, name, None)
+        dispose_webview(self.preview)
+
     def apply_preview_font_size(self, font_size: int | None = None) -> None:
+        if self._webview_cleaned:
+            return
         if font_size is not None:
             self._font_size = int(font_size)
         px = markdown_render.preview_font_px(self._font_size)
@@ -227,6 +243,8 @@ class TagNoteEditor(Gtk.Box):
             )
 
     def _on_preview_loaded(self, _view, event) -> None:
+        if self._webview_cleaned:
+            return
         if event == WebKit.LoadEvent.FINISHED:
             # Images and fonts can settle after FINISHED.  Re-measure a couple
             # of times instead of keeping the initial 120px placeholder.
@@ -235,6 +253,8 @@ class TagNoteEditor(Gtk.Box):
             GLib.timeout_add(800, self._schedule_measure)
 
     def _schedule_measure(self) -> bool:
+        if self._webview_cleaned:
+            return False
         if self._height_timer is not None:
             GLib.source_remove(self._height_timer)
         self._height_timer = GLib.timeout_add(60, self._measure_preview)
@@ -242,6 +262,8 @@ class TagNoteEditor(Gtk.Box):
 
     def _measure_preview(self) -> bool:
         self._height_timer = None
+        if self._webview_cleaned:
+            return False
         script = (
             "(() => {"
             "const h = Math.max("

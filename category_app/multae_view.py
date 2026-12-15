@@ -287,6 +287,7 @@ class MultaeView(
         self._outline_panel: OutlinePanel | None = None
         self._outline: Outline | None = None
         self._outline_timer: int | None = None
+        self._webview_cleaned = False
         self._outline_pending_jump: tuple[int, str] | None = None
         self._outline_pending_select: int | None = None
         self._recent_tag: Gtk.TextTag | None = None
@@ -1681,8 +1682,22 @@ class MultaeView(
         if close is not None:
             close(self.path)
 
+    def cleanup_webviews(self) -> None:
+        """Release every WebView owned by this document page."""
+        if self._webview_cleaned:
+            return
+        self._webview_cleaned = True
+        if self._outline_timer is not None:
+            GLib.source_remove(self._outline_timer)
+            self._outline_timer = None
+        if self._preview_controller is not None:
+            self._preview_controller.destroy()
+        if self._tree_view is not None:
+            self._tree_view.cleanup_webviews()
+
     def _on_destroy(self, _widget) -> None:
         self._destroyed = True
+        self.cleanup_webviews()
         self._file_queue.clear()
         for proc in list(self._proxy_jobs.values()):
             if proc is None:
@@ -1696,8 +1711,6 @@ class MultaeView(
             self._busy_spinner.stop()
         if self._monitor_timer is not None:
             GLib.source_remove(self._monitor_timer)
-        if self._preview_controller is not None:
-            self._preview_controller.destroy()
         if self._monitor is not None:
             self._monitor.cancel()
             self._monitor = None
