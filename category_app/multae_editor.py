@@ -26,6 +26,7 @@ class MultaeEditorMixin:
         panel.add_css_class("multae-panel")
         head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
         head.add_css_class("multae-editor-head")
+        self._editor_head = head
         self._title_entry = Gtk.Entry()
         self._title_entry.set_text(self.path.stem)
         self._title_entry.set_position(0)
@@ -47,6 +48,7 @@ class MultaeEditorMixin:
         panel.append(head)
 
         info = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._editor_info = info
         info.set_margin_start(10)
         info.set_margin_end(10)
         info.set_margin_bottom(4)
@@ -246,6 +248,12 @@ class MultaeEditorMixin:
 
     def _toggle_editor_expanded(self) -> None:
         """Show the editor beside the preview, or fold it away."""
+        if getattr(self, "_view_mode", "") == "tree":
+            if getattr(self, "_tree_edit", None) is not None:
+                finish = getattr(self, "_finish_tree_block_edit", None)
+                if finish is not None:
+                    finish()
+            return
         if self._paned is None or self._editor_panel is None:
             return
         expanded = not self._editor_expanded
@@ -259,6 +267,12 @@ class MultaeEditorMixin:
 
     def _toggle_preview_expanded(self) -> None:
         """Show the preview beside the editor, or fold it away."""
+        if getattr(self, "_view_mode", "") == "tree":
+            if getattr(self, "_tree_edit", None) is None:
+                begin = getattr(self, "_begin_tree_block_edit", None)
+                if begin is not None:
+                    begin()
+            return
         if self._paned is None or self._preview_panel is None:
             return
         expanded = not self._preview_expanded

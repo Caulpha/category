@@ -325,6 +325,53 @@ def _render_block(block: Block, parts: list[str]) -> None:
         _render_block(child, parts)
 
 
+def block_source(block: Block) -> str:
+    """Return the Markdown for one block, without its children."""
+
+    level = max(1, min(MAX_LEVEL, int(block.level)))
+    return "#" * level + " " + block.title + "\n" + block.body
+
+
+def parse_block_source(
+    text: str, *, level: int | None = None
+) -> tuple[Block | None, list[str]]:
+    """Parse text for the single-block editor.
+
+    A block edit must describe exactly one Markdown heading and its body.
+    The level is checked separately when passed so an edit cannot silently
+    re-parent an existing block.
+    """
+
+    document = parse_blocks(text)
+    errors: list[str] = []
+    block: Block | None = None
+    source_level: int | None = None
+    if document.preamble.strip():
+        errors.append("块内容只能包含一个 Markdown 标题块")
+    if not document.blocks:
+        errors.append("块内容必须以 Markdown 标题行开头")
+    elif len(document.blocks) != 1:
+        errors.append("块内容只能包含一个 Markdown 标题块")
+    else:
+        block = document.blocks[0]
+        # ``parse_blocks`` normalizes a standalone heading to effective level 1
+        # because it has no parent.  Preserve the literal marker count for the
+        # single-block editor's level validation.
+        lines = text.splitlines()
+        if 0 <= block.line < len(lines):
+            match = _HEADING_RE.match(lines[block.line])
+            if match is not None:
+                source_level = len(match.group(2))
+                block.level = source_level
+        if source_level is None:
+            source_level = block.level
+        if level is not None and source_level != level:
+            errors.append(f"不能修改块标题层级（应保持 {level} 级）")
+    if errors:
+        return None, errors
+    return block, []
+
+
 def heading_conflicts(body: str) -> list[tuple[int, str]]:
     """Return lines in *body* that would parse as a heading.
 

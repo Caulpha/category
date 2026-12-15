@@ -1,9 +1,8 @@
 """Block tree view for the built-in Multae ``tree`` mode.
 
 The Markdown body remains the source of truth.  The view derives a block tree
-from it, shows up to three neighbouring blocks side by side, and edits one
-selected block at a time.  Applying an edit writes the reconstructed document
-back through the owning ``MultaeView``.
+from it, shows up to three neighbouring blocks side by side, and asks the
+owning ``MultaeView`` to edit the selected block in its main editor.
 """
 
 from __future__ import annotations
@@ -19,8 +18,7 @@ from gi.repository import Gdk, GObject, Gtk, Pango  # noqa: E402
 from .multae_blocks import (
     Block,
     BlockTree,
-    escape_heading_lines,
-    heading_conflicts,
+    parse_block_source,
     parse_blocks,
 )
 from .multae_outline import MAX_LEVEL
@@ -308,145 +306,6 @@ class _BlockList(Gtk.Box):
             self._on_select(block)
 
 
-class _BlockEditor(Gtk.Box):
-    """Inline editor for exactly one selected block."""
-
-    def __init__(
-        self,
-        block: Block,
-        *,
-        on_apply: Callable[[str, str], list[str]],
-        on_cancel: Callable[[], None],
-    ) -> None:
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self.add_css_class("multae-tree-card")
-        self.add_css_class("multae-tree-card-editor")
-        self.set_size_request(300, -1)
-        self.set_hexpand(True)
-        self.set_vexpand(True)
-        self._on_apply = on_apply
-        self._on_cancel = on_cancel
-        self._block = block
-
-        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        depth = Gtk.Label(label=f"#{block.level}", xalign=0)
-        depth.add_css_class("multae-tree-depth")
-        head.append(depth)
-        self._title = Gtk.Entry()
-        self._title.set_text(block.title)
-        self._title.set_hexpand(True)
-        self._title.set_placeholder_text("块标题")
-        head.append(self._title)
-        self.append(head)
-
-        self._body = Gtk.TextView()
-        self._body.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        self._body.set_monospace(True)
-        self._body.get_buffer().set_text(block.body)
-        self._body.set_vexpand(True)
-        self._body.set_hexpand(True)
-        scroller = Gtk.ScrolledWindow()
-        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        scroller.set_min_content_height(260)
-        scroller.set_child(self._body)
-        self.append(scroller)
-
-        self._error = Gtk.Label(xalign=0)
-        self._error.add_css_class("multae-tree-error")
-        self._error.set_wrap(True)
-        self._error.set_visible(False)
-        self.append(self._error)
-
-        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self._invalid = Gtk.Label(xalign=0)
-        self._invalid.add_css_class("multae-sub")
-        self._invalid.set_hexpand(True)
-        buttons.append(self._invalid)
-        self._escape = Gtk.Button(label="转义标题行")
-        self._escape.set_tooltip_text("给会被解析为标题的行加标准反斜杠")
-        self._escape.set_visible(False)
-        self._escape.connect("clicked", lambda _button: self._escape_conflicts())
-        buttons.append(self._escape)
-        cancel = Gtk.Button(label="取消")
-        cancel.connect("clicked", lambda _button: self._on_cancel())
-        buttons.append(cancel)
-        apply_button = Gtk.Button(label="应用")
-        apply_button.add_css_class("suggested-action")
-        apply_button.set_tooltip_text("先写回正文缓冲区；工具栏的保存会直接写盘")
-        apply_button.connect("clicked", lambda _button: self.apply())
-        buttons.append(apply_button)
-        self.append(buttons)
-
-        self._buffer = self._body.get_buffer()
-        self._invalid_tag = self._buffer.create_tag("tree-invalid-heading")
-        self._invalid_tag.set_property("foreground", "#b3261e")
-        self._invalid_tag.set_property("weight", Pango.Weight.BOLD)
-        try:
-            self._invalid_tag.set_property("underline", Pango.Underline.ERROR)
-        except Exception:
-            self._invalid_tag.set_property("underline", Pango.Underline.SINGLE)
-        self._buffer.connect("changed", self._on_changed)
-        self._color_invalid()
-
-    def _body_text(self) -> str:
-        return self._buffer.get_text(
-            self._buffer.get_start_iter(), self._buffer.get_end_iter(), True
-        )
-
-    def _on_changed(self, _buffer) -> None:
-        self._error.set_visible(False)
-        self._color_invalid()
-
-    def _color_invalid(self) -> None:
-        start = self._buffer.get_start_iter()
-        end = self._buffer.get_end_iter()
-        self._buffer.remove_tag(self._invalid_tag, start, end)
-        body = self._body_text()
-        conflicts = {line for line, _ in heading_conflicts(body)}
-        self._escape.set_visible(bool(conflicts))
-        if not conflicts:
-            self._invalid.set_text("")
-            return
-        self._invalid.set_text(f"{len(conflicts)} 行会被解析为标题")
-        lines = body.splitlines(keepends=True)
-        offset = 0
-        for number, line in enumerate(lines, start=1):
-            line_end = offset + len(line)
-            if number in conflicts:
-                a = self._buffer.get_iter_at_offset(offset)
-                b = self._buffer.get_iter_at_offset(line_end)
-                self._buffer.apply_tag(self._invalid_tag, a, b)
-            offset = line_end
-
-    def _escape_conflicts(self) -> None:
-        body = self._body_text()
-        escaped, count = escape_heading_lines(body)
-        if count:
-            self._buffer.set_text(escaped)
-            self._error.set_text(f"已转义 {count} 行标题")
-            self._error.set_visible(True)
-        self._color_invalid()
-
-    def values(self) -> tuple[str, str]:
-        return self._title.get_text(), self._body_text()
-
-    @property
-    def block(self) -> Block:
-        return self._block
-
-    def show_errors(self, errors: list[str]) -> None:
-        if errors:
-            self._error.set_text("\n".join(errors))
-            self._error.set_visible(True)
-        else:
-            self._error.set_visible(False)
-
-    def apply(self) -> list[str]:
-        errors = self._on_apply(*self.values())
-        self.show_errors(errors)
-        return errors
-
-
 class _BlockCard(Gtk.Box):
     """One rendered block card."""
 
@@ -458,7 +317,6 @@ class _BlockCard(Gtk.Box):
         render_html: Callable[[str], str],
         web_context: WebKit.WebContext | None = None,
         on_select: Callable[[Block], None] | None = None,
-        on_edit: Callable[[Block], None] | None = None,
         on_remove: Callable[[Block], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -468,9 +326,10 @@ class _BlockCard(Gtk.Box):
         self.set_size_request(180, -1)
         self.set_hexpand(True)
         self.set_vexpand(True)
-        self.set_tooltip_text("点击选中该块；拖动卡间分隔条调整宽度")
+        self.set_tooltip_text(
+            "点击选中该块；用「收起/展开预览」命令（默认 Ctrl+Q）在主编辑器中编辑当前块；拖动卡间分隔条调整宽度"
+        )
         self._block = block
-        self._edit_button: Gtk.Button | None = None
 
         def select(*_args) -> None:
             if on_select is not None:
@@ -482,15 +341,6 @@ class _BlockCard(Gtk.Box):
         self._depth = Gtk.Label(label=f"#{block.level}", xalign=0)
         self._depth.add_css_class("multae-tree-depth")
         head.append(self._depth)
-        if on_edit is not None:
-            edit = Gtk.Button(label="✎")
-            edit.add_css_class("flat")
-            edit.add_css_class("multae-tree-edit")
-            edit.set_tooltip_text("编辑当前块（只允许一块处于编辑状态）")
-            edit.set_visible(current)
-            edit.connect("clicked", lambda _button: on_edit(block))
-            head.append(edit)
-            self._edit_button = edit
         title = Gtk.Label(label=block.title or "（未命名）", xalign=0)
         title.add_css_class("multae-tree-card-title")
         title.set_ellipsize(Pango.EllipsizeMode.END)
@@ -580,8 +430,6 @@ class _BlockCard(Gtk.Box):
             self.add_css_class("multae-tree-card-current")
         else:
             self.remove_css_class("multae-tree-card-current")
-        if self._edit_button is not None:
-            self._edit_button.set_visible(current)
 
 
 class MultaeTreeView(Gtk.Box):
@@ -594,6 +442,7 @@ class MultaeTreeView(Gtk.Box):
         web_context: WebKit.WebContext | None = None,
         status: Callable[[str], None] | None = None,
         on_apply: Callable[[str], None] | None = None,
+        on_edit: Callable[[Block], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.add_css_class("multae-tree")
@@ -601,16 +450,15 @@ class MultaeTreeView(Gtk.Box):
         self._web_context = web_context
         self._status_callback = status
         self._on_apply = on_apply
+        self._on_edit = on_edit
         self._document: BlockTree | None = None
         self._selected_path: tuple[int, ...] | None = None
-        self._editing_path: tuple[int, ...] | None = None
         self._compare_paths: list[tuple[int, ...]] = []
         self._browse_index = 0
         self._compare_initialized = False
         self._split_positions: list[int] = []
         self._card_widgets: dict[tuple[int, ...], _BlockCard] = {}
         self._undo_stack: list[str] = []
-        self._editor: _BlockEditor | None = None
 
         self._list = _BlockList(
             on_select=self._select_tree,
@@ -704,29 +552,12 @@ class MultaeTreeView(Gtk.Box):
             return None
         return self._document.find_by_path(self._selected_path)
 
-    def save_pending_edit(self) -> list[str]:
-        """Sync the active block editor into the document, without closing it."""
-
-        editor = self._editor
-        if self._editing_path is None or editor is None:
-            return []
-        title, body = editor.values()
-        if title == editor.block.title and body == editor.block.body:
-            return []
-        errors = self._apply_block(
-            editor.block, title, body, keep_editing=True
-        )
-        editor.show_errors(errors)
-        return errors
-
     def _status(self, message: str) -> None:
         if self._status_callback is not None:
             self._status_callback(message)
 
     def _select(self, block: Block | None) -> None:
         new_path = block.path if block is not None else None
-        if self._editing_path is not None and self._editing_path != new_path:
-            self._editing_path = None
         self._selected_path = new_path
         if new_path is not None and new_path in self._compare_paths:
             self._browse_index = self._compare_paths.index(new_path)
@@ -745,8 +576,6 @@ class MultaeTreeView(Gtk.Box):
         cards here would reload every embedded page and look like a refresh.
         """
 
-        if self._editing_path is not None:
-            return
         self._selected_path = block.path
         self._browse_index = self._compare_paths.index(block.path)
         self._list.set_current(block)
@@ -765,10 +594,6 @@ class MultaeTreeView(Gtk.Box):
 
         self._list.set_current(block)
         self._status(f"已选择块：{block.title}")
-        if self._editing_path is not None:
-            # Do not discard an in-progress card edit.
-            self._list.set_current(self.selected_block())
-            return
         self._selected_path = block.path
         if not self._compare_paths:
             self._compare_paths = [block.path]
@@ -796,26 +621,17 @@ class MultaeTreeView(Gtk.Box):
             f"{len(self._compare_paths)} 个对比栏 · 当前 #{index + 1}"
         )
 
-    def _begin_edit(self, block: Block) -> None:
-        if self._on_apply is None:
+    def _request_edit(self, block: Block) -> None:
+        """Ask the owner to edit *block* in its main editor."""
+
+        if self._on_apply is None or self._on_edit is None:
             return
         self._selected_path = block.path
-        self._editing_path = block.path
         self._list.set_current(block)
         self._render_cards()
+        self._on_edit(block)
 
-    def _cancel_edit(self) -> None:
-        self._editing_path = None
-        self._render_cards()
-
-    def _apply_block(
-        self,
-        block: Block,
-        title: str,
-        body: str,
-        *,
-        keep_editing: bool = False,
-    ) -> list[str]:
+    def _apply_block(self, block: Block, title: str, body: str) -> list[str]:
         document = self._document
         if document is None:
             return ["文档尚未载入"]
@@ -843,15 +659,26 @@ class MultaeTreeView(Gtk.Box):
                 return [f"应用失败：{exc}"]
         if changed:
             self._remember_undo(before)
-        if keep_editing:
-            self._list.set_document(document)
-            if changed:
-                self._status("块修改已同步到正文；保存会写入磁盘")
-            return []
-        self._editing_path = None
-        self.set_text(rendered)
-        self._status("块已应用到正文，保存后写入文件")
+            self.set_text(rendered)
+            self._status("块已应用到正文，保存后写入文件")
+        else:
+            self._status("块未修改")
         return []
+
+    def apply_block_source(self, path: tuple[int, ...], text: str) -> list[str]:
+        """Validate and apply one edited block into this tree's document."""
+
+        document = self._document
+        if document is None:
+            return ["文档尚未载入"]
+        block = document.find_by_path(path)
+        if block is None:
+            return ["当前块已不存在"]
+        edited, errors = parse_block_source(text, level=block.level)
+        if errors:
+            return errors
+        assert edited is not None
+        return self._apply_block(block, edited.title, edited.body)
 
     def _remember_undo(self, before: str) -> None:
         self._undo_stack.append(before)
@@ -885,7 +712,6 @@ class MultaeTreeView(Gtk.Box):
             self._browse_index = self._compare_paths.index(self._selected_path)
         else:
             self._browse_index = 0
-        self._editing_path = None
         selected = self.selected_block()
         self._list.set_current(selected)
         self._render_cards()
@@ -926,7 +752,8 @@ class MultaeTreeView(Gtk.Box):
                 self._compare_paths.append(block.path)
         self._selected_path = block.path
         self.set_text(rendered)
-        self._begin_edit(block)
+        selected = self.selected_block() or block
+        self._request_edit(selected)
         self._status("已新建块；修改后保存写入文件")
 
     def _move_block_before(self, source: Block, target: Block) -> bool:
@@ -955,7 +782,6 @@ class MultaeTreeView(Gtk.Box):
             return False
         self._remember_undo(before)
         self._selected_path = source.path
-        self._editing_path = None
         self.set_text(rendered)
         # Paths are positional; remap the comparison columns by block identity
         # so moving a block before a displayed column does not swap its content.
@@ -1011,7 +837,6 @@ class MultaeTreeView(Gtk.Box):
             self._status(f"撤销失败：{exc}")
             self._undo_stack.append(text)
             return
-        self._editing_path = None
         self.set_text(text)
         self._undo_button.set_visible(bool(self._undo_stack))
         self._status("已撤销最近一次块修改")
@@ -1050,29 +875,18 @@ class MultaeTreeView(Gtk.Box):
 
     def _build_card(self, block: Block) -> Gtk.Widget:
         current = block.path == self._selected_path
-        if current and block.path == self._editing_path:
-            editor = _BlockEditor(
-                block,
-                on_apply=lambda title, body, b=block: self._apply_block(b, title, body),
-                on_cancel=self._cancel_edit,
-            )
-            self._editor = editor
-            return editor
-        editable = self._on_apply is not None
         card = _BlockCard(
             block,
             current=current,
             render_html=self._render_html,
             web_context=self._web_context,
             on_select=self._select_card,
-            on_edit=self._begin_edit if editable else None,
             on_remove=self.remove_compare,
         )
         self._card_widgets[block.path] = card
         return card
 
     def _render_cards(self) -> None:
-        self._editor = None
         if self._cards.get_first_child() is not None:
             old_positions = self._collect_split_positions(self._cards.get_first_child())
             if old_positions:

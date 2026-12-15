@@ -41,10 +41,12 @@ from .markdown_render import (  # noqa: E402
     render_body,
     render_document,
 )
+from .multae_blocks import block_source  # noqa: E402
 from .multae_history import MultaeHistoryMixin  # noqa: E402
 from .multae_outline import Outline, OutlineNode, insertion_for, parse_outline, replace_heading_title
 from .multae_outline_panel import OutlinePanel
 from .multae_preview import MultaePreview
+from .multae_tree_edit import MultaeTreeEditMixin, TreeBlockEdit
 from .multae_tree_view import MultaeTreeView
 from .multae_media import (
     _HTTP_CHUNK,
@@ -190,6 +192,7 @@ def _options_meta(options: dict[str, str]) -> str:
 
 class MultaeView(
     MultaeEditorMixin,
+    MultaeTreeEditMixin,
     MultaePoolMixin,
     MultaeHistoryMixin,
     MultaeSaveMixin,
@@ -276,6 +279,7 @@ class MultaeView(
         self._view_mode = "outline"
         self._mode_syncing = False
         self._tree_view: MultaeTreeView | None = None
+        self._tree_edit: TreeBlockEdit | None = None
         self._view_stack: Gtk.Stack | None = None
         self._editor_expanded = False
         self._preview_expanded = True
@@ -367,7 +371,7 @@ class MultaeView(
         bar.append(self._outline_button)
         self._tree_button = Gtk.ToggleButton(label="Tree")
         self._tree_button.add_css_class("flat")
-        self._tree_button.set_tooltip_text("按标题块并排浏览（只读）")
+        self._tree_button.set_tooltip_text("按标题块并排浏览，可在主编辑器中编辑块")
         self._tree_button.connect(
             "toggled", lambda button: self._on_view_mode_toggled("tree", button)
         )
@@ -492,6 +496,7 @@ class MultaeView(
             web_context=self._web_context,
             status=self._set_status,
             on_apply=self._apply_tree_text,
+            on_edit=self._begin_tree_block_edit,
         )
         self._view_stack.add_named(self._tree_view, "tree")
         workspace = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
@@ -761,10 +766,7 @@ class MultaeView(
             finally:
                 self._mode_syncing = False
 
-    def _set_view_mode(self, mode: str) -> None:
-        if mode not in {"outline", "tree"}:
-            return
-        self._view_mode = mode
+    def _sync_view_mode_buttons(self, mode: str) -> None:
         self._mode_syncing = True
         try:
             if self._outline_button is not None:
@@ -773,6 +775,16 @@ class MultaeView(
                 self._tree_button.set_active(mode == "tree")
         finally:
             self._mode_syncing = False
+
+    def _set_view_mode(self, mode: str) -> None:
+        if mode not in {"outline", "tree"}:
+            return
+        if mode != "tree" and self._tree_edit is not None:
+            if not self._finish_tree_block_edit():
+                self._sync_view_mode_buttons("tree")
+                return
+        self._view_mode = mode
+        self._sync_view_mode_buttons(mode)
         self._apply_view_mode(mode)
 
     def _apply_view_mode(self, mode: str) -> None:
@@ -811,6 +823,9 @@ class MultaeView(
 
     def _apply_tree_text(self, text: str) -> None:
         if self._source_buffer is None:
+            return
+        if self._tree_edit is not None:
+            self._replace_source_text(text)
             return
         current = self._source_buffer.get_text(
             self._source_buffer.get_start_iter(),
@@ -866,12 +881,15 @@ class MultaeView(
 
     def _reload_if_clean(self) -> bool:
         self._monitor_timer = None
-        if not self.session.dirty:
+        if self._tree_edit is None and not self.session.dirty:
             self.reload_if_changed()
         return False
 
     def reload_if_changed(self, *, force: bool = False) -> bool:
         if self._busy:
+            return False
+        if self._tree_edit is not None:
+            self._set_status("正在编辑块，未重新载入")
             return False
         if self.session.dirty:
             self._set_status("有未保存修改，未重新载入")
@@ -930,6 +948,12 @@ class MultaeView(
     def _on_body_changed(self, _buffer) -> None:
         if self._loading:
             return
+        if self._tree_edit is not None:
+            self._update_tree_edit_dirty()
+            return
+        self._refresh_after_body_change()
+
+    def _refresh_after_body_change(self) -> None:
         self._refresh_highlights()
         self._update_dirty()
         media_changed = tuple(self._referenced_ids()) != self._pool_refs
@@ -951,6 +975,8 @@ class MultaeView(
         if self._outline_timer is not None:
             GLib.source_remove(self._outline_timer)
             self._outline_timer = None
+        if self._tree_edit is not None:
+            return False
         if self._outline_panel is None or self._source_buffer is None:
             return False
         text = self._source_buffer.get_text(
@@ -975,7 +1001,12 @@ class MultaeView(
         return False
 
     def _on_cursor_moved(self, _buffer, _pspec=None) -> None:
-        if self._loading or self._outline is None or self._outline_panel is None:
+        if (
+            self._loading
+            or self._tree_edit is not None
+            or self._outline is None
+            or self._outline_panel is None
+        ):
             return
         offset = self._source_buffer.get_property("cursor-position")
         self._outline_panel.set_current(self._outline.node_at_offset(int(offset)))
@@ -1634,10 +1665,11 @@ class MultaeView(
     def dirty(self) -> bool:
         """Whether the editor differs from the last committed document."""
 
-        return self.session.dirty
+        edit = self._tree_edit
+        return self.session.dirty or bool(edit is not None and edit.dirty)
 
     def tab_title(self) -> str:
-        return f"{self.path.name} ●" if self.session.dirty else self.path.name
+        return f"{self.path.name} ●" if self.dirty else self.path.name
 
     def _force_close(self) -> None:
         close = getattr(self.app, "_force_close_multae", None)

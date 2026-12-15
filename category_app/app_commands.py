@@ -155,9 +155,6 @@ class CommandsMixin:
             return
         multae_view = tab.get("multae")
         if multae_view is not None:
-            if getattr(multae_view, "_view_mode", "") == "tree":
-                self.status.set_text("Tree 模式没有可收起的预览")
-                return
             multae_view._toggle_preview_expanded()
             return
         self.status.set_text("当前标签页没有可折叠的预览页")
