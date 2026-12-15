@@ -9,7 +9,7 @@
 - `DESIGN.md` —— 数据模型、应用层状态、service 接口草案。
 - `category_app/` —— 实现（M2 实目录/登记/标签/opener/设置、M3 虚目录、M4 搜索、M5 语义）。
 - `PLUGINS.md` —— 公开插件 API（Host 接口、命令注册、entry point、生命周期）。
-- `plugins/simple_todo/` —— Simple Todo 示例插件（独立安装，安装后从左栏插件页打开，见其 README）。
+- `plugins/per_board/` —— 完整 per 规划器插件（独立安装，替代旧 Simple Todo；安装后从左栏插件页打开，见其 README）。
 - 内置 `Notes` 插件：在 `.multae` 内容页生成只含标题骨架的 `Notes:<文件名>` 笔记；设置页可启用/停用、复制原标签、复制原 file 边、绑定固定标签。
 
 ## 技术基线

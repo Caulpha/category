@@ -6,5 +6,6 @@ file/
 build/
 dist/
 category.egg-info/
+*.egg-info/
 /archive/
 Learning/

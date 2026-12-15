@@ -3,16 +3,19 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "category-simple-todo"
-version = "0.1.0"
-description = "A small per-inspired todo page for Category"
+name = "category-per"
+version = "1.0.0"
+description = "The complete per planner as a Category plugin"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
 
 [project.entry-points."category.plugins"]
-simple_todo = "simple_todo"
+per = "category_per"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["simple_todo*"]
+include = ["category_per*"]
+
+[tool.setuptools.package-data]
+category_per = ["web/*"]
