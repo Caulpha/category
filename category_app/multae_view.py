@@ -76,7 +76,6 @@ _CSS = """
 .multae-editor-head { padding: 7px 10px 4px 10px; }
 .multae-title-entry { font-weight: 700; font-size: 1.05em; min-height: 30px; }
 .multae-title-suffix { opacity: 0.55; font-size: 0.9em; }
-.multae-hint { opacity: 0.66; font-size: 0.88em; }
 .multae-outline { border-right: 1px solid alpha(currentColor, 0.14); background: alpha(@theme_bg_color, 0.35); }
 .multae-outline-head { padding: 7px 8px 4px 8px; }
 .multae-outline-list { padding: 2px 4px 8px 4px; }
@@ -86,7 +85,6 @@ _CSS = """
 .multae-outline-toggle { min-width: 18px; min-height: 18px; padding: 0; font-size: 0.85em; }
 .multae-outline-add { min-width: 22px; min-height: 22px; padding: 0; }
 .multae-tree-add { min-width: 22px; min-height: 22px; padding: 0; }
-.multae-outline-empty { padding: 8px; }
 .multae-outline-status { padding: 2px 8px 6px 8px; }
 .multae-tree { background: alpha(@theme_bg_color, 0.2); }
 .multae-tree-list { padding: 2px 2px 8px 2px; }

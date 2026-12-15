@@ -48,14 +48,6 @@ class MultaeEditorMixin:
         info.set_margin_start(10)
         info.set_margin_end(10)
         info.set_margin_bottom(4)
-        hint = Gtk.Label(
-            label="Ctrl+S 保存；在正文中输入 {{multae:N}}，或点击下方资源池插入",
-            xalign=0,
-        )
-        hint.add_css_class("multae-hint")
-        hint.set_hexpand(True)
-        hint.set_ellipsize(Pango.EllipsizeMode.END)
-        info.append(hint)
         self._format_label = Gtk.Label(xalign=1)
         self._format_label.add_css_class("multae-sub")
         self._format_label.set_halign(Gtk.Align.END)

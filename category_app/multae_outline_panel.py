@@ -112,12 +112,6 @@ class OutlinePanel(Gtk.Box):
         self._count.set_text(f"{len(self._outline.nodes)} 个标题")
         for node in self._outline.root.children:
             self._add_row(node, 0)
-        if not self._outline.nodes:
-            empty = Gtk.Label(label="还没有标题；点击上方 + 新建标题", xalign=0)
-            empty.add_css_class("multae-hint")
-            empty.add_css_class("multae-outline-empty")
-            empty.set_wrap(True)
-            self._list.append(empty)
         notes: list[str] = []
         if self._outline.truncated:
             notes.append(f"目录超过 {len(self._outline.nodes)} 个节点，已截断")
