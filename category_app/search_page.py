@@ -892,6 +892,9 @@ class SearchPageMixin:
                 ("添加到虚目录列表", lambda: self._add_search_tag_root(entity_id, name))
             )
             items.append(
+                ("添加到图目录列表", lambda: self._add_search_tag_graph_root(entity_id, name))
+            )
+            items.append(
                 ("删除标签…", lambda: self._delete_search_tag(entity_id, name))
             )
             items.append(("查看标签", lambda: self._open_tag_new_tab(entity_id)))
@@ -1064,6 +1067,31 @@ class SearchPageMixin:
         self._schedule_semantic_refresh()
         self.status.set_text(f"已添加到虚目录列表：{name}")
 
+    def _add_search_tag_graph_root(self, tag_id: int, name: str) -> None:
+        roots = [int(x) for x in self.config.data.get("graph_roots", [])]
+        if tag_id in roots:
+            self.status.set_text(f"已经是图目录根：{name}")
+            return
+        try:
+            with db.connect() as conn:
+                data = service.graph_directory(conn, int(tag_id))
+        except Exception as exc:
+            self._error(f"添加失败：{exc}")
+            return
+        if data is None or not data.get("roots"):
+            self.status.set_text(f"该标签还没有 file → file 关系：{name}")
+            return
+        self.config.add_graph_root(tag_id)
+        try:
+            self.config.save()
+        except Exception as exc:
+            self._error(f"配置保存失败：{exc}")
+            return
+        self.workspace.section_open["graph"] = True
+        self.workspace.expanded.add(f"g{tag_id}")
+        self.refresh()
+        self.status.set_text(f"已添加到图目录列表：{name}")
+
     def _delete_search_tag(self, tag_id: int, name: str) -> None:
         self._confirm(
             "删除标签",
@@ -1080,8 +1108,14 @@ class SearchPageMixin:
             self._error(f"删除失败：{exc}")
             return
         self._forget_vectors(tag_ids=[tag_id])
+        changed = False
         if tag_id in [int(x) for x in self.config.data.get("virtual_roots", [])]:
             self.config.remove_virtual_root(tag_id)
+            changed = True
+        if tag_id in [int(x) for x in self.config.data.get("graph_roots", [])]:
+            self.config.remove_graph_root(tag_id)
+            changed = True
+        if changed:
             try:
                 self.config.save()
             except Exception as exc:
@@ -1228,7 +1262,9 @@ class SearchPageMixin:
             )
         else:
             roots = [int(x) for x in self.config.data.get("virtual_roots", [])]
+            graph_roots = [int(x) for x in self.config.data.get("graph_roots", [])]
             removed_roots = len([tag_id for tag_id in tag_ids if tag_id in roots])
+            removed_graph = len([tag_id for tag_id in tag_ids if tag_id in graph_roots])
             try:
                 operations.delete_tags(tag_ids)
             except Exception as exc:
@@ -1237,7 +1273,9 @@ class SearchPageMixin:
             for tag_id in tag_ids:
                 if tag_id in roots:
                     self.config.remove_virtual_root(tag_id)
-            if removed_roots:
+                if tag_id in graph_roots:
+                    self.config.remove_graph_root(tag_id)
+            if removed_roots or removed_graph:
                 try:
                     self.config.save()
                 except Exception as exc:
@@ -1246,6 +1284,7 @@ class SearchPageMixin:
             self.status.set_text(
                 f"已删除 {len(tag_ids)} 个标签"
                 + (f"，并移除 {removed_roots} 个虚目录" if removed_roots else "")
+                + (f"，并移除 {removed_graph} 个图目录" if removed_graph else "")
             )
         self._invalidate_search_cache()
         self.refresh()

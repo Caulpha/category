@@ -235,3 +235,61 @@ def test_recent_files_can_be_removed_and_cleared_from_sidebar(tmp_path):
     assert Config(tmp_path / "config.json").recent_files() == []
     assert owner.status.text == "已清空最近打开"
     assert owner.refreshed == 2
+
+
+class _GraphSidebar(sidebar.SidebarMixin):
+    def __init__(self, roots):
+        self.config = SimpleNamespace(data={"graph_roots": roots})
+        self.rows = []
+
+    def _section_row(self, text, depth):
+        self.rows.append(("section", text, depth))
+
+    def _render_graph_tag(self, tag_id, depth, data=None):
+        self.rows.append(("tag", tag_id, depth, data))
+
+
+def test_graph_section_is_empty_until_a_root_is_added(monkeypatch):
+    def fail_connect():
+        raise AssertionError("empty graph root list should not query the database")
+
+    monkeypatch.setattr(sidebar.db, "connect", fail_connect)
+    owner = _GraphSidebar([])
+
+    owner._render_graph_roots()
+
+    assert owner.rows == []
+
+
+def test_graph_section_renders_only_configured_roots(monkeypatch):
+    from contextlib import contextmanager
+
+    @contextmanager
+    def fake_connect():
+        yield None
+
+    tags = [
+        {"tag_id": 7, "tag_name": "parent"},
+        {"tag_id": 9, "tag_name": "other"},
+        {"tag_id": 5, "tag_name": "never"},
+        {"tag_id": 4, "tag_name": "unlisted"},
+    ]
+    requested: list[int] = []
+
+    def fake_cached(_conn, ids):
+        requested.extend(ids)
+        return {tag_id: {"tag_name": f"tag-{tag_id}", "roots": []} for tag_id in ids}
+
+    monkeypatch.setattr(sidebar.db, "connect", fake_connect)
+    monkeypatch.setattr(sidebar.service, "graph_directory_tags", lambda _conn: tags)
+    monkeypatch.setattr(sidebar.service, "graph_directories_cached", fake_cached)
+    owner = _GraphSidebar([9, 7, 3, 5])
+
+    owner._render_graph_roots()
+
+    assert requested == [9, 7, 5]
+    assert [(row[0], row[1]) for row in owner.rows] == [
+        ("tag", 9),
+        ("tag", 7),
+        ("tag", 5),
+    ]

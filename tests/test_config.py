@@ -139,21 +139,35 @@ def test_notes_plugin_settings_round_trip(tmp_path):
     assert Config(tmp_path / "config.json").plugin_settings("notes")["tag_id"] == 7
 
 
-def test_graph_hidden_tags_round_trip_and_restore(tmp_path):
+def test_graph_roots_default_empty_and_round_trip(tmp_path):
     from category_app.config import Config
 
     path = tmp_path / "config.json"
     cfg = Config(path)
-    assert cfg.data["graph_hidden_tags"] == []
-    assert cfg.hide_graph_root(12) is True
-    assert cfg.hide_graph_root(12) is False
-    cfg.data["graph_hidden_tags"].append("bad")
+    assert cfg.data["graph_roots"] == []
+    assert cfg.data["virtual_roots"] == []
+    assert cfg.add_graph_root(12) is True
+    assert cfg.add_graph_root(12) is False
+    cfg.data["graph_roots"].append("bad")
     cfg.save()
     loaded = Config(path)
-    assert loaded.data["graph_hidden_tags"] == [12]
-    assert loaded.restore_graph_roots() == 1
+    assert loaded.data["graph_roots"] == [12]
+    assert loaded.remove_graph_root(12) is True
+    assert loaded.remove_graph_root(12) is False
     loaded.save()
-    assert Config(path).data["graph_hidden_tags"] == []
+    assert Config(path).data["graph_roots"] == []
+
+
+def test_old_graph_hidden_list_does_not_populate_graph_roots(tmp_path):
+    from category_app.config import Config
+
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps({"graph_hidden_tags": [1, 2, 3]}), encoding="utf-8"
+    )
+    config = Config(path)
+    assert config.data["graph_roots"] == []
+    assert "graph_hidden_tags" not in config.data
 
 
 def test_graph_highlight_colors_round_trip_and_validation(tmp_path):

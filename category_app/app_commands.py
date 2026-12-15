@@ -91,7 +91,7 @@ class CommandsMixin:
         self._commands.add(Command("new_dir", "新建目录", self._new_dir, detail="在当前目录创建目录"))
         self._commands.add(Command("import_file", "导入文件…", self._import_dialog, detail="PDF 等文档"))
         self._commands.add(Command("open_settings", "打开设置", self._settings, detail="应用设置"))
-        self._commands.add(Command("restore_graph_roots", "恢复已隐藏的图目录根", self._restore_graph_roots, detail="图目录"))
+        self._commands.add(Command("add_graph_root", "添加图目录根…", self._add_graph_root, detail="图目录"))
         self._commands.add(Command("focus_search", "聚焦搜索", self._focus_search, detail="切换到搜索页"))
         self._commands.add(Command("toggle_left", "收起/展开左栏", self._toggle_left, "toggle_left", "目录侧栏"))
         self._commands.add(Command("toggle_right", "收起/展开右栏", self._toggle_right_command, "toggle_right", "详情侧栏"))

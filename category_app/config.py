@@ -137,7 +137,7 @@ def _defaults() -> dict[str, Any]:
         "real_roots": [],
         "recent_files": [],
         "virtual_roots": [],
-        "graph_hidden_tags": [],
+        "graph_roots": [],
         "graph": {
             "highlight_colors": ["#8b5cf6"],
         },
@@ -522,12 +522,16 @@ class Config:
                 unique.append(root)
         self.data["virtual_roots"] = unique
 
-        hidden = self.data.setdefault("graph_hidden_tags", [])
-        clean_hidden: list[int] = []
-        for tag_id in hidden if isinstance(hidden, list) else []:
-            if isinstance(tag_id, int) and tag_id > 0 and tag_id not in clean_hidden:
-                clean_hidden.append(tag_id)
-        self.data["graph_hidden_tags"] = clean_hidden
+        # 图目录与虚目录一样是显式列表：只有用户手动添加的根才显示。
+        # 旧版的“隐藏列表”(graph_hidden_tags) 不能推导出用户想保留的根，
+        # 因此升级后按默认空列表处理。
+        self.data.pop("graph_hidden_tags", None)
+        graph_roots = self.data.setdefault("graph_roots", [])
+        clean_roots: list[int] = []
+        for tag_id in graph_roots if isinstance(graph_roots, list) else []:
+            if isinstance(tag_id, int) and tag_id > 0 and tag_id not in clean_roots:
+                clean_roots.append(tag_id)
+        self.data["graph_roots"] = clean_roots
 
         graph = self.data.setdefault("graph", {})
         if not isinstance(graph, dict):
@@ -980,18 +984,21 @@ class Config:
         return False
 
     # -- 图目录根 -----------------------------------------------------
-    def hide_graph_root(self, tag_id: int) -> bool:
-        hidden = self.data.setdefault("graph_hidden_tags", [])
+    def add_graph_root(self, tag_id: int) -> bool:
+        roots = self.data.setdefault("graph_roots", [])
         value = int(tag_id)
-        if value in hidden:
+        if value in roots:
             return False
-        hidden.append(value)
+        roots.append(value)
         return True
 
-    def restore_graph_roots(self) -> int:
-        hidden = self.data.get("graph_hidden_tags", [])
-        self.data["graph_hidden_tags"] = []
-        return len(hidden)
+    def remove_graph_root(self, tag_id: int) -> bool:
+        roots = self.data["graph_roots"]
+        value = int(tag_id)
+        if value in roots:
+            roots.remove(value)
+            return True
+        return False
 
     @property
     def graph_highlight_colors(self) -> list[str]:

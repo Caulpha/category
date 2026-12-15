@@ -223,7 +223,7 @@ class SidebarMixin:
                         )
             except Exception as exc:
                 self._section_row(f"虚目录（读取失败：{exc}）", 1)
-        self._section_row("图目录", 0, "graph")
+        self._section_row("图目录", 0, "graph", self._add_graph_root)
         if self.workspace.section_open.get("graph", True):
             self._render_graph_roots()
         self._section_row("最近打开", 0, "recent", on_clear=self._clear_recent_files)
@@ -291,14 +291,16 @@ class SidebarMixin:
             self._append_row(self._row(entry, 1))
 
     def _render_graph_roots(self) -> None:
-        hidden = {int(x) for x in self.config.data.get("graph_hidden_tags", [])}
+        roots = [int(x) for x in self.config.data.get("graph_roots", [])]
+        if not roots:
+            return
         try:
             with db.connect() as conn:
-                tags = [
-                    tag
+                available = {
+                    int(tag["tag_id"]): tag
                     for tag in service.graph_directory_tags(conn)
-                    if int(tag["tag_id"]) not in hidden
-                ]
+                }
+                tags = [available[root] for root in roots if root in available]
                 trees = service.graph_directories_cached(
                     conn, (int(tag["tag_id"]) for tag in tags)
                 )
@@ -309,20 +311,68 @@ class SidebarMixin:
             tag_id = int(tag["tag_id"])
             self._render_graph_tag(tag_id, 1, trees.get(tag_id))
 
-    def _restore_graph_roots(self) -> None:
-        count = self.config.restore_graph_roots()
-        if not count:
-            self.status.set_text("没有隐藏的图目录根")
-            return
-        try:
-            self.config.save()
-        except Exception as exc:
-            self._error(f"配置保存失败：{exc}")
-            return
-        self.refresh()
-        self.status.set_text(f"已恢复 {count} 个图目录根")
+    def _add_graph_root(self) -> None:
+        win = Gtk.Window(transient_for=self, modal=True, title="添加图目录根")
+        win.set_default_size(460, 300)
+        header = Gtk.HeaderBar()
+        win.set_titlebar(header)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12)
+        box.set_margin_bottom(12)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
+        box.append(Gtk.Label(label="tag（输入后在候选中选择）", xalign=0))
+        entry = self._candidate_entry("tag", "输入 tag 名…")
+        box.append(entry)
+        status = Gtk.Label(label="", xalign=0)
+        status.add_css_class("dim-label")
+        box.append(status)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        buttons.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label="取消")
+        add = Gtk.Button(label="添加")
+        add.add_css_class("suggested-action")
+        buttons.append(cancel)
+        buttons.append(add)
+        box.append(buttons)
+        win.set_child(box)
 
-    def _hide_graph_root(self, tag_id: int) -> None:
+        def commit() -> None:
+            try:
+                tag_id = self._pick_tag(entry)
+            except actions.ActionError as exc:
+                status.set_text(str(exc))
+                return
+            if tag_id in self.config.data.get("graph_roots", []):
+                status.set_text("该标签已经在图目录列表中")
+                return
+            try:
+                with db.connect() as conn:
+                    data = service.graph_directory(conn, int(tag_id))
+            except Exception as exc:
+                status.set_text(f"添加失败：{exc}")
+                return
+            if data is None or not data.get("roots"):
+                status.set_text("该标签还没有 file → file 关系，不能加入图目录")
+                return
+            self.config.add_graph_root(tag_id)
+            try:
+                self.config.save()
+            except Exception as exc:
+                status.set_text(f"配置保存失败：{exc}")
+                return
+            self.workspace.section_open["graph"] = True
+            self.workspace.expanded.add(f"g{tag_id}")
+            win.close()
+            self.refresh()
+
+        cancel.connect("clicked", lambda _b: win.close())
+        add.connect("clicked", lambda _b: commit())
+        entry._entry.connect("activate", lambda _e: commit())
+        win.present()
+        entry._entry.grab_focus()
+
+    def _remove_graph_root(self, tag_id: int) -> None:
         name = f"标签 {tag_id}"
         try:
             with db.connect() as conn:
@@ -330,9 +380,11 @@ class SidebarMixin:
             if tag is not None:
                 name = tag["tag_name"]
         except Exception as exc:
-            diagnostics.report_exception("SidebarMixin._hide_graph_root", exc, level="warning")
-        if not self.config.hide_graph_root(int(tag_id)):
-            self.status.set_text(f"图根「{name}」已在隐藏列表中")
+            diagnostics.report_exception(
+                "SidebarMixin._remove_graph_root", exc, level="warning"
+            )
+        if not self.config.remove_graph_root(int(tag_id)):
+            self.status.set_text(f"图根「{name}」不在图目录列表中")
             return
         try:
             self.config.save()
@@ -341,7 +393,7 @@ class SidebarMixin:
             return
         self.workspace.expanded.discard(f"g{int(tag_id)}")
         self.refresh()
-        self.status.set_text(f"已从图目录移除「{name}」；可用命令面板恢复")
+        self.status.set_text(f"已从图目录移除「{name}」")
 
     def _render_graph_tag(
         self, tag_id: int, depth: int, data: dict[str, Any] | None = None
