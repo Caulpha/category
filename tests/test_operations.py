@@ -720,3 +720,51 @@ def test_rename_file_on_disk_rolls_back_when_transaction_fails(monkeypatch, tmp_
         operations.rename_file_on_disk(7, "new.txt")
     assert old.exists()
     assert not (tmp_path / "new.txt").exists()
+
+
+def test_create_owner_session_returns_none_before_setup(monkeypatch):
+    recorder = Recorder()
+    created: list[tuple[object, int]] = []
+    monkeypatch.setattr(operations.writes, "transaction", recorder.transaction)
+    monkeypatch.setattr(operations.accounts, "get_owner", lambda _conn: None)
+    monkeypatch.setattr(
+        operations.accounts,
+        "create_session",
+        lambda conn, account_id: created.append((conn, account_id)) or "unused",
+    )
+
+    assert operations.create_owner_session() is None
+    assert created == []
+    assert recorder.entered == recorder.exited == 1
+
+
+def test_create_owner_session_logs_in_the_existing_owner(monkeypatch):
+    recorder = Recorder()
+    owner = {
+        "account_id": 4,
+        "username": "owner",
+        "display_name": "Owner",
+        "is_owner": True,
+    }
+    viewer = object()
+    created: list[tuple[object, int]] = []
+    viewers: list[tuple[object, dict[str, object]]] = []
+    monkeypatch.setattr(operations.writes, "transaction", recorder.transaction)
+    monkeypatch.setattr(operations.accounts, "get_owner", lambda _conn: owner)
+    monkeypatch.setattr(
+        operations.accounts,
+        "create_session",
+        lambda conn, account_id: created.append((conn, account_id)) or "owner-token",
+    )
+    monkeypatch.setattr(
+        operations.accounts,
+        "viewer_for_account",
+        lambda conn, row: viewers.append((conn, row)) or viewer,
+    )
+
+    result = operations.create_owner_session()
+
+    assert result == ("owner-token", viewer)
+    assert created == [(recorder.conn, 4)]
+    assert viewers == [(recorder.conn, owner)]
+    assert recorder.entered == recorder.exited == 1

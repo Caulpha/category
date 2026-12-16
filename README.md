@@ -40,10 +40,11 @@ python3 -m venv --system-site-packages .venv
 数据库连接和迁移状态；任何必需项失败都会返回非零。`category --version` 输出版本。
 不安装也可继续用 `python3 -m category_app.app` 运行源码树。
 
-`pip install .` 会安装 `category` 命令、桌面入口、图标和迁移 SQL。源码树运行时
-受管文件仍在仓库根 `file/`（保持旧行为）；安装后使用
+`pip install .` 会安装 `category` 与 `category-web` 两个命令、两个桌面入口、图标和迁移
+SQL。源码树运行时受管文件仍在仓库根 `file/`（保持旧行为）；安装后使用
 `$XDG_DATA_HOME/category/file`（默认 `~/.local/share/category/file`），可用
-`CATEGORY_DATA_DIR` 覆盖。桌面入口的 `Exec=category`，不再依赖仓库绝对路径。
+`CATEGORY_DATA_DIR` 覆盖。两个桌面入口分别使用 `Exec=category` 与
+`Exec=category-web`，不再依赖仓库绝对路径。
 
 开发时可用：
 
@@ -97,12 +98,12 @@ python3 -m venv --system-site-packages .venv
 .venv/bin/python -m category_app.app
 ```
 
-## Web 阅读端（实验）
+## Web 阅读与编辑端（实验）
 
 用于验证浏览器/PWA 阅读与编辑路线。它读取当前 PostgreSQL 库与磁盘文件中的知识内容；库
 所有者可以在浏览器里编辑已有的 UTF-8 文本文件，保存前会创建历史快照，读者仍然只读；不
-提供桌面端同步，也不依赖 GTK；支持库所有者/读者账户、组，以及文件与标签的读取、下载
-权限控制。启动时会自动应用数据库迁移：
+提供桌面端同步，Web 服务本身也不依赖 GTK；支持库所有者/读者账户、组，以及文件与标签的
+读取、下载权限控制。启动时会自动应用数据库迁移：
 
 ```bash
 .venv/bin/python -m category_app.web_reader --host 127.0.0.1 --port 8765
@@ -133,6 +134,19 @@ service worker，可作为 PWA 安装（需要 localhost 或 HTTPS），并适�
 `CATEGORY_ALLOW_REMOTE_SETUP=1`。服务本身没有 TLS、登录限流或密码重置界面，不要直接暴露
 到不可信网络；公网访问请放在 HTTPS 反向代理之后。内嵌正文上限 8 MB，媒体上限 64 MB；
 GTK 桌面端不受影响。
+
+### 桌面 Web 壳（实验）
+
+安装后可用 `category-web` 启动一个本地桌面窗口（源码树可用
+`.venv/bin/python -m category_app.desktop_shell`）。它在进程内启动仅监听 `127.0.0.1`
+临时端口的本地服务，并用 WebKit 6 加载与浏览器/PWA 完全相同的 Web 前端；数据库和
+`file/` 仍是本机原来那一套。原有 GTK 桌面入口 `category` 保持不变。
+
+已有库所有者时，壳会在启动时创建本地会话，让窗口直接以所有者身份打开；没有所有者时
+显示首次初始化页。自动登录只用于本机桌面窗口，浏览器/PWA 访问仍需正常登录。退出壳会
+注销该本地会话并关闭本地服务。外部链接会交给系统浏览器；本地新窗口链接在当前窗口中
+打开，下载文件保存到系统下载目录并自动避免重名。关闭窗口时，编辑页若有未保存修改，
+会先显示 WebKit 的离开确认。
 
 ## 内置 Markdown 编辑器
 

@@ -971,6 +971,23 @@ def initialize_owner(
         return token, viewer
 
 
+def create_owner_session() -> tuple[str, accounts.Viewer] | None:
+    """Create a web session for the existing owner, if setup is complete.
+
+    The desktop shell runs on the local machine and already has full access to
+    the library, so it can open the shared web UI without asking for the owner
+    password again.  Browsers and the remote PWA still authenticate normally.
+    """
+
+    with writes.transaction() as conn:
+        owner = accounts.get_owner(conn)
+        if owner is None:
+            return None
+        token = accounts.create_session(conn, int(owner["account_id"]))
+        viewer = accounts.viewer_for_account(conn, owner)
+        return token, viewer
+
+
 def create_reader_account(
     username: Any,
     password: Any,
