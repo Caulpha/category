@@ -97,6 +97,25 @@ python3 -m venv --system-site-packages .venv
 .venv/bin/python -m category_app.app
 ```
 
+## 只读 Web 阅读端（实验）
+
+用于验证浏览器/PWA 阅读路线的最小原型。它只读取当前 PostgreSQL 库与磁盘文件，
+不提供编辑、写入、登录、同步或公开分享，也不依赖 GTK：
+
+```bash
+.venv/bin/python -m category_app.web_reader --host 127.0.0.1 --port 8765
+# 打开 http://127.0.0.1:8765/
+```
+
+可浏览首页、按文件夹筛选的文件列表、标签（含内部关系实例）、搜索，并在浏览器中阅读
+Markdown 与 `.multae` 正文、图片或 PDF，或下载原文件。`.multae` 的媒体通过本机 HTTP
+流式读取；正文中的 `{{category:<id>}}` 文件卡片在 Web 中打开对应文件。阅读页会按文档
+高度自适应 iframe，顶部显示阅读进度，按 `/` 可聚焦搜索；页面带 manifest 与
+service worker，可作为 PWA 安装（需要 localhost 或 HTTPS），并适配窄屏显示。
+
+当前只监听回环地址，没有认证、权限控制或写入能力，不要直接暴露到不可信网络。
+内嵌正文上限 8 MB，媒体上限 64 MB；GTK 桌面端不受影响。
+
 ## 内置 Markdown 编辑器
 
 ```bash

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#235e57">
+  <meta name="description" content="Category 本地知识库的只读阅读端">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/png" href="/icons/icon-192.png">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
+  <title>Category Reader</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到正文</a>
+  <div class="app-shell">
+    <header class="app-header">
+      <a class="brand" href="#/" aria-label="Category Reader 首页">
+        <span class="brand-mark" aria-hidden="true">C</span>
+        <span class="brand-text">
+          <strong>Category</strong>
+          <span>Reader</span>
+        </span>
+      </a>
+      <form id="search-form" class="search-form" role="search">
+        <label class="sr-only" for="search-input">搜索文件或标签</label>
+        <span class="search-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none"
+               stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <circle cx="10.5" cy="10.5" r="6.2"></circle>
+            <path d="m15.3 15.3 4.2 4.2"></path>
+          </svg>
+        </span>
+        <input id="search-input" name="q" type="search" autocomplete="off"
+               spellcheck="false" placeholder="搜索文件、路径或标签…"
+               aria-keyshortcuts="/" title="按 / 聚焦搜索">
+        <button type="submit" class="search-submit">搜索</button>
+      </form>
+      <nav class="top-nav" aria-label="主导航">
+        <a href="#/" data-nav="home">首页</a>
+        <a href="#/files" data-nav="files">文件</a>
+        <a href="#/tags" data-nav="tags">标签</a>
+      </nav>
+    </header>
+    <div class="reading-progress" id="reading-progress" hidden aria-hidden="true"><span></span></div>
+
+    <main id="main" class="main" tabindex="-1">
+      <section class="state loading" aria-live="polite">
+        <span class="spinner" aria-hidden="true"></span>
+        <p>正在打开知识库…</p>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <span>Category Reader</span>
+      <span class="footer-dot" aria-hidden="true">·</span>
+      <span>只读模式</span>
+    </footer>
+  </div>
+  <script src="/app.js" defer></script>
+</body>
+</html>

@@ -35,6 +35,8 @@ include = ["category_app*", "multae*"]
 category_app = [
   "vendor/girepository-1.0/*.typelib",
   "vendor/katex/**/*",
+  "web/*",
+  "web/icons/*",
 ]
 
 [tool.setuptools.data-files]
