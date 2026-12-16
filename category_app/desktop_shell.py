@@ -1,10 +1,11 @@
-"""Desktop WebKit shell for the shared Category web UI.
+"""Default desktop WebKit shell for the shared Category web UI.
 
-The legacy GTK editor remains the default ``category`` entry point.  This
-experimental shell starts the local reader/editor HTTP service in-process and
-shows the same pages and API in a WebKit 6 window.  A local owner is signed in
-automatically through a session cookie kept in an ephemeral WebKit network
-session; there is no owner login bypass in the web server itself.
+The default ``category`` command (alias ``category-web``) starts the local
+reader/editor HTTP service in-process and shows the same pages and API in a
+WebKit 6 window.  The legacy GTK editor remains available as ``category-gtk``.
+A local owner is signed in automatically through a session cookie kept in an
+ephemeral WebKit network session; there is no owner login bypass in the web
+server itself.
 """
 
 from __future__ import annotations
@@ -634,19 +635,36 @@ class ShellApplication(Gtk.Application):
             )
 
 
+def _program_name() -> str:
+    invoked = Path(sys.argv[0]).name
+    if invoked in {"category", "category-web"}:
+        return invoked
+    return "category"
+
+
 def main(argv: list[str] | None = None) -> int:
+    prog = _program_name()
     parser = argparse.ArgumentParser(
-        prog="category-web",
+        prog=prog,
         description="在桌面窗口中打开共享的 Category Web 界面。",
+    )
+    parser.add_argument(
+        "--doctor",
+        action="store_true",
+        help="检查 GTK、数据库、迁移和备份工具",
     )
     parser.add_argument(
         "--version",
         action="version",
-        version=f"category-web {__version__}",
+        version=f"{prog} {__version__}",
     )
-    parser.parse_args(argv)
+    parsed = parser.parse_args(argv)
+    if parsed.doctor:
+        from .doctor import main as doctor_main
+
+        return doctor_main()
     diagnostics.configure_logging()
-    diagnostics.logger.info("category-web starting")
+    diagnostics.logger.info("%s starting", prog)
     app = ShellApplication()
     return app.run([sys.argv[0]])
 

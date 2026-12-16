@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=category (GTK)
+Name[zh_CN]=category (GTK)
+Comment=Legacy GTK interface for the Category knowledge base
+Comment[zh_CN]=Category 知识库的旧版 GTK 界面
+Exec=category-gtk
+TryExec=category-gtk
+Icon=category
+Terminal=false
+Categories=Utility;
+Keywords=category;knowledge;notes;tags;知识库;
+StartupNotify=true
+StartupWMClass=category

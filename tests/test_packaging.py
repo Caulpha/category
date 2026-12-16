@@ -23,8 +23,9 @@ def test_version_matches_pyproject() -> None:
 def test_console_script_and_data_files() -> None:
     project = _project()
     scripts = project["project"]["scripts"]
-    assert scripts["category"] == "category_app.cli:main"
+    assert scripts["category"] == "category_app.desktop_shell:main"
     assert scripts["category-web"] == "category_app.desktop_shell:main"
+    assert scripts["category-gtk"] == "category_app.cli:main"
     assert "category-tk" not in scripts
     assert "markdown-it-py>=3" in project["project"]["dependencies"]
     assert "Pillow>=10" in project["project"]["dependencies"]
@@ -34,7 +35,7 @@ def test_console_script_and_data_files() -> None:
     data_files = project["tool"]["setuptools"]["data-files"]
     assert data_files["share/applications"] == [
         "packaging/category.desktop",
-        "packaging/category-web.desktop",
+        "packaging/category-gtk.desktop",
     ]
     assert "migrations/*.sql" in data_files["share/category/migrations"]
 
@@ -43,14 +44,16 @@ def test_desktop_entry_is_relocatable() -> None:
     text = (ROOT / "packaging/category.desktop").read_text(encoding="utf-8")
     assert "Exec=category" in text
     assert "TryExec=category" in text
+    assert "StartupWMClass=category-web" in text
     assert "/home/" not in text
     assert "Path=" not in text
 
 
-def test_web_desktop_entry_is_relocatable() -> None:
-    text = (ROOT / "packaging/category-web.desktop").read_text(encoding="utf-8")
-    assert "Exec=category-web" in text
-    assert "TryExec=category-web" in text
+def test_gtk_desktop_entry_is_relocatable() -> None:
+    text = (ROOT / "packaging/category-gtk.desktop").read_text(encoding="utf-8")
+    assert "Exec=category-gtk" in text
+    assert "TryExec=category-gtk" in text
+    assert "StartupWMClass=category" in text
     assert "/home/" not in text
     assert "Path=" not in text
 

@@ -17,7 +17,7 @@
 | 项 | 当前 |
 |---|---|
 | 语言 | Python 3.12 |
-| 界面 | GTK 4（PyGObject），仅 Linux 桌面 |
+| 界面 | 默认 WebKit 6 桌面 Web 壳，保留旧 GTK 4 界面（均仅 Linux 桌面） |
 | 数据库 | PostgreSQL 16+，库名 `category`，结构由迁移管理 |
 | 应用状态 | `~/.config/category/config.json`，`CATEGORY_CONFIG` 可覆盖 |
 | 语义向量 | LanceDB（可选依赖，未安装时自动降级） |
@@ -38,13 +38,16 @@ python3 -m venv --system-site-packages .venv
 
 `category --doctor` 会检查 Python 3.12、GTK 4、WebKit 6、GtkSource 5、`pg_dump`、
 数据库连接和迁移状态；任何必需项失败都会返回非零。`category --version` 输出版本。
-不安装也可继续用 `python3 -m category_app.app` 运行源码树。
+不安装时可用 `python3 -m category_app.desktop_shell` 运行默认桌面 Web 壳；旧 GTK 界面
+仍可用 `python3 -m category_app.app`。
 
-`pip install .` 会安装 `category` 与 `category-web` 两个命令、两个桌面入口、图标和迁移
-SQL。源码树运行时受管文件仍在仓库根 `file/`（保持旧行为）；安装后使用
+`pip install .` 会安装 `category`（默认桌面 Web 壳）、`category-web`（同一 Web 壳的
+别名）与 `category-gtk`（旧 GTK 界面）三个命令、两个桌面入口、图标和迁移 SQL。源码树
+运行时受管文件仍在仓库根 `file/`（保持旧行为）；安装后使用
 `$XDG_DATA_HOME/category/file`（默认 `~/.local/share/category/file`），可用
-`CATEGORY_DATA_DIR` 覆盖。两个桌面入口分别使用 `Exec=category` 与
-`Exec=category-web`，不再依赖仓库绝对路径。
+`CATEGORY_DATA_DIR` 覆盖。两个桌面入口分别使用 `Exec=category`（默认 Web 壳）与
+`Exec=category-gtk`（旧 GTK 界面），不再依赖仓库绝对路径。从旧版本升级后，请重新执行
+安装命令以刷新 `category`/`category-gtk` 命令和桌面入口。
 
 开发时可用：
 
@@ -55,7 +58,7 @@ python3 -m pip install -e '.[dev]'
 ### Windows
 
 Windows 端的 Tkinter 前端、内置 PostgreSQL 和安装器已停止维护，并从主仓库移除。
-项目现在只支持 Linux GTK 桌面；旧版 Windows 源码、安装器和说明已归档，不再随
+项目现在只支持 Linux 桌面；旧版 Windows 源码、安装器和说明已归档，不再随
 主仓库构建或测试。仍想使用 Category 的 Windows 用户请改用 Linux。
 
 ## 数据库迁移
@@ -87,15 +90,17 @@ python3 -m pip install -r requirements-semantic.txt
 ## 运行
 
 ```bash
-python3 -m category_app.app
+python3 -m category_app.desktop_shell
 ```
+
+旧 GTK 界面仍可用 `python3 -m category_app.app` 启动。
 
 数据库连接默认 `postgresql://caulpha:category@127.0.0.1:5432/category`，可用 `CATEGORY_DSN` 覆盖；配置在 `~/.config/category/config.json`（`CATEGORY_CONFIG` 覆盖）。语义搜索需要可选依赖：
 
 ```bash
 python3 -m venv --system-site-packages .venv
 .venv/bin/pip install -r requirements-semantic.txt
-.venv/bin/python -m category_app.app
+.venv/bin/python -m category_app.desktop_shell
 ```
 
 ## Web 阅读与编辑端（实验）
@@ -135,12 +140,13 @@ service worker，可作为 PWA 安装（需要 localhost 或 HTTPS），并适�
 到不可信网络；公网访问请放在 HTTPS 反向代理之后。内嵌正文上限 8 MB，媒体上限 64 MB；
 GTK 桌面端不受影响。
 
-### 桌面 Web 壳（实验）
+### 桌面 Web 壳（默认）
 
-安装后可用 `category-web` 启动一个本地桌面窗口（源码树可用
-`.venv/bin/python -m category_app.desktop_shell`）。它在进程内启动仅监听 `127.0.0.1`
-临时端口的本地服务，并用 WebKit 6 加载与浏览器/PWA 完全相同的 Web 前端；数据库和
-`file/` 仍是本机原来那一套。原有 GTK 桌面入口 `category` 保持不变。
+安装后默认的 `category` 命令与主桌面入口会启动一个本地桌面窗口（别名
+`category-web`；源码树可用 `.venv/bin/python -m category_app.desktop_shell`）。它在
+进程内启动仅监听 `127.0.0.1` 临时端口的本地服务，并用 WebKit 6 加载与浏览器/PWA
+完全相同的 Web 前端；数据库和 `file/` 仍是本机原来那一套。旧 GTK 界面仍保留，可用
+`category-gtk` 命令或菜单里的「category (GTK)」启动器打开。
 
 已有库所有者时，壳会在启动时创建本地会话，让窗口直接以所有者身份打开；没有所有者时
 显示首次初始化页。自动登录只用于本机桌面窗口，浏览器/PWA 访问仍需正常登录。退出壳会

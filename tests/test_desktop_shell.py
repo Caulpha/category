@@ -271,3 +271,19 @@ def test_shell_window_close_waits_for_the_web_view_before_unload(monkeypatch):
     assert desktop_shell.ShellWindow._on_close_request(window) is False
     assert cleaned_up == [window._view]
     assert window._closed is True
+
+
+def test_main_version_reports_the_invoked_command(monkeypatch, capsys):
+    for name in ("category", "category-web"):
+        monkeypatch.setattr(desktop_shell.sys, "argv", [f"/usr/bin/{name}", "--version"])
+        with pytest.raises(SystemExit) as excinfo:
+            desktop_shell.main(["--version"])
+        assert excinfo.value.code == 0
+        assert capsys.readouterr().out.strip() == f"{name} {desktop_shell.__version__}"
+
+
+def test_main_doctor_delegates_without_starting_the_shell(monkeypatch):
+    import category_app.doctor as doctor
+
+    monkeypatch.setattr(doctor, "main", lambda: 7)
+    assert desktop_shell.main(["--doctor"]) == 7
