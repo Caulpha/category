@@ -1,27 +1,33 @@
-"""Read-only web/PWA reader: a small HTTP API over the existing library.
+"""Web/PWA reader and small account/ACL management API over the library.
 
-This is a deliberately small prototype.  It never writes to PostgreSQL, never
-edits files and never exposes the desktop GTK application.  The API is served
-from the same process as the static web shell; rendered Markdown keeps the
-desktop renderer's local KaTeX support.
+The desktop remains the only editor.  The browser can read the resources the
+current viewer is allowed to read, and the library owner can manage reader
+accounts, groups and the public/group visibility of files and tags.  The API is
+served from the same process as the static web shell; rendered Markdown keeps
+the desktop renderer's local KaTeX support.
 
 Run with::
 
     python -m category_app.web_reader --port 8765
 
-The server is intended for loopback use or a trusted LAN without authentication.
+The first owner is created from the browser on loopback or with
+``python -m category_app.accounts init-owner``.  Session cookies are HttpOnly,
+SameSite=Lax and stored hashed in PostgreSQL.
 """
 
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import mimetypes
+import os
 import re
 import shutil
 import sys
 import traceback
 from contextlib import contextmanager
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -29,12 +35,14 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import multae
 
-from . import db, markdown_render, service
+from . import accounts, db, markdown_render, operations, service
+from .migrate import apply_migrations
 from .special_tokens import FILE_REF_RE
 
 MAX_TEXT_BYTES = 8 * 1024 * 1024
 MAX_MEDIA_BYTES = 64 * 1024 * 1024
 MAX_INLINE_ATTACHMENT_BYTES = 1024 * 1024
+MAX_JSON_BYTES = 64 * 1024
 
 _TEXT_MIMES = {
     "application/json",
@@ -191,6 +199,10 @@ class UnreadableFileError(ReaderError):
     status = 422
 
 
+class PayloadTooLargeError(ReaderError):
+    status = 413
+
+
 def _mime_for(row: dict[str, Any], path: Path | None = None) -> str:
     mime = str(row.get("mime") or "").strip()
     if not mime:
@@ -290,6 +302,77 @@ def _public_pair(row: dict[str, Any], kind: str) -> dict[str, Any]:
     }
 
 
+def _visible_files(rows: list[dict[str, Any]], access: accounts.AccessContext) -> list[dict[str, Any]]:
+    return [row for row in rows if access.can_read_file(int(row["file_id"]))]
+
+
+def _visible_tags(rows: list[dict[str, Any]], access: accounts.AccessContext) -> list[dict[str, Any]]:
+    return [row for row in rows if access.can_read_tag(int(row["tag_id"]))]
+
+
+def _visible_file_edges(
+    rows: list[dict[str, Any]],
+    access: accounts.AccessContext,
+) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        if not access.can_read_file(int(row["other_id"])):
+            continue
+        relation_id = _relation_id(row)
+        if relation_id is None or not access.can_read_tag(relation_id):
+            continue
+        result.append(row)
+    return result
+
+
+def _visible_tag_edges(
+    rows: list[dict[str, Any]],
+    access: accounts.AccessContext,
+) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        if not access.can_read_tag(int(row["other_id"])):
+            continue
+        relation_id = _relation_id(row)
+        if relation_id is None or not access.can_read_tag(relation_id):
+            continue
+        result.append(row)
+    return result
+
+
+def _visible_tag_pairs(
+    rows: list[dict[str, Any]],
+    access: accounts.AccessContext,
+) -> list[dict[str, Any]]:
+    return [
+        row
+        for row in rows
+        if access.can_read_tag(int(row["src_id"])) and access.can_read_tag(int(row["dst_id"]))
+    ]
+
+
+def _visible_file_pairs(
+    rows: list[dict[str, Any]],
+    access: accounts.AccessContext,
+) -> list[dict[str, Any]]:
+    return [
+        row
+        for row in rows
+        if access.can_read_file(int(row["src_id"])) and access.can_read_file(int(row["dst_id"]))
+    ]
+
+
+def _public_viewer(viewer: accounts.Viewer) -> dict[str, Any] | None:
+    if not viewer.authenticated:
+        return None
+    return {
+        "account_id": viewer.account_id,
+        "username": viewer.username,
+        "display_name": viewer.display_name,
+        "is_owner": viewer.is_owner,
+    }
+
+
 def _is_text_mime(mime: str) -> bool:
     return mime.startswith("text/") or mime in _TEXT_MIMES
 
@@ -347,7 +430,7 @@ def _inject_reader_head(document: str) -> str:
 
 
 class WebReader:
-    """Read-only facade over the service layer plus static asset metadata."""
+    """Reader and permission-management facade over the service layer."""
 
     def __init__(
         self,
@@ -367,59 +450,297 @@ class WebReader:
         with self._connect() as conn:
             yield conn
 
-    def library(self) -> dict[str, int]:
-        with self._connection() as conn:
-            return {str(key): int(value) for key, value in service.library_counts(conn).items()}
+    def _access(self, conn: Any, viewer: accounts.Viewer) -> accounts.AccessContext:
+        return accounts.load_access(conn, viewer)
 
-    def files(self) -> list[dict[str, Any]]:
-        with self._connection() as conn:
-            return [_public_file(row) for row in service.list_files(conn)]
+    @staticmethod
+    def _require_owner(viewer: accounts.Viewer) -> None:
+        if not viewer.authenticated:
+            raise accounts.AuthenticationError("请先登录")
+        accounts.require_owner(viewer)
 
-    def tags(self) -> list[dict[str, Any]]:
+    def session_viewer(self, token: str | None) -> accounts.Viewer:
+        if not token:
+            return accounts.ANONYMOUS
         with self._connection() as conn:
-            return [_public_tag(row) for row in service.list_tags(conn)]
+            return accounts.session_viewer(conn, token)
 
-    def file_detail(self, file_id: int) -> dict[str, Any]:
+    def auth_status(self, viewer: accounts.Viewer = accounts.ANONYMOUS) -> dict[str, Any]:
         with self._connection() as conn:
-            page = service.file_page(conn, file_id)
+            setup_required = accounts.setup_required(conn)
+        return {
+            "setup_required": setup_required,
+            "authenticated": viewer.authenticated,
+            "viewer": _public_viewer(viewer),
+        }
+
+    def setup_owner(
+        self,
+        username: str,
+        password: str,
+        display_name: str = "",
+    ) -> tuple[str, accounts.Viewer]:
+        return operations.initialize_owner(username, password, display_name)
+
+    def login(
+        self,
+        username: str,
+        password: str,
+    ) -> tuple[str, accounts.Viewer] | None:
+        return operations.login_account(username, password)
+
+    def logout(self, token: str | None) -> None:
+        operations.logout_account(token)
+
+    def admin_overview(self, viewer: accounts.Viewer) -> dict[str, Any]:
+        self._require_owner(viewer)
+        with self._connection() as conn:
+            accounts_rows = accounts.list_accounts(conn)
+            groups = accounts.list_groups(conn)
+            files = []
+            for row in service.list_files(conn):
+                item = _public_file(row)
+                item["permissions"] = accounts.get_file_acl(conn, item["file_id"])
+                files.append(item)
+            tags = []
+            for row in service.list_tags(conn):
+                item = _public_tag_detail(row)
+                item["permissions"] = accounts.get_tag_acl(conn, item["tag_id"])
+                tags.append(item)
+        return {
+            "accounts": accounts_rows,
+            "groups": groups,
+            "files": files,
+            "tags": tags,
+        }
+
+    def create_account(
+        self,
+        viewer: accounts.Viewer,
+        username: str,
+        password: str,
+        display_name: str = "",
+    ) -> dict[str, Any]:
+        self._require_owner(viewer)
+        return operations.create_reader_account(username, password, display_name)
+
+    def create_group(
+        self,
+        viewer: accounts.Viewer,
+        group_name: str,
+        member_ids: list[int] | tuple[int, ...] = (),
+    ) -> dict[str, Any]:
+        self._require_owner(viewer)
+        return operations.create_account_group(
+            group_name,
+            viewer.account_id,
+            member_ids,
+        )
+
+    def set_group_member(
+        self,
+        viewer: accounts.Viewer,
+        group_id: int,
+        account_id: int,
+        present: bool,
+    ) -> dict[str, Any]:
+        self._require_owner(viewer)
+        return operations.set_account_group_member(group_id, account_id, present)
+
+    def set_file_acl(
+        self,
+        viewer: accounts.Viewer,
+        file_id: int,
+        *,
+        read_scope: str,
+        read_group_id: int | None = None,
+        download_scope: str,
+        download_group_id: int | None = None,
+    ) -> dict[str, Any]:
+        self._require_owner(viewer)
+        return operations.update_file_acl(
+            file_id,
+            read_scope=read_scope,
+            read_group_id=read_group_id,
+            download_scope=download_scope,
+            download_group_id=download_group_id,
+            updated_by=viewer.account_id,
+        )
+
+    def set_tag_acl(
+        self,
+        viewer: accounts.Viewer,
+        tag_id: int,
+        *,
+        read_scope: str,
+        read_group_id: int | None = None,
+    ) -> dict[str, Any]:
+        self._require_owner(viewer)
+        return operations.update_tag_acl(
+            tag_id,
+            read_scope=read_scope,
+            read_group_id=read_group_id,
+            updated_by=viewer.account_id,
+        )
+
+    @staticmethod
+    def _visible_counts(
+        conn: Any,
+        access: accounts.AccessContext,
+    ) -> dict[str, int]:
+        file_ids = sorted(access.file_ids)
+        tag_ids = sorted(access.tag_ids)
+        relations = 0
+        if file_ids and tag_ids:
+            relations += int(
+                db.scalar(
+                    conn,
+                    """
+                    select count(*) from category.file_rel
+                    where src = any(%s::bigint[])
+                      and dst = any(%s::bigint[])
+                      and rel = any(%s::bigint[])
+                    """,
+                    (file_ids, file_ids, tag_ids),
+                )
+                or 0
+            )
+        if tag_ids:
+            relations += int(
+                db.scalar(
+                    conn,
+                    """
+                    select count(*) from category.tag_rel
+                    where src = any(%s::bigint[])
+                      and dst = any(%s::bigint[])
+                      and rel = any(%s::bigint[])
+                    """,
+                    (tag_ids, tag_ids, tag_ids),
+                )
+                or 0
+            )
+        return {"files": len(file_ids), "tags": len(tag_ids), "relations": relations}
+
+    def library(self, viewer: accounts.Viewer = accounts.ANONYMOUS) -> dict[str, int]:
+        with self._connection() as conn:
+            access = self._access(conn, viewer)
+            if access.is_owner:
+                return {str(key): int(value) for key, value in service.library_counts(conn).items()}
+            return self._visible_counts(conn, access)
+
+    def files(self, viewer: accounts.Viewer = accounts.ANONYMOUS) -> list[dict[str, Any]]:
+        with self._connection() as conn:
+            access = self._access(conn, viewer)
+            rows = service.list_files(conn)
+            return [_public_file(row) for row in _visible_files(rows, access)]
+
+    def tags(self, viewer: accounts.Viewer = accounts.ANONYMOUS) -> list[dict[str, Any]]:
+        with self._connection() as conn:
+            access = self._access(conn, viewer)
+            rows = service.list_tags(conn)
+            return [_public_tag(row) for row in _visible_tags(rows, access)]
+
+    def file_detail(
+        self,
+        file_id: int,
+        viewer: accounts.Viewer = accounts.ANONYMOUS,
+    ) -> dict[str, Any]:
+        with self._connection() as conn:
+            access = self._access(conn, viewer)
+            page = service.file_page(conn, file_id) if access.can_read_file(file_id) else None
         if page is None:
             raise NotFoundError("未找到文件")
-        return {
+        result = {
             "file": _public_file(page["file"]),
-            "tags": [_public_tag(row) for row in page["tags"]],
-            "edges_out": [_public_file_edge(row) for row in page["edges_out"]],
-            "edges_in": [_public_file_edge(row) for row in page["edges_in"]],
+            "tags": [_public_tag(row) for row in _visible_tags(page["tags"], access)],
+            "edges_out": [
+                _public_file_edge(row)
+                for row in _visible_file_edges(page["edges_out"], access)
+            ],
+            "edges_in": [
+                _public_file_edge(row)
+                for row in _visible_file_edges(page["edges_in"], access)
+            ],
+            "can_download": access.can_download(file_id),
         }
+        if viewer.is_owner:
+            with self._connection() as conn:
+                result["permissions"] = accounts.get_file_acl(conn, file_id)
+        return result
 
-    def tag_detail(self, tag_id: int) -> dict[str, Any]:
+    def tag_detail(
+        self,
+        tag_id: int,
+        viewer: accounts.Viewer = accounts.ANONYMOUS,
+    ) -> dict[str, Any]:
         with self._connection() as conn:
-            page = service.tag_page(conn, tag_id)
+            access = self._access(conn, viewer)
+            page = service.tag_page(conn, tag_id) if access.can_read_tag(tag_id) else None
         if page is None:
             raise NotFoundError("未找到标签")
-        return {
+        result = {
             "tag": _public_tag_detail(page["tag"]),
-            "files": [_public_file(row) for row in page["files"]],
-            "edges_out": [_public_tag_edge(row) for row in page["edges_out"]],
-            "edges_in": [_public_tag_edge(row) for row in page["edges_in"]],
-            "rel_tag_edges": [_public_pair(row, "src") for row in page["rel_tag_edges"]],
-            "rel_file_edges": [_public_pair(row, "src") for row in page["rel_file_edges"]],
+            "files": [
+                _public_file(row) for row in _visible_files(page["files"], access)
+            ],
+            "edges_out": [
+                _public_tag_edge(row)
+                for row in _visible_tag_edges(page["edges_out"], access)
+            ],
+            "edges_in": [
+                _public_tag_edge(row)
+                for row in _visible_tag_edges(page["edges_in"], access)
+            ],
+            "rel_tag_edges": [
+                _public_pair(row, "src")
+                for row in _visible_tag_pairs(page["rel_tag_edges"], access)
+            ],
+            "rel_file_edges": [
+                _public_pair(row, "src")
+                for row in _visible_file_pairs(page["rel_file_edges"], access)
+            ],
         }
+        if viewer.is_owner:
+            with self._connection() as conn:
+                result["permissions"] = accounts.get_tag_acl(conn, tag_id)
+        return result
 
-    def search(self, query: str, *, limit: int = 200) -> dict[str, Any]:
+    def search(
+        self,
+        query: str,
+        *,
+        limit: int = 200,
+        viewer: accounts.Viewer = accounts.ANONYMOUS,
+    ) -> dict[str, Any]:
         query = query.strip()
         if not query:
             return {"query": "", "files": [], "tags": []}
         with self._connection() as conn:
-            result = service.basic_search(conn, query, limit=limit)
+            access = self._access(conn, viewer)
+            if access.is_owner:
+                result = service.basic_search(conn, query, limit=limit)
+            else:
+                result = service.basic_search(
+                    conn,
+                    query,
+                    limit=limit,
+                    file_ids=access.file_ids,
+                    tag_ids=access.tag_ids,
+                )
         return {
             "query": query,
             "files": [_public_file(row) for row in result["files"]],
             "tags": [_public_tag(row) for row in result["tags"]],
         }
 
-    def _file_path(self, file_id: int) -> tuple[dict[str, Any], Path]:
+    def _file_path(
+        self,
+        file_id: int,
+        viewer: accounts.Viewer = accounts.ANONYMOUS,
+    ) -> tuple[dict[str, Any], Path, accounts.AccessContext]:
         with self._connection() as conn:
-            page = service.file_page(conn, file_id)
+            access = self._access(conn, viewer)
+            page = service.file_page(conn, file_id) if access.can_read_file(file_id) else None
         if page is None:
             raise NotFoundError("未找到文件")
         row = page["file"]
@@ -430,14 +751,28 @@ class WebReader:
         path = Path(root_key) / rel_path
         if not path.is_file():
             raise NotFoundError("文件不存在或已被移动")
-        return row, path
+        return row, path, access
 
-    def raw_file(self, file_id: int) -> tuple[Path, str, str]:
-        row, path = self._file_path(file_id)
-        return path, _mime_for(row, path), path.name
+    def raw_file(
+        self,
+        file_id: int,
+        viewer: accounts.Viewer = accounts.ANONYMOUS,
+    ) -> tuple[Path, str, str, bool, str]:
+        row, path, access = self._file_path(file_id, viewer)
+        return (
+            path,
+            _mime_for(row, path),
+            path.name,
+            access.can_download(file_id),
+            _preview_kind(row),
+        )
 
-    def content(self, file_id: int) -> str:
-        row, path = self._file_path(file_id)
+    def content(
+        self,
+        file_id: int,
+        viewer: accounts.Viewer = accounts.ANONYMOUS,
+    ) -> str:
+        row, path, access = self._file_path(file_id, viewer)
         if _preview_kind(row) != "document":
             raise UnsupportedPreviewError("此文件不支持内嵌阅读")
         if path.suffix.lower() == ".multae":
@@ -448,7 +783,7 @@ class WebReader:
             text = path.read_text(encoding="utf-8", errors="replace")
             embeds = {}
         with self._connection() as conn:
-            file_refs = self._file_refs(conn, text, file_id)
+            file_refs = self._file_refs(conn, text, file_id, access)
         document = markdown_render.render_document(
             text,
             embeds=embeds,
@@ -457,8 +792,13 @@ class WebReader:
         )
         return _inject_reader_head(document)
 
-    def media(self, file_id: int, packet_id: int) -> tuple[bytes, str]:
-        _, path = self._file_path(file_id)
+    def media(
+        self,
+        file_id: int,
+        packet_id: int,
+        viewer: accounts.Viewer = accounts.ANONYMOUS,
+    ) -> tuple[bytes, str]:
+        _, path, _access = self._file_path(file_id, viewer)
         if path.suffix.lower() != ".multae":
             raise NotFoundError("该文件没有可读取的媒体")
         with _open_multae(path) as reader:
@@ -484,9 +824,14 @@ class WebReader:
         conn: Any,
         text: str,
         excluding_file_id: int,
+        access: accounts.AccessContext,
     ) -> dict[int, tuple[str, str, int]]:
         ids = sorted({int(match.group(1)) for match in FILE_REF_RE.finditer(text)})
-        ids = [file_id for file_id in ids if file_id != excluding_file_id]
+        ids = [
+            file_id
+            for file_id in ids
+            if file_id != excluding_file_id and access.can_read_file(file_id)
+        ]
         if not ids:
             return {}
         rows = db.rows(
@@ -550,7 +895,7 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
         self._dispatch(head=True)
 
     def do_POST(self) -> None:
-        self._method_not_allowed()
+        self._dispatch(head=False, post=True)
 
     def do_PUT(self) -> None:
         self._method_not_allowed()
@@ -565,15 +910,21 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
         return
 
     def _method_not_allowed(self) -> None:
+        self.close_connection = True
         self.send_response(405)
         self.send_header("Allow", "GET, HEAD")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _dispatch(self, *, head: bool) -> None:
+    def _dispatch(self, *, head: bool, post: bool = False) -> None:
         parsed = urlsplit(self.path)
         try:
-            self._route(unquote(parsed.path), parse_qs(parsed.query), head=head)
+            if post:
+                self._route_post(unquote(parsed.path))
+            else:
+                self._route(unquote(parsed.path), parse_qs(parsed.query), head=head)
+        except accounts.AccountError as exc:
+            self._send_json(exc.status, {"error": exc.message}, head=head)
         except ReaderError as exc:
             self._send_json(exc.status, {"error": exc.message}, head=head)
         except (BrokenPipeError, ConnectionResetError):
@@ -582,19 +933,95 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
             traceback.print_exc(file=sys.stderr)
             self._send_json(500, {"error": f"服务器内部错误：{exc}"}, head=head)
 
+    def _setup_allowed(self) -> bool:
+        override = os.environ.get("CATEGORY_ALLOW_REMOTE_SETUP", "").strip().lower()
+        if override in {"1", "true", "yes", "on"}:
+            return True
+        address = str(self.client_address[0]) if self.client_address else ""
+        try:
+            return ipaddress.ip_address(address).is_loopback
+        except ValueError:
+            return False
+
+    def _cookie(self, name: str) -> str | None:
+        raw_cookie = self.headers.get("Cookie", "")
+        if not raw_cookie:
+            return None
+        jar = SimpleCookie()
+        try:
+            jar.load(raw_cookie)
+        except CookieError:
+            return None
+        morsel = jar.get(name)
+        return morsel.value if morsel is not None else None
+
+    def _session_token(self) -> str | None:
+        return self._cookie(accounts.SESSION_COOKIE)
+
+    def _current_viewer(self) -> accounts.Viewer:
+        return self.server.reader.session_viewer(self._session_token())
+
+    def _session_cookie(self, token: str, *, clear: bool = False) -> str:
+        parts = [
+            f"{accounts.SESSION_COOKIE}={'' if clear else token}",
+            "Path=/",
+            "HttpOnly",
+            "SameSite=Lax",
+        ]
+        parts.append("Max-Age=0" if clear else f"Max-Age={accounts.SESSION_TTL_SECONDS}")
+        proto = self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
+        if proto == "https":
+            parts.append("Secure")
+        return "; ".join(parts)
+
+    def _read_json(self) -> dict[str, Any]:
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            if self.headers.get("Transfer-Encoding"):
+                self.close_connection = True
+                raise BadRequestError("不支持分块请求")
+            return {}
+        try:
+            length = int(raw_length)
+        except ValueError as exc:
+            self.close_connection = True
+            raise BadRequestError("Content-Length 无效") from exc
+        if length < 0:
+            self.close_connection = True
+            raise BadRequestError("Content-Length 无效")
+        if length > MAX_JSON_BYTES:
+            self.close_connection = True
+            raise PayloadTooLargeError("请求体过大")
+        raw = self.rfile.read(length) if length else b""
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise BadRequestError("请求体不是有效 JSON") from exc
+        if not isinstance(data, dict):
+            raise BadRequestError("请求体必须是 JSON 对象")
+        return data
+
     def _route(self, path: str, query: dict[str, list[str]], *, head: bool) -> None:
         static = _STATIC_FILES.get(path)
         if static is not None:
             self._send_static(static[0], static[1], head=head)
             return
+        if not path.startswith("/api/"):
+            raise NotFoundError("页面不存在")
+        viewer = self._current_viewer()
+        if path == "/api/auth/status":
+            self._send_json(200, self.server.reader.auth_status(viewer), head=head)
+            return
         if path == "/api/library":
-            self._send_json(200, self.server.reader.library(), head=head)
+            self._send_json(200, self.server.reader.library(viewer), head=head)
             return
         if path == "/api/files":
-            self._send_json(200, {"files": self.server.reader.files()}, head=head)
+            self._send_json(200, {"files": self.server.reader.files(viewer)}, head=head)
             return
         if path == "/api/tags":
-            self._send_json(200, {"tags": self.server.reader.tags()}, head=head)
+            self._send_json(200, {"tags": self.server.reader.tags(viewer)}, head=head)
             return
         if path == "/api/search":
             raw_limit = _query_value(query, "limit", "200")
@@ -605,18 +1032,29 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
             limit = max(1, min(limit, 200))
             self._send_json(
                 200,
-                self.server.reader.search(_query_value(query, "q"), limit=limit),
+                self.server.reader.search(
+                    _query_value(query, "q"),
+                    limit=limit,
+                    viewer=viewer,
+                ),
                 head=head,
             )
+            return
+        if path == "/api/admin":
+            self._send_json(200, self.server.reader.admin_overview(viewer), head=head)
             return
 
         match = re.fullmatch(r"/api/files/(\d+)", path)
         if match:
-            self._send_json(200, self.server.reader.file_detail(int(match.group(1))), head=head)
+            self._send_json(
+                200,
+                self.server.reader.file_detail(int(match.group(1)), viewer),
+                head=head,
+            )
             return
         match = re.fullmatch(r"/api/files/(\d+)/content", path)
         if match:
-            document = self.server.reader.content(int(match.group(1)))
+            document = self.server.reader.content(int(match.group(1)), viewer)
             self._send_bytes(
                 200,
                 document.encode("utf-8"),
@@ -628,22 +1066,29 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
         match = re.fullmatch(r"/api/files/(\d+)/raw", path)
         if match:
             file_id = int(match.group(1))
-            path_on_disk, mime, filename = self.server.reader.raw_file(file_id)
-            download = _query_value(query, "download", "0") in {"1", "true", "yes"}
-            if not download:
-                row, _ = self.server.reader._file_path(file_id)
-                download = _preview_kind(row) == "file"
+            path_on_disk, mime, filename, can_download, preview = self.server.reader.raw_file(
+                file_id,
+                viewer,
+            )
+            requested_download = _query_value(query, "download", "0") in {"1", "true", "yes"}
+            attachment = requested_download or preview == "file"
+            if attachment and not can_download:
+                raise accounts.AccessDeniedError("当前账户没有下载此文件的权限")
             self._send_file(
                 path_on_disk,
                 mime,
                 filename,
                 head=head,
-                attachment=download,
+                attachment=attachment,
             )
             return
         match = re.fullmatch(r"/api/files/(\d+)/media/(\d+)", path)
         if match:
-            data, mime = self.server.reader.media(int(match.group(1)), int(match.group(2)))
+            data, mime = self.server.reader.media(
+                int(match.group(1)),
+                int(match.group(2)),
+                viewer,
+            )
             self._send_bytes(
                 200,
                 data,
@@ -654,11 +1099,113 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
             return
         match = re.fullmatch(r"/api/tags/(\d+)", path)
         if match:
-            self._send_json(200, self.server.reader.tag_detail(int(match.group(1))), head=head)
+            self._send_json(
+                200,
+                self.server.reader.tag_detail(int(match.group(1)), viewer),
+                head=head,
+            )
             return
-        if path.startswith("/api/"):
-            raise NotFoundError("接口不存在")
-        raise NotFoundError("页面不存在")
+        raise NotFoundError("接口不存在")
+
+    def _route_post(self, path: str) -> None:
+        body = self._read_json()
+        if path == "/api/auth/setup":
+            if not self._setup_allowed():
+                raise accounts.AccessDeniedError("首次初始化只能从本机完成")
+            token, viewer = self.server.reader.setup_owner(
+                body.get("username", ""),
+                body.get("password", ""),
+                body.get("display_name", ""),
+            )
+            self._send_json(
+                200,
+                {"viewer": _public_viewer(viewer)},
+                head=False,
+                cookies=[self._session_cookie(token)],
+            )
+            return
+        if path == "/api/auth/login":
+            result = self.server.reader.login(
+                body.get("username", ""),
+                body.get("password", ""),
+            )
+            if result is None:
+                raise accounts.AuthenticationError("用户名或密码不正确")
+            token, viewer = result
+            self._send_json(
+                200,
+                {"viewer": _public_viewer(viewer)},
+                head=False,
+                cookies=[self._session_cookie(token)],
+            )
+            return
+        if path == "/api/auth/logout":
+            self.server.reader.logout(self._session_token())
+            self._send_json(
+                200,
+                {"ok": True},
+                head=False,
+                cookies=[self._session_cookie("", clear=True)],
+            )
+            return
+
+        viewer = self._current_viewer()
+        if path == "/api/admin/accounts":
+            account = self.server.reader.create_account(
+                viewer,
+                body.get("username", ""),
+                body.get("password", ""),
+                body.get("display_name", ""),
+            )
+            self._send_json(200, {"account": account}, head=False)
+            return
+        if path == "/api/admin/groups":
+            member_ids = body.get("member_ids", [])
+            if not isinstance(member_ids, list):
+                raise BadRequestError("member_ids 必须是整数列表")
+            group = self.server.reader.create_group(
+                viewer,
+                body.get("group_name", ""),
+                member_ids,
+            )
+            self._send_json(200, {"group": group}, head=False)
+            return
+        match = re.fullmatch(r"/api/admin/groups/(\d+)/members", path)
+        if match:
+            present = body.get("present")
+            if not isinstance(present, bool):
+                raise BadRequestError("present 必须是布尔值")
+            group = self.server.reader.set_group_member(
+                viewer,
+                int(match.group(1)),
+                body.get("account_id"),
+                present,
+            )
+            self._send_json(200, {"group": group}, head=False)
+            return
+        match = re.fullmatch(r"/api/files/(\d+)/acl", path)
+        if match:
+            permissions = self.server.reader.set_file_acl(
+                viewer,
+                int(match.group(1)),
+                read_scope=body.get("read_scope"),
+                read_group_id=body.get("read_group_id"),
+                download_scope=body.get("download_scope"),
+                download_group_id=body.get("download_group_id"),
+            )
+            self._send_json(200, {"permissions": permissions}, head=False)
+            return
+        match = re.fullmatch(r"/api/tags/(\d+)/acl", path)
+        if match:
+            permissions = self.server.reader.set_tag_acl(
+                viewer,
+                int(match.group(1)),
+                read_scope=body.get("read_scope"),
+                read_group_id=body.get("read_group_id"),
+            )
+            self._send_json(200, {"permissions": permissions}, head=False)
+            return
+        self._method_not_allowed()
 
     def _send_static(self, relative: str, content_type: str, *, head: bool) -> None:
         path = (self.server.reader.static_root / relative).resolve()
@@ -720,6 +1267,7 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
         *,
         head: bool,
         headers: dict[str, str] | None = None,
+        cookies: list[str] | None = None,
     ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -728,11 +1276,20 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         for key, value in (headers or {}).items():
             self.send_header(key, value)
+        for cookie in cookies or []:
+            self.send_header("Set-Cookie", cookie)
         self.end_headers()
         if not head:
             self.wfile.write(body)
 
-    def _send_json(self, status: int, payload: Any, *, head: bool) -> None:
+    def _send_json(
+        self,
+        status: int,
+        payload: Any,
+        *,
+        head: bool,
+        cookies: list[str] | None = None,
+    ) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self._send_bytes(
             status,
@@ -740,6 +1297,7 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
             "application/json; charset=utf-8",
             head=head,
             headers={"Cache-Control": "no-store"},
+            cookies=cookies,
         )
 
 
@@ -750,7 +1308,7 @@ def create_server(
     reader: WebReader | None = None,
     static_root: str | Path | None = None,
 ) -> ReaderHTTPServer:
-    """Create a threaded read-only HTTP server bound to ``host:port``."""
+    """Create a threaded browser/PWA reading server bound to ``host:port``."""
     if reader is None:
         reader = WebReader(static_root=static_root)
     return ReaderHTTPServer((host, port), ReaderRequestHandler, reader=reader)
@@ -758,11 +1316,17 @@ def create_server(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Serve a read-only browser/PWA reader for the local Category library."
+        description="Serve the browser/PWA reader and account API for Category."
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args(argv)
+    try:
+        with db.connect() as conn:
+            apply_migrations(conn)
+    except Exception as exc:
+        print(f"Category reader: 数据库初始化失败：{exc}", file=sys.stderr)
+        return 1
     server = create_server(args.host, args.port)
     host, port = server.server_address[:2]
     print(f"Category reader: http://{host}:{port}/", flush=True)

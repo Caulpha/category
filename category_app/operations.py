@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from . import actions, backup, db, history, multae, semantic, service, writes
+from . import accounts, actions, backup, db, history, multae, semantic, service, writes
 
 
 def _unique_ids(values: Iterable[int]) -> list[int]:
@@ -720,6 +720,12 @@ u_file_map AS (
     SET file_id = m.temp_id
     FROM mapping m
     WHERE x.file_id = m.old_id
+),
+u_file_acl AS (
+    UPDATE category.file_acl x
+    SET file_id = m.temp_id
+    FROM mapping m
+    WHERE x.file_id = m.old_id
 )
 SELECT 1
 """
@@ -750,6 +756,12 @@ u_file_rel AS (
 ),
 u_file_map AS (
     UPDATE category.file_map x
+    SET file_id = m.new_id
+    FROM mapping m
+    WHERE x.file_id = m.temp_id
+),
+u_file_acl AS (
+    UPDATE category.file_acl x
     SET file_id = m.new_id
     FROM mapping m
     WHERE x.file_id = m.temp_id
@@ -797,6 +809,12 @@ u_tag_map AS (
     SET tag_id = m.temp_id
     FROM mapping m
     WHERE x.tag_id = m.old_id
+),
+u_tag_acl AS (
+    UPDATE category.tag_acl x
+    SET tag_id = m.temp_id
+    FROM mapping m
+    WHERE x.tag_id = m.old_id
 )
 SELECT 1
 """
@@ -839,6 +857,12 @@ u_file_rel AS (
 ),
 u_tag_map AS (
     UPDATE category.tag_map x
+    SET tag_id = m.new_id
+    FROM mapping m
+    WHERE x.tag_id = m.temp_id
+),
+u_tag_acl AS (
+    UPDATE category.tag_acl x
     SET tag_id = m.new_id
     FROM mapping m
     WHERE x.tag_id = m.temp_id
@@ -906,3 +930,120 @@ def renumber_ids(
             _reset_identity(conn, "category.file", "file_id")
             _reset_identity(conn, "category.tag", "tag_id")
             return RenumberResult(files=files, tags=tags, safety_backup=snapshot)
+
+
+def create_owner_account(
+    username: Any,
+    password: Any,
+    display_name: Any = "",
+) -> dict[str, Any]:
+    """Create the single library owner account."""
+
+    with writes.transaction() as conn:
+        return accounts.create_owner(conn, username, password, display_name)
+
+
+def initialize_owner(
+    username: Any,
+    password: Any,
+    display_name: Any = "",
+) -> tuple[str, accounts.Viewer]:
+    """Create the first owner and its first web session atomically."""
+
+    with writes.transaction() as conn:
+        if not accounts.setup_required(conn):
+            raise accounts.ConflictError("已存在所有者账户")
+        account = accounts.create_owner(conn, username, password, display_name)
+        token = accounts.create_session(conn, int(account["account_id"]))
+        viewer = accounts.viewer_for_account(conn, account)
+        return token, viewer
+
+
+def create_reader_account(
+    username: Any,
+    password: Any,
+    display_name: Any = "",
+) -> dict[str, Any]:
+    with writes.transaction() as conn:
+        return accounts.create_account(conn, username, password, display_name)
+
+
+def login_account(
+    username: Any,
+    password: Any,
+) -> tuple[str, accounts.Viewer] | None:
+    with writes.transaction() as conn:
+        account = accounts.authenticate(conn, username, password)
+        if account is None:
+            return None
+        token = accounts.create_session(conn, int(account["account_id"]))
+        viewer = accounts.viewer_for_account(conn, account)
+        return token, viewer
+
+
+def logout_account(token: str | None) -> None:
+    if not token:
+        return
+    with writes.transaction() as conn:
+        accounts.delete_session(conn, token)
+
+
+def create_account_group(
+    group_name: Any,
+    owner_account_id: Any,
+    member_ids: Iterable[Any] = (),
+) -> dict[str, Any]:
+    with writes.transaction() as conn:
+        return accounts.create_group(
+            conn,
+            group_name,
+            owner_account_id,
+            member_ids,
+        )
+
+
+def set_account_group_member(
+    group_id: int,
+    account_id: Any,
+    present: bool,
+) -> dict[str, Any]:
+    with writes.transaction() as conn:
+        return accounts.set_group_member(conn, group_id, account_id, present)
+
+
+def update_file_acl(
+    file_id: int,
+    *,
+    read_scope: Any,
+    read_group_id: Any = None,
+    download_scope: Any,
+    download_group_id: Any = None,
+    updated_by: Any = None,
+) -> dict[str, Any]:
+    with writes.transaction() as conn:
+        return accounts.set_file_acl(
+            conn,
+            file_id,
+            read_scope=read_scope,
+            read_group_id=read_group_id,
+            download_scope=download_scope,
+            download_group_id=download_group_id,
+            updated_by=updated_by,
+        )
+
+
+def update_tag_acl(
+    tag_id: int,
+    *,
+    read_scope: Any,
+    read_group_id: Any = None,
+    updated_by: Any = None,
+) -> dict[str, Any]:
+    with writes.transaction() as conn:
+        return accounts.set_tag_acl(
+            conn,
+            tag_id,
+            read_scope=read_scope,
+            read_group_id=read_group_id,
+            updated_by=updated_by,
+        )

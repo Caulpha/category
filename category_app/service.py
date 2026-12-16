@@ -1026,39 +1026,64 @@ def virtual_node(
     }
 
 
-def basic_search(conn: psycopg.Connection[Any], q: str, limit: int = 200) -> dict[str, Any]:
+def basic_search(
+    conn: psycopg.Connection[Any],
+    q: str,
+    limit: int = 200,
+    *,
+    file_ids: Iterable[int] | None = None,
+    tag_ids: Iterable[int] | None = None,
+) -> dict[str, Any]:
+    """Search files/tags; optional id sets restrict results before LIMIT.
+
+    Desktop callers leave the id sets as ``None``.  The web reader passes the
+    ids the current viewer may read so that private matches neither appear in
+    results nor consume the result limit.
+    """
+
     needle = f"%{q.strip()}%"
-    files = db.rows(
-        conn,
-        """
+    file_filter = sorted({int(value) for value in file_ids}) if file_ids is not None else None
+    tag_filter = sorted({int(value) for value in tag_ids}) if tag_ids is not None else None
+
+    files: list[dict[str, Any]] = []
+    if file_filter is None or file_filter:
+        file_sql = """
         select f.file_id, f.original_name, f.rel_path, f.root_key, f.mime
         from category.file f
-        where f.original_name ilike %s or f.rel_path ilike %s
-        order by lower(coalesce(f.original_name, f.rel_path))
-        limit %s
-        """,
-        (needle, needle, limit),
-    )
-    tags_name = db.rows(
-        conn,
+        where (f.original_name ilike %s or f.rel_path ilike %s)
         """
+        params: list[Any] = [needle, needle]
+        if file_filter is not None:
+            file_sql += " and f.file_id = any(%s::bigint[])"
+            params.append(file_filter)
+        file_sql += " order by lower(coalesce(f.original_name, f.rel_path)) limit %s"
+        params.append(limit)
+        files = db.rows(conn, file_sql, params)
+
+    tags_name: list[dict[str, Any]] = []
+    tags_info: list[dict[str, Any]] = []
+    if tag_filter is None or tag_filter:
+        name_sql = """
         select tag_id, tag_name, tag_info from category.tag
         where tag_name ilike %s
-        order by lower(tag_name)
-        limit %s
-        """,
-        (needle, limit),
-    )
-    tags_info = db.rows(
-        conn,
         """
+        info_sql = """
         select tag_id, tag_name, tag_info from category.tag
         where coalesce(tag_info, '') ilike %s
-        order by lower(tag_name)
-        limit %s
-        """,
-        (needle, limit),
-    )
+        """
+        name_params: list[Any] = [needle]
+        info_params: list[Any] = [needle]
+        if tag_filter is not None:
+            name_sql += " and tag_id = any(%s::bigint[])"
+            info_sql += " and tag_id = any(%s::bigint[])"
+            name_params.append(tag_filter)
+            info_params.append(tag_filter)
+        name_sql += " order by lower(tag_name) limit %s"
+        info_sql += " order by lower(tag_name) limit %s"
+        name_params.append(limit)
+        info_params.append(limit)
+        tags_name = db.rows(conn, name_sql, name_params)
+        tags_info = db.rows(conn, info_sql, info_params)
     seen: set[int] = set()
     tags: list[dict[str, Any]] = []
     for row in [*tags_name, *tags_info]:

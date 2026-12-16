@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#235e57">
-  <meta name="description" content="Category 本地知识库的只读阅读端">
+  <meta name="description" content="Category 知识库的阅读端与访问权限入口">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/png" href="/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/icons/icon-192.png">
@@ -36,11 +36,15 @@
                aria-keyshortcuts="/" title="按 / 聚焦搜索">
         <button type="submit" class="search-submit">搜索</button>
       </form>
-      <nav class="top-nav" aria-label="主导航">
-        <a href="#/" data-nav="home">首页</a>
-        <a href="#/files" data-nav="files">文件</a>
-        <a href="#/tags" data-nav="tags">标签</a>
-      </nav>
+      <div class="header-tools">
+        <nav class="top-nav" aria-label="主导航">
+          <a href="#/" data-nav="home">首页</a>
+          <a href="#/files" data-nav="files">文件</a>
+          <a href="#/tags" data-nav="tags">标签</a>
+          <a href="#/admin" data-nav="admin" id="admin-nav" hidden>管理</a>
+        </nav>
+        <div class="account-slot" id="account-slot"></div>
+      </div>
     </header>
     <div class="reading-progress" id="reading-progress" hidden aria-hidden="true"><span></span></div>
 
@@ -54,7 +58,7 @@
     <footer class="app-footer">
       <span>Category Reader</span>
       <span class="footer-dot" aria-hidden="true">·</span>
-      <span>只读模式</span>
+      <span id="footer-mode">只读模式</span>
     </footer>
   </div>
   <script src="/app.js" defer></script>

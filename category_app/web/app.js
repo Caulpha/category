@@ -5,12 +5,21 @@
   const searchForm = document.getElementById("search-form");
   const searchInput = document.getElementById("search-input");
   const navLinks = Array.from(document.querySelectorAll("[data-nav]"));
+  const adminNav = document.getElementById("admin-nav");
+  const accountSlot = document.getElementById("account-slot");
+  const footerMode = document.getElementById("footer-mode");
   const progressBar = document.getElementById("reading-progress");
   const progressFill = progressBar ? progressBar.querySelector("span") : null;
   const frameMeasures = new Set();
   let frameCleanups = [];
   let renderSequence = 0;
   let progressFrame = 0;
+  let adminFlash = null;
+  const auth = {
+    loaded: false,
+    setupRequired: false,
+    viewer: null,
+  };
 
   const ESCAPES = {
     "&": "&amp;",
@@ -24,15 +33,24 @@
     return String(value ?? "").replace(/[&<>"']/g, (char) => ESCAPES[char]);
   }
 
-  async function api(path, params) {
+  async function api(path, params, options = {}) {
     let url = path;
     if (params) {
       const query = new URLSearchParams(params).toString();
       if (query) url += `?${query}`;
     }
+    const request = {
+      method: options.method || "GET",
+      headers: { Accept: "application/json" },
+      credentials: "same-origin",
+    };
+    if (options.body !== undefined) {
+      request.headers["Content-Type"] = "application/json";
+      request.body = JSON.stringify(options.body);
+    }
     let response;
     try {
-      response = await fetch(url, { headers: { Accept: "application/json" } });
+      response = await fetch(url, request);
     } catch (error) {
       throw new Error("无法连接服务，请确认 Category 阅读服务正在运行。");
     }
@@ -43,7 +61,9 @@
       data = {};
     }
     if (!response.ok) {
-      throw new Error(data.error || `请求失败（${response.status}）`);
+      const failure = new Error(data.error || `请求失败（${response.status}）`);
+      failure.status = response.status;
+      throw failure;
     }
     return data;
   }
@@ -61,6 +81,122 @@
       if (link.dataset.nav === name) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     }
+  }
+
+  function accountName(viewer) {
+    return String(viewer.display_name || viewer.username || "");
+  }
+
+  function showAccountError(message) {
+    if (!accountSlot) return;
+    const note = document.createElement("span");
+    note.className = "account-error";
+    note.setAttribute("role", "alert");
+    note.textContent = message;
+    accountSlot.appendChild(note);
+    window.setTimeout(() => note.remove(), 5000);
+  }
+
+  async function ensureAuth() {
+    if (!auth.loaded) {
+      const data = await api("/api/auth/status");
+      auth.setupRequired = Boolean(data.setup_required);
+      auth.viewer = data.viewer || null;
+      auth.loaded = true;
+    }
+    renderAccount();
+  }
+
+  function renderAccount() {
+    const viewer = auth.viewer;
+    if (adminNav) adminNav.hidden = !(viewer && viewer.is_owner);
+    if (accountSlot) {
+      if (!auth.loaded) {
+        accountSlot.innerHTML = "";
+      } else if (!viewer) {
+        accountSlot.innerHTML = `<a class="account-link" href="#/login">登录</a>`;
+      } else {
+        accountSlot.innerHTML = `
+          <span class="account-name" title="${esc(viewer.username)}">${esc(accountName(viewer))}</span>
+          <span class="account-role">${viewer.is_owner ? "所有者" : "读者"}</span>
+          <button type="button" class="account-logout" data-logout
+            title="退出登录（${esc(accountName(viewer))}）" aria-label="退出登录">退出</button>`;
+      }
+    }
+    if (footerMode) {
+      footerMode.textContent = auth.setupRequired
+        ? "初始化"
+        : viewer
+          ? viewer.is_owner ? "所有者 · 只读模式" : "读者 · 只读模式"
+          : "只读模式";
+    }
+    document.body.classList.toggle("setup-mode", Boolean(auth.setupRequired));
+    const logout = accountSlot && accountSlot.querySelector("[data-logout]");
+    if (logout) logout.addEventListener("click", handleLogout);
+  }
+
+  async function handleLogout(event) {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      await api("/api/auth/logout", null, { method: "POST" });
+      auth.viewer = null;
+      auth.setupRequired = false;
+      renderAccount();
+      const hash = window.location.hash;
+      if (hash.startsWith("#/admin") || hash.startsWith("#/setup")) {
+        go("#/");
+      } else {
+        void renderRoute();
+      }
+    } catch (error) {
+      button.disabled = false;
+      showAccountError(error instanceof Error ? error.message : "退出失败。");
+    }
+  }
+
+  function showFormError(node, message) {
+    if (!node) return;
+    node.textContent = message || "";
+    node.hidden = !message;
+  }
+
+  function safeNext(value) {
+    if (!value || !value.startsWith("#/") || value.startsWith("#//")) return null;
+    return value;
+  }
+
+  function go(hash) {
+    if (window.location.hash === hash) {
+      void renderRoute();
+    } else {
+      window.location.hash = hash;
+    }
+  }
+
+  function scopeLabel(scope) {
+    if (scope === "public") return "公开";
+    if (scope === "group") return "组成员";
+    return "仅所有者";
+  }
+
+  function scopeSelect(role, current) {
+    const value = ["owner", "group", "public"].includes(current) ? current : "owner";
+    return `<select data-role="${role}">${
+      ["owner", "group", "public"].map((scope) =>
+        `<option value="${scope}"${scope === value ? " selected" : ""}>${scopeLabel(scope)}</option>`
+      ).join("")
+    }</select>`;
+  }
+
+  function groupSelect(role, groups, current, disabled) {
+    const value = Number(current) || null;
+    const choices = groups.map((group) =>
+      `<option value="${Number(group.group_id)}"${Number(group.group_id) === value ? " selected" : ""}>${esc(group.group_name)}</option>`
+    ).join("");
+    return `<select data-role="${role}"${disabled ? " disabled" : ""}>
+      <option value="">选择组</option>${choices}
+    </select>`;
   }
 
   function loadingHtml(message = "正在加载…") {
@@ -446,7 +582,7 @@
     `);
   }
 
-  function viewerHtml(file) {
+  function viewerHtml(file, canDownload) {
     const fileId = Number(file.file_id);
     if (file.preview === "document") {
       return `<iframe class="reader-frame" data-preview="document"
@@ -465,8 +601,12 @@
       </div>`;
     }
     return `<div class="reader-download">
-      <p>这个文件类型无法在浏览器里直接预览，可以下载后查看。</p>
-      <a class="button primary" href="/api/files/${fileId}/raw?download=1">下载文件</a>
+      <p>${canDownload
+        ? "这个文件类型无法在浏览器里直接预览，可以下载后查看。"
+        : "这个文件类型无法在浏览器里直接预览，当前账户也没有下载权限。"}</p>
+      ${canDownload
+        ? `<a class="button primary" href="/api/files/${fileId}/raw?download=1">下载文件</a>`
+        : ""}
     </div>`;
   }
 
@@ -533,6 +673,7 @@
     const data = await api(`/api/files/${fileId}`);
     if (sequence !== renderSequence) return;
     const file = data.file;
+    const canDownload = data.can_download !== false;
     const folder = dirname(file.path);
     setTitle(file.title);
     const tags = data.tags;
@@ -552,13 +693,15 @@
           <div class="reader-actions">
             <a class="button ghost" href="/api/files/${Number(file.file_id)}/raw"
               target="_blank" rel="noopener">打开原文件</a>
-            <a class="button primary" href="/api/files/${Number(file.file_id)}/raw?download=1">下载</a>
+            ${canDownload
+              ? `<a class="button primary" href="/api/files/${Number(file.file_id)}/raw?download=1">下载</a>`
+              : `<span class="reader-permission-note">仅在线阅读</span>`}
           </div>
         </header>
         ${tags.length
           ? `<div class="reader-tags">${tags.map(tagChip).join("")}</div>`
           : ""}
-        <div class="reader-body">${viewerHtml(file)}</div>
+        <div class="reader-body">${viewerHtml(file, canDownload)}</div>
         ${edges ? `<div class="reader-extra">${edges}</div>` : ""}
       </article>
     `);
@@ -607,6 +750,494 @@
     `);
   }
 
+  function authShell(eyebrow, title, lead, content, foot = "") {
+    return `<section class="auth-page">
+      <div class="auth-card">
+        <p class="eyebrow">${esc(eyebrow)}</p>
+        <h1>${esc(title)}</h1>
+        <p class="auth-lead">${esc(lead)}</p>
+        ${content}
+        ${foot}
+      </div>
+    </section>`;
+  }
+
+  function setFormBusy(form, busy) {
+    for (const control of form.querySelectorAll("input, select, button")) {
+      control.disabled = busy;
+    }
+  }
+
+  async function renderSetup(sequence) {
+    setTitle("初始化知识库");
+    setNav(null);
+    setMain(authShell(
+      "FIRST RUN",
+      "创建知识库所有者",
+      "这个账户可以管理读者、组和资源可见范围。为了安全，首次初始化只能从运行服务的本机完成。",
+      `<form id="setup-form" class="auth-form">
+        <label class="field">用户名
+          <input name="username" autocomplete="username" autocapitalize="none"
+            spellcheck="false" required autofocus>
+        </label>
+        <label class="field">显示名称（可选）
+          <input name="display_name" autocomplete="name">
+        </label>
+        <label class="field">密码
+          <input name="password" type="password" autocomplete="new-password"
+            minlength="8" required>
+        </label>
+        <p class="form-hint">至少 8 位。用户名会统一转为小写。</p>
+        <p class="form-error" role="alert" hidden></p>
+        <button type="submit" class="button primary auth-submit">创建所有者并进入</button>
+      </form>`
+    ));
+    const form = document.getElementById("setup-form");
+    if (!form) return;
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (sequence !== renderSequence) return;
+      const data = new FormData(form);
+      const errorNode = form.querySelector(".form-error");
+      const button = form.querySelector("button[type='submit']");
+      showFormError(errorNode, "");
+      setFormBusy(form, true);
+      try {
+        const result = await api("/api/auth/setup", null, {
+          method: "POST",
+          body: {
+            username: String(data.get("username") || "").trim(),
+            display_name: String(data.get("display_name") || "").trim(),
+            password: String(data.get("password") || ""),
+          },
+        });
+        if (sequence !== renderSequence) return;
+        auth.loaded = true;
+        auth.setupRequired = false;
+        auth.viewer = result.viewer || null;
+        renderAccount();
+        go("#/");
+      } catch (error) {
+        showFormError(errorNode, error instanceof Error ? error.message : "初始化失败。");
+        setFormBusy(form, false);
+        button.disabled = false;
+      }
+    });
+  }
+
+  async function renderLogin(sequence, params) {
+    const next = safeNext(params.get("next"));
+    setTitle("登录");
+    setNav(null);
+    setMain(authShell(
+      "SIGN IN",
+      "登录知识库",
+      "使用所有者或读者账户登录。读者只能看到所有者授权的内容。",
+      `<form id="login-form" class="auth-form">
+        <label class="field">用户名
+          <input name="username" autocomplete="username" autocapitalize="none"
+            spellcheck="false" required autofocus>
+        </label>
+        <label class="field">密码
+          <input name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <p class="form-error" role="alert" hidden></p>
+        <button type="submit" class="button primary auth-submit">登录</button>
+      </form>`,
+      `<p class="auth-foot"><a href="#/">← 返回首页</a><span>还没有账户？请联系库所有者。</span></p>`
+    ));
+    const form = document.getElementById("login-form");
+    if (!form) return;
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (sequence !== renderSequence) return;
+      const data = new FormData(form);
+      const errorNode = form.querySelector(".form-error");
+      const button = form.querySelector("button[type='submit']");
+      showFormError(errorNode, "");
+      setFormBusy(form, true);
+      try {
+        const result = await api("/api/auth/login", null, {
+          method: "POST",
+          body: {
+            username: String(data.get("username") || "").trim(),
+            password: String(data.get("password") || ""),
+          },
+        });
+        if (sequence !== renderSequence) return;
+        auth.loaded = true;
+        auth.setupRequired = false;
+        auth.viewer = result.viewer || null;
+        renderAccount();
+        go(next || "#/");
+      } catch (error) {
+        showFormError(errorNode, error instanceof Error ? error.message : "登录失败。");
+        setFormBusy(form, false);
+        button.disabled = false;
+      }
+    });
+  }
+
+  function adminAccountRows(accounts) {
+    return accounts.map((account) => `<li class="account-row">
+      <span class="account-identity">
+        <strong>${esc(accountName(account))}</strong>
+        <span class="account-username">@${esc(account.username)}</span>
+      </span>
+      <span class="role-pill${account.is_owner ? " is-owner" : ""}">${account.is_owner ? "所有者" : "读者"}</span>
+    </li>`).join("");
+  }
+
+  function adminGroupCards(groups, accounts) {
+    if (!groups.length) {
+      return `<p class="admin-empty">还没有组。把需要共享资源的读者放进同一个组。</p>`;
+    }
+    return groups.map((group) => {
+      const members = new Set((group.member_ids || []).map(Number));
+      const choices = accounts.map((account) => {
+        const groupOwner = Number(account.account_id) === Number(group.owner_account_id);
+        const checked = groupOwner || members.has(Number(account.account_id));
+        return `<label class="member-option">
+          <input type="checkbox" data-group-member
+            data-group-id="${Number(group.group_id)}"
+            data-account-id="${Number(account.account_id)}"
+            ${checked ? "checked " : ""}${groupOwner ? "disabled " : ""}>
+          <span>${esc(accountName(account))}</span>${groupOwner ? `<em>创建者</em>` : ""}
+        </label>`;
+      }).join("");
+      return `<div class="group-card">
+        <div class="group-head">
+          <h3>${esc(group.group_name)}</h3>
+          <span class="group-count">${(group.member_ids || []).length} 位成员</span>
+        </div>
+        <div class="member-list">${choices}</div>
+      </div>`;
+    }).join("");
+  }
+
+  function adminFileAclForm(file, groups) {
+    const permission = file.permissions || {};
+    const readScope = permission.read_scope || "owner";
+    const downloadScope = permission.download_scope || "owner";
+    return `<form class="acl-form" data-acl-file="${Number(file.file_id)}">
+      <div class="acl-title">
+        <strong>${esc(file.title)}</strong>
+        ${file.path && file.path !== file.title ? `<span>${esc(file.path)}</span>` : ""}
+      </div>
+      <label class="acl-control">
+        <span>读取</span>${scopeSelect("read-scope", readScope)}
+      </label>
+      <label class="acl-control acl-group-control">
+        <span>读取组</span>${groupSelect("read-group", groups, permission.read_group_id, readScope !== "group")}
+      </label>
+      <label class="acl-control">
+        <span>下载</span>${scopeSelect("download-scope", downloadScope)}
+      </label>
+      <label class="acl-control acl-group-control">
+        <span>下载组</span>${groupSelect("download-group", groups, permission.download_group_id, downloadScope !== "group")}
+      </label>
+      <button type="submit" class="button ghost acl-save">保存</button>
+      <span class="acl-feedback" role="status" aria-live="polite"></span>
+    </form>`;
+  }
+
+  function adminTagAclForm(tag, groups) {
+    const permission = tag.permissions || {};
+    const readScope = permission.read_scope || "owner";
+    return `<form class="acl-form" data-acl-tag="${Number(tag.tag_id)}">
+      <div class="acl-title">
+        <strong>#${esc(tag.tag_name)}</strong>
+        <span>${esc(tag.tag_info || "")}</span>
+      </div>
+      <label class="acl-control">
+        <span>读取</span>${scopeSelect("read-scope", readScope)}
+      </label>
+      <label class="acl-control acl-group-control">
+        <span>读取组</span>${groupSelect("read-group", groups, permission.read_group_id, readScope !== "group")}
+      </label>
+      <button type="submit" class="button ghost acl-save">保存</button>
+      <span class="acl-feedback" role="status" aria-live="polite"></span>
+    </form>`;
+  }
+
+  function syncAclForm(form) {
+    const readScope = form.querySelector("[data-role='read-scope']");
+    const readGroup = form.querySelector("[data-role='read-group']");
+    if (readScope && readGroup) readGroup.disabled = readScope.value !== "group";
+    const downloadScope = form.querySelector("[data-role='download-scope']");
+    const downloadGroup = form.querySelector("[data-role='download-group']");
+    if (downloadScope && downloadGroup) downloadGroup.disabled = downloadScope.value !== "group";
+  }
+
+  function setAdminStatus(message, kind = "info") {
+    const node = document.getElementById("admin-status");
+    if (!node) return;
+    node.textContent = message;
+    node.dataset.kind = kind;
+    node.hidden = !message;
+  }
+
+  async function refreshAdmin(message, kind = "success") {
+    adminFlash = { message, kind };
+    await renderRoute();
+  }
+
+  async function renderAdmin(sequence) {
+    setTitle("访问权限");
+    if (!auth.viewer || !auth.viewer.is_owner) {
+      setNav(null);
+      setMain(`<section class="state">
+        <h2>需要所有者权限</h2>
+        <p>${auth.viewer
+          ? "当前登录账户是读者，只能阅读已授权的内容。"
+          : "请先登录库所有者账户。"}</p>
+        ${auth.viewer
+          ? `<a class="button ghost" href="#/">回到首页</a>`
+          : `<a class="button primary" href="#/login?next=${encodeURIComponent("#/admin")}">登录</a>`}
+      </section>`);
+      return;
+    }
+    const data = await api("/api/admin");
+    if (sequence !== renderSequence) return;
+    const accounts = data.accounts || [];
+    const groups = data.groups || [];
+    const files = [...(data.files || [])].sort((left, right) =>
+      String(left.title).localeCompare(String(right.title), "zh-Hans-CN"));
+    const tags = [...(data.tags || [])].sort((left, right) =>
+      String(left.tag_name).localeCompare(String(right.tag_name), "zh-Hans-CN"));
+    const flash = adminFlash;
+    adminFlash = null;
+    const readers = accounts.filter((account) => !account.is_owner);
+    const readerChoices = readers.length
+      ? readers.map((account) => `<label class="member-option">
+          <input type="checkbox" name="member" value="${Number(account.account_id)}">
+          <span>${esc(accountName(account))}</span>
+        </label>`).join("")
+      : `<span class="admin-empty">还没有读者账户。</span>`;
+    setNav("admin");
+    setMain(`
+      <header class="page-head">
+        <div>
+          <p class="eyebrow">ACCESS CONTROL</p>
+          <h1>访问权限</h1>
+        </div>
+        <span class="page-count">${accounts.length} 个账户 · ${groups.length} 个组</span>
+      </header>
+      <p class="admin-lead">资源默认仅所有者可见。把文件或标签开放给某个组、或设为公开后，读者才会看到它们及其相关关系。</p>
+      <p class="admin-status" id="admin-status" role="status" aria-live="polite"
+        ${flash ? `data-kind="${esc(flash.kind)}"` : "hidden"}>${flash ? esc(flash.message) : ""}</p>
+
+      <section class="admin-section">
+        <div class="section-head">
+          <h2>读者账户</h2>
+          <span class="page-count">${readers.length} 位读者</span>
+        </div>
+        <div class="admin-panel">
+          <ul class="account-list">${adminAccountRows(accounts)}</ul>
+          <form id="admin-account-form" class="admin-form">
+            <h3>创建读者</h3>
+            <div class="admin-form-grid">
+              <label class="field">用户名
+                <input name="username" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+              </label>
+              <label class="field">显示名称（可选）
+                <input name="display_name" autocomplete="off">
+              </label>
+              <label class="field">初始密码
+                <input name="password" type="password" autocomplete="new-password"
+                  minlength="8" required>
+              </label>
+            </div>
+            <p class="form-error" role="alert" hidden></p>
+            <button type="submit" class="button primary">创建读者</button>
+          </form>
+        </div>
+      </section>
+
+      <section class="admin-section">
+        <div class="section-head">
+          <h2>组</h2>
+          <span class="page-count">${groups.length} 个组</span>
+        </div>
+        <div class="admin-panel">
+          <div class="group-list">${adminGroupCards(groups, accounts)}</div>
+          <form id="admin-group-form" class="admin-form">
+            <h3>创建组</h3>
+            <div class="admin-form-row">
+              <label class="field">组名
+                <input name="group_name" autocomplete="off" required>
+              </label>
+            </div>
+            <div class="member-picker">${readerChoices}</div>
+            <p class="form-error" role="alert" hidden></p>
+            <button type="submit" class="button primary">创建组</button>
+          </form>
+        </div>
+      </section>
+
+      <section class="admin-section">
+        <div class="section-head">
+          <h2>文件权限</h2>
+          <span class="page-count">${files.length} 个文件</span>
+        </div>
+        <p class="admin-hint">“读取”决定读者能否打开和在线阅读文件；“下载”不能比读取更宽。</p>
+        <div class="admin-panel acl-list">
+          ${files.length
+            ? files.map((file) => adminFileAclForm(file, groups)).join("")
+            : `<p class="admin-empty">知识库里还没有文件。</p>`}
+        </div>
+      </section>
+
+      <section class="admin-section">
+        <div class="section-head">
+          <h2>标签权限</h2>
+          <span class="page-count">${tags.length} 个标签</span>
+        </div>
+        <div class="admin-panel acl-list">
+          ${tags.length
+            ? tags.map((tag) => adminTagAclForm(tag, groups)).join("")
+            : `<p class="admin-empty">知识库里还没有标签。</p>`}
+        </div>
+      </section>
+    `);
+
+    const accountForm = document.getElementById("admin-account-form");
+    if (accountForm) {
+      accountForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (sequence !== renderSequence) return;
+        const data = new FormData(accountForm);
+        const errorNode = accountForm.querySelector(".form-error");
+        const button = accountForm.querySelector("button[type='submit']");
+        showFormError(errorNode, "");
+        button.disabled = true;
+        const username = String(data.get("username") || "").trim();
+        try {
+          const result = await api("/api/admin/accounts", null, {
+            method: "POST",
+            body: {
+              username,
+              display_name: String(data.get("display_name") || "").trim(),
+              password: String(data.get("password") || ""),
+            },
+          });
+          if (sequence !== renderSequence) return;
+          const created = result.account && result.account.username;
+          await refreshAdmin(`已创建读者账户 ${created || username}。`);
+        } catch (error) {
+          showFormError(errorNode, error instanceof Error ? error.message : "创建读者失败。");
+          button.disabled = false;
+        }
+      });
+    }
+
+    const groupForm = document.getElementById("admin-group-form");
+    if (groupForm) {
+      groupForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (sequence !== renderSequence) return;
+        const data = new FormData(groupForm);
+        const errorNode = groupForm.querySelector(".form-error");
+        const button = groupForm.querySelector("button[type='submit']");
+        showFormError(errorNode, "");
+        button.disabled = true;
+        const groupName = String(data.get("group_name") || "").trim();
+        try {
+          await api("/api/admin/groups", null, {
+            method: "POST",
+            body: {
+              group_name: groupName,
+              member_ids: data.getAll("member").map((value) => Number(value)),
+            },
+          });
+          if (sequence !== renderSequence) return;
+          await refreshAdmin(`已创建组 ${groupName}。`);
+        } catch (error) {
+          showFormError(errorNode, error instanceof Error ? error.message : "创建组失败。");
+          button.disabled = false;
+        }
+      });
+    }
+
+    for (const input of main.querySelectorAll("input[data-group-member]")) {
+      input.addEventListener("change", async () => {
+        const groupId = Number(input.dataset.groupId);
+        const accountId = Number(input.dataset.accountId);
+        const present = input.checked;
+        input.disabled = true;
+        try {
+          await api(`/api/admin/groups/${groupId}/members`, null, {
+            method: "POST",
+            body: { account_id: accountId, present },
+          });
+          const card = input.closest(".group-card");
+          const count = card ? card.querySelectorAll("input[data-group-member]:checked").length : 0;
+          const label = card && card.querySelector(".group-count");
+          if (label) label.textContent = `${count} 位成员`;
+          setAdminStatus("已更新组成员。", "success");
+        } catch (error) {
+          input.checked = !present;
+          setAdminStatus(error instanceof Error ? error.message : "更新组成员失败。", "error");
+        } finally {
+          input.disabled = false;
+        }
+      });
+    }
+
+    for (const form of main.querySelectorAll(".acl-form")) {
+      syncAclForm(form);
+      form.addEventListener("change", (event) => {
+        if (event.target instanceof HTMLSelectElement) syncAclForm(form);
+      });
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const readScope = form.querySelector("[data-role='read-scope']");
+        const readGroup = form.querySelector("[data-role='read-group']");
+        const downloadScope = form.querySelector("[data-role='download-scope']");
+        const downloadGroup = form.querySelector("[data-role='download-group']");
+        const body = {
+          read_scope: readScope ? readScope.value : "owner",
+          read_group_id: readScope && readScope.value === "group" && readGroup
+            ? Number(readGroup.value) || null
+            : null,
+        };
+        let url;
+        if (form.dataset.aclFile) {
+          url = `/api/files/${Number(form.dataset.aclFile)}/acl`;
+          body.download_scope = downloadScope ? downloadScope.value : "owner";
+          body.download_group_id = body.download_scope === "group" && downloadGroup
+            ? Number(downloadGroup.value) || null
+            : null;
+        } else if (form.dataset.aclTag) {
+          url = `/api/tags/${Number(form.dataset.aclTag)}/acl`;
+        } else {
+          return;
+        }
+        const button = form.querySelector("button[type='submit']");
+        const feedback = form.querySelector(".acl-feedback");
+        if (feedback) {
+          feedback.textContent = "";
+          feedback.dataset.kind = "";
+        }
+        button.disabled = true;
+        try {
+          await api(url, null, { method: "POST", body });
+          if (feedback) {
+            feedback.textContent = "已保存";
+            feedback.dataset.kind = "success";
+          }
+        } catch (error) {
+          if (feedback) {
+            feedback.textContent = error instanceof Error ? error.message : "保存失败。";
+            feedback.dataset.kind = "error";
+          }
+        } finally {
+          button.disabled = false;
+        }
+      });
+    }
+  }
+
   async function renderRoute() {
     const sequence = ++renderSequence;
     const route = parseRoute();
@@ -615,6 +1246,26 @@
     syncSearchInput(route.parts[0] === "search" ? route.params.get("q") || "" : "");
 
     try {
+      try {
+        await ensureAuth();
+      } catch (error) {
+        if (sequence !== renderSequence) return;
+        auth.loaded = false;
+        renderAccount();
+        setNav(null);
+        setMain(errorHtml(error instanceof Error ? error.message : "无法确认访问身份。"));
+        return;
+      }
+      if (sequence !== renderSequence) return;
+      const authView = auth.setupRequired
+        || route.parts[0] === "setup"
+        || route.parts[0] === "login";
+      document.body.classList.toggle("auth-view", authView);
+      if (auth.setupRequired) {
+        setMain(loadingHtml("正在准备初始化…"));
+        await renderSetup(sequence);
+        return;
+      }
       if (!route.parts.length) {
         setNav("home");
         setMain(loadingHtml("正在打开知识库…"));
@@ -622,6 +1273,34 @@
         return;
       }
       const [section, argument, extra] = route.parts;
+      if (section === "setup" && !argument) {
+        setNav(null);
+        setMain(`<section class="state">
+          <h2>已经初始化</h2>
+          <p>知识库已经拥有所有者，可以直接登录。</p>
+          ${auth.viewer
+            ? `<a class="button primary" href="#/">回到首页</a>`
+            : `<a class="button primary" href="#/login">去登录</a>`}
+        </section>`);
+        return;
+      }
+      if (section === "login" && !argument) {
+        if (auth.viewer) {
+          const next = safeNext(route.params.get("next"));
+          go(next || "#/");
+          return;
+        }
+        setNav(null);
+        setMain(loadingHtml("正在打开登录页…"));
+        await renderLogin(sequence, route.params);
+        return;
+      }
+      if (section === "admin" && !argument) {
+        setNav(auth.viewer && auth.viewer.is_owner ? "admin" : null);
+        setMain(loadingHtml("正在读取权限设置…"));
+        await renderAdmin(sequence);
+        return;
+      }
       if (section === "files" && !argument) {
         setNav("files");
         setMain(loadingHtml());

@@ -1,5 +1,5 @@
 /* App shell for Category Reader. API responses are always network-only. */
-const VERSION = "category-reader-v3";
+const VERSION = "category-reader-v4";
 const SHELL = [
   "/",
   "/index.html",

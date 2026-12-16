@@ -97,14 +97,22 @@ python3 -m venv --system-site-packages .venv
 .venv/bin/python -m category_app.app
 ```
 
-## 只读 Web 阅读端（实验）
+## Web 阅读端（实验）
 
-用于验证浏览器/PWA 阅读路线的最小原型。它只读取当前 PostgreSQL 库与磁盘文件，
-不提供编辑、写入、登录、同步或公开分享，也不依赖 GTK：
+用于验证浏览器/PWA 阅读路线。它只读取当前 PostgreSQL 库与磁盘文件中的知识内容，不提供
+知识内容的编辑、写入或桌面端同步，也不依赖 GTK；支持库所有者/读者账户、组，以及文件
+与标签的读取、下载权限控制。启动时会自动应用数据库迁移：
 
 ```bash
 .venv/bin/python -m category_app.web_reader --host 127.0.0.1 --port 8765
 # 打开 http://127.0.0.1:8765/
+```
+
+首次使用时，如果没有所有者账户，从运行服务的本机浏览器打开页面即可创建所有者；也可以
+在命令行初始化：
+
+```bash
+.venv/bin/python -m category_app.accounts init-owner --username owner
 ```
 
 可浏览首页、按文件夹筛选的文件列表、标签（含内部关系实例）、搜索，并在浏览器中阅读
@@ -113,8 +121,13 @@ Markdown 与 `.multae` 正文、图片或 PDF，或下载原文件。`.multae` �
 高度自适应 iframe，顶部显示阅读进度，按 `/` 可聚焦搜索；页面带 manifest 与
 service worker，可作为 PWA 安装（需要 localhost 或 HTTPS），并适配窄屏显示。
 
-当前只监听回环地址，没有认证、权限控制或写入能力，不要直接暴露到不可信网络。
-内嵌正文上限 8 MB，媒体上限 64 MB；GTK 桌面端不受影响。
+所有列表、关系、计数、搜索和文件卡片都由服务端按当前账户过滤。文件与标签默认仅所有者
+可见；所有者可在「管理」中创建读者、组，并设置读取/下载范围（所有者、组或公开）。下载
+权限不能比读取权限更宽；匿名访问只能看到公开资源，关系只在两端资源均可读时显示。
+会话 cookie 为 HttpOnly、SameSite=Lax；首次初始化默认只允许回环地址，远程部署需显式设置
+`CATEGORY_ALLOW_REMOTE_SETUP=1`。服务本身没有 TLS、登录限流或密码重置界面，不要直接暴露
+到不可信网络；公网访问请放在 HTTPS 反向代理之后。内嵌正文上限 8 MB，媒体上限 64 MB；
+GTK 桌面端不受影响。
 
 ## 内置 Markdown 编辑器
 

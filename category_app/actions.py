@@ -1,4 +1,4 @@
-"""写操作：标签、文件登记、挂接与目录扫描。
+"""写操作：标签、文件登记、挂接、目录扫描与 Web 账户/权限。
 
 所有函数都接收一个连接，事务由 ``writes.transaction()`` 打开；
 这里不提交、不回滚，也不碰磁盘（磁盘动作在 UI 层做）。
@@ -591,3 +591,159 @@ def virtual_extract(conn: psycopg.Connection[Any], root: int, start: int) -> int
         )
         db.rows(conn, "delete from category.tag_rel where src = %s and rel = %s", (node, root))
     return len(subtree)
+
+
+def insert_account_record(
+    conn: psycopg.Connection[Any],
+    *,
+    username: str,
+    display_name: str,
+    password_hash: str,
+    is_owner: bool,
+) -> dict[str, Any] | None:
+    """Insert one web account; uniqueness and owner rules live in accounts."""
+
+    return db.one(
+        conn,
+        """
+        insert into category.account
+            (username, display_name, password_hash, is_owner)
+        values (%s, %s, %s, %s)
+        returning account_id, username, display_name, is_owner
+        """,
+        (username, display_name, password_hash, bool(is_owner)),
+    )
+
+
+def purge_expired_sessions(conn: psycopg.Connection[Any]) -> None:
+    conn.execute("delete from category.account_session where expires_at <= now()")
+
+
+def insert_account_session(
+    conn: psycopg.Connection[Any],
+    token_hash: str,
+    account_id: int,
+    expires_at: Any,
+) -> None:
+    conn.execute(
+        """
+        insert into category.account_session (token_hash, account_id, expires_at)
+        values (%s, %s, %s)
+        """,
+        (token_hash, int(account_id), expires_at),
+    )
+
+
+def delete_account_session(conn: psycopg.Connection[Any], token_hash: str) -> None:
+    conn.execute(
+        "delete from category.account_session where token_hash = %s",
+        (token_hash,),
+    )
+
+
+def insert_library_group(
+    conn: psycopg.Connection[Any],
+    group_name: str,
+    owner_account_id: int,
+) -> dict[str, Any] | None:
+    return db.one(
+        conn,
+        """
+        insert into category.library_group (group_name, owner_account_id)
+        values (%s, %s)
+        returning group_id, group_name, owner_account_id
+        """,
+        (group_name, int(owner_account_id)),
+    )
+
+
+def add_group_member(
+    conn: psycopg.Connection[Any],
+    group_id: int,
+    account_id: int,
+) -> None:
+    conn.execute(
+        """
+        insert into category.group_member (group_id, account_id)
+        values (%s, %s)
+        on conflict do nothing
+        """,
+        (int(group_id), int(account_id)),
+    )
+
+
+def remove_group_member(
+    conn: psycopg.Connection[Any],
+    group_id: int,
+    account_id: int,
+) -> None:
+    conn.execute(
+        "delete from category.group_member where group_id = %s and account_id = %s",
+        (int(group_id), int(account_id)),
+    )
+
+
+def delete_file_acl(conn: psycopg.Connection[Any], file_id: int) -> None:
+    conn.execute("delete from category.file_acl where file_id = %s", (int(file_id),))
+
+
+def upsert_file_acl(
+    conn: psycopg.Connection[Any],
+    *,
+    file_id: int,
+    read_scope: str,
+    read_group_id: int | None,
+    download_scope: str,
+    download_group_id: int | None,
+    updated_by: int | None,
+) -> None:
+    conn.execute(
+        """
+        insert into category.file_acl
+            (file_id, read_scope, read_group_id,
+             download_scope, download_group_id, updated_by)
+        values (%s, %s, %s, %s, %s, %s)
+        on conflict (file_id) do update
+        set read_scope = excluded.read_scope,
+            read_group_id = excluded.read_group_id,
+            download_scope = excluded.download_scope,
+            download_group_id = excluded.download_group_id,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        """,
+        (
+            int(file_id),
+            read_scope,
+            read_group_id,
+            download_scope,
+            download_group_id,
+            updated_by,
+        ),
+    )
+
+
+def delete_tag_acl(conn: psycopg.Connection[Any], tag_id: int) -> None:
+    conn.execute("delete from category.tag_acl where tag_id = %s", (int(tag_id),))
+
+
+def upsert_tag_acl(
+    conn: psycopg.Connection[Any],
+    *,
+    tag_id: int,
+    read_scope: str,
+    read_group_id: int | None,
+    updated_by: int | None,
+) -> None:
+    conn.execute(
+        """
+        insert into category.tag_acl
+            (tag_id, read_scope, read_group_id, updated_by)
+        values (%s, %s, %s, %s)
+        on conflict (tag_id) do update
+        set read_scope = excluded.read_scope,
+            read_group_id = excluded.read_group_id,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        """,
+        (int(tag_id), read_scope, read_group_id, updated_by),
+    )
