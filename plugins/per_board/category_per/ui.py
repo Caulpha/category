@@ -68,7 +68,7 @@ _CSS = """
 .per-sec { color: #1c1c1a; font-weight: 600; }
 .per-sep { background: #e2e2dc; min-height: 1px; }
 .per-grid { background: #ffffff; border: 1px solid #e2e2dc; border-radius: 6px; }
-.per-grid-header { background: #fafaf7; padding: 6px; }
+.per-grid-header { background: #fafaf7; padding: 4px; border-right: 1px solid #e2e2dc; border-bottom: 1px solid #e2e2dc; }
 .per-grid-cell { min-height: 54px; padding: 4px; border-right: 1px solid #e2e2dc; border-bottom: 1px solid #e2e2dc; }
 .per-grid-cell.blocked { background: #f1f1ec; }
 .per-grid-cell.editable { background: #fffaf0; }
@@ -739,7 +739,7 @@ class PerPage(Gtk.Box):
 
     # -- chips and drag/drop --------------------------------------------
 
-    def _chip(self, item: dict[str, Any]) -> Gtk.Button:
+    def _chip(self, item: dict[str, Any], *, wrap: bool = False) -> Gtk.Button:
         button = Gtk.Button()
         button.add_css_class("per-chip")
         button.add_css_class("per-flat")
@@ -753,7 +753,14 @@ class PerPage(Gtk.Box):
         if item.get("id") == self.selected_id:
             button.add_css_class("sel")
         content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        content.append(_label(item.get("action") or "", ellipsize=True))
+        action = _label(
+            item.get("action") or "",
+            wrap=wrap,
+            ellipsize=not wrap,
+        )
+        if wrap:
+            action.set_hexpand(True)
+        content.append(action)
         content.set_hexpand(True)
         button.set_child(content)
         if self.model.is_reading_ref(item):
@@ -964,12 +971,29 @@ class PerPage(Gtk.Box):
             row.append(_label(meta, css="per-hint"))
         return row
 
-    def _day_headers(self) -> Gtk.Box:
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=1)
-        spacer = Gtk.Box()
-        spacer.set_size_request(34, -1)
-        row.append(spacer)
-        start = week_start_of(self.anchor)
+    def _week_row_label(self, text: str) -> Gtk.Label:
+        return _label(text, css="per-row-label")
+
+    def _week_grid(self) -> tuple[Gtk.Grid, Gtk.SizeGroup]:
+        grid = Gtk.Grid()
+        grid.add_css_class("per-grid")
+        grid.set_hexpand(True)
+        grid.set_column_spacing(1)
+        grid.set_row_spacing(1)
+        group = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+        return grid, group
+
+    def _attach_week_header(
+        self,
+        grid: Gtk.Grid,
+        group: Gtk.SizeGroup,
+        labels: Gtk.SizeGroup,
+        row: int,
+        start: str,
+    ) -> None:
+        label = self._week_row_label("")
+        labels.add_widget(label)
+        grid.attach(label, 0, row, 1, 1)
         for index in range(7):
             day = add_days(start, index)
             cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -982,16 +1006,24 @@ class PerPage(Gtk.Box):
             date = _label(day[5:], css="per-sec")
             cell.append(term)
             cell.append(date)
-            row.append(cell)
-        return row
+            group.add_widget(cell)
+            grid.attach(cell, index + 1, row, 1, 1)
 
-    def _week_grid_row(self, label: str, cells: list[Gtk.Widget]) -> Gtk.Box:
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=1)
-        row.append(_label(label, css="per-row-label"))
-        row.get_first_child().set_size_request(34, -1)
-        for cell in cells:
-            row.append(cell)
-        return row
+    def _attach_week_row(
+        self,
+        grid: Gtk.Grid,
+        group: Gtk.SizeGroup,
+        labels: Gtk.SizeGroup,
+        row: int,
+        label: str,
+        cells: list[Gtk.Widget],
+    ) -> None:
+        row_label = self._week_row_label(label)
+        labels.add_widget(row_label)
+        grid.attach(row_label, 0, row, 1, 1)
+        for index, cell in enumerate(cells, start=1):
+            group.add_widget(cell)
+            grid.attach(cell, index, row, 1, 1)
 
     def _week_cell(
         self,
@@ -1042,9 +1074,9 @@ class PerPage(Gtk.Box):
         if done:
             for entry in entries or []:
                 if entry.get("type") == "group":
-                    cell.append(self._agg_chip(entry["group"]))
+                    cell.append(self._agg_chip(entry["group"], wrap=True))
                 else:
-                    cell.append(self._chip(entry["item"]))
+                    cell.append(self._chip(entry["item"], wrap=True))
             return cell
 
         if part == "__day":
@@ -1054,7 +1086,7 @@ class PerPage(Gtk.Box):
         if not items and not self.avail_mode:
             cell.append(_label("—" if blocked else "空", css="per-hint"))
         for item in items:
-            cell.append(self._chip(item))
+            cell.append(self._chip(item, wrap=True))
         return cell
 
     def _toggle_available(self, day: str, part: str) -> None:
@@ -1062,14 +1094,21 @@ class PerPage(Gtk.Box):
         self.selected_id = None
         self._commit()
 
-    def _agg_chip(self, group: dict[str, Any]) -> Gtk.Widget:
+    def _agg_chip(self, group: dict[str, Any], *, wrap: bool = False) -> Gtk.Widget:
         wrapper = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         button = Gtk.Button()
         button.add_css_class("per-chip")
         button.add_css_class("per-flat")
         button.set_has_frame(False)
         content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        content.append(_label(group.get("action") or "目标", ellipsize=True))
+        action = _label(
+            group.get("action") or "目标",
+            wrap=wrap,
+            ellipsize=not wrap,
+        )
+        if wrap:
+            action.set_hexpand(True)
+        content.append(action)
         content.set_hexpand(True)
         button.set_child(content)
         content.append(_label("+" + str(group.get("total") or 0), css="per-badge"))
@@ -1104,13 +1143,13 @@ class PerPage(Gtk.Box):
         self._view_root.append(
             self._section_head("未完成", f"本周 {self.model.open_week_count(start)} 条")
         )
-        grid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
-        grid.add_css_class("per-grid")
-        grid.append(self._day_headers())
+        label_group = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+        grid, group = self._week_grid()
+        self._attach_week_header(grid, group, label_group, 0, start)
         rows = (("__day", "不定段"), ("am", "上午"), ("pm", "下午"), ("ev", "晚上"))
-        for part, label in rows:
+        for row, (part, label) in enumerate(rows, start=1):
             cells = [self._week_cell(add_days(start, index), part) for index in range(7)]
-            grid.append(self._week_grid_row(label, cells))
+            self._attach_week_row(grid, group, label_group, row, label, cells)
         self._view_root.append(grid)
         if self.avail_mode:
             self._view_root.append(
@@ -1149,16 +1188,17 @@ class PerPage(Gtk.Box):
                     wrap=True,
                 )
             )
-            done_grid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
-            done_grid.add_css_class("per-grid")
-            done_grid.append(self._day_headers())
-            for part, label in (("am", "上午"), ("pm", "下午"), ("ev", "晚上")):
+            done_grid, done_group = self._week_grid()
+            self._attach_week_header(done_grid, done_group, label_group, 0, start)
+            for row, (part, label) in enumerate(
+                (("am", "上午"), ("pm", "下午"), ("ev", "晚上")), start=1
+            ):
                 cells = []
                 for index in range(7):
                     day = add_days(start, index)
                     entries = (data["cells"].get(day) or {}).get(part) or []
                     cells.append(self._week_cell(day, part, done=True, entries=entries))
-                done_grid.append(self._week_grid_row(label, cells))
+                self._attach_week_row(done_grid, done_group, label_group, row, label, cells)
             self._view_root.append(done_grid)
 
     def _toggle_done(self) -> None:
