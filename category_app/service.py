@@ -342,7 +342,6 @@ def graph_directory(conn: psycopg.Connection[Any], tag_id: int) -> dict[str, Any
         where fr.rel = %s
         order by lower(coalesce(s.original_name, s.rel_path)),
                  lower(coalesce(d.original_name, d.rel_path)), fr.dst
-        limit 200
         """,
         (tag_id,),
     )
@@ -505,7 +504,6 @@ def root_graph(
         join category.tag d on d.tag_id = tr.dst
         where tr.rel = %s and (tr.src <> %s or tr.dst <> %s)
         order by lower(s.tag_name), lower(d.tag_name), tr.dst
-        limit 200
         """,
         (tag_id, tag_id, tag_id),
     )
@@ -541,7 +539,6 @@ def root_graph(
                select tr.dst from category.tag_rel tr where tr.rel = %s
            )
         order by lower(coalesce(f.original_name, f.rel_path)), f.file_id
-        limit 200
         """,
         (tag_id, tag_id, tag_id),
     )
@@ -634,7 +631,6 @@ def file_graph(
         join category.file d on d.file_id = fr.dst
         where {condition}
         order by lower(rt.tag_name), fr.src, fr.dst
-        limit 100
         """,
         params,
     )
@@ -748,7 +744,6 @@ def tag_graph(conn: psycopg.Connection[Any], tag_id: int, mode: str = "both") ->
             join category.tag d on d.tag_id = tr.dst
             where tr.rel = %s
             order by lower(s.tag_name), lower(d.tag_name), tr.dst
-            limit 100
             """,
             (tag_id,),
         )
@@ -769,7 +764,6 @@ def tag_graph(conn: psycopg.Connection[Any], tag_id: int, mode: str = "both") ->
             where fr.rel = %s
             order by lower(coalesce(s.original_name, s.rel_path)),
                      lower(coalesce(d.original_name, d.rel_path)), fr.dst
-            limit 100
             """,
             (tag_id,),
         )
@@ -861,7 +855,6 @@ def tag_graph(conn: psycopg.Connection[Any], tag_id: int, mode: str = "both") ->
              case when tr.src = %s then tr.dst else tr.src end
         where {condition}
         order by lower(other.tag_name), other.tag_id
-        limit 100
         """,
         (tag_id, *params),
     )

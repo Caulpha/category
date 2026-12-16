@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 from types import SimpleNamespace
 
@@ -356,3 +357,135 @@ def test_layout_span_grows_with_the_number_of_nodes() -> None:
     large._nodes = [_Node(f"n{i}", f"caulpha_topic_{i}", "tag") for i in range(12)]
     large._edges = []
     assert large._layout_span() > small._layout_span()
+
+
+def test_virtual_root_layers_count_files_and_group_the_ungrouped() -> None:
+    nodes = [
+        _Node("t1", "A", "tag"),
+        _Node("f1", "a.md", "file"),
+        _Node("f2", "b.md", "file"),
+        _Node("f3", "c.md", "file"),
+    ]
+    edges = [_Edge("t1", "f1", "", "")]
+
+    layered_nodes, layered_edges, counts = GraphView._virtual_root_layers(nodes, edges)
+
+    assert [node.key for node in layered_nodes] == ["t1", "f1", "f2", "f3", "g_ungrouped"]
+    assert counts == {"t1": 1, "g_ungrouped": 2}
+    assert {(edge.src, edge.dst) for edge in layered_edges} == {
+        ("t1", "f1"),
+        ("g_ungrouped", "f2"),
+        ("g_ungrouped", "f3"),
+    }
+
+
+def test_virtual_root_layers_leave_a_fully_tagged_graph_alone() -> None:
+    nodes = [_Node("t1", "A", "tag"), _Node("f1", "a.md", "file")]
+    edges = [_Edge("t1", "f1", "", "")]
+
+    layered_nodes, layered_edges, counts = GraphView._virtual_root_layers(nodes, edges)
+
+    assert layered_nodes == nodes
+    assert layered_edges == edges
+    assert counts == {"t1": 1}
+
+
+def test_camera_message_keeps_only_valid_finite_camera_state() -> None:
+    class _JSValue:
+        def __init__(self, payload: dict) -> None:
+            self.payload = payload
+
+        def to_string(self) -> str:
+            return json.dumps(self.payload)
+
+    class _Result:
+        def __init__(self, payload: dict) -> None:
+            self.value = _JSValue(payload)
+
+        def get_js_value(self):
+            return self.value
+
+    view = _view()
+    view._kind = "root"
+    view._entity_id = 1
+    view._root_source = "virtual"
+    view._file_mode = "both"
+    view._tag_mode = "both"
+    view._camera = None
+    scope = view._camera_scope_key()
+
+    view._on_camera_message(None, _Result({"scope": scope, "scale": 2.0, "cx": 4.0, "cy": -3.0}))
+    assert view._camera == (2.0, 4.0, -3.0)
+
+    view._on_camera_message(None, _Result({"scope": "other", "scale": 3.0, "cx": 1.0, "cy": 1.0}))
+    assert view._camera == (2.0, 4.0, -3.0)
+
+    view._on_camera_message(None, _Result({"scope": scope, "scale": "nope", "cx": 1.0, "cy": 1.0}))
+    view._on_camera_message(None, _Result({"scope": scope, "scale": float("inf"), "cx": 0.0, "cy": 0.0}))
+    assert view._camera == (2.0, 4.0, -3.0)
+
+    view._on_camera_message(None, _Result({"scope": scope, "scale": 20.0, "cx": 0.0, "cy": 0.0}))
+    assert view._camera == (8.0, 0.0, 0.0)
+
+
+def _render_view():
+    view = GraphView.__new__(GraphView)
+    view._kind = "root"
+    view._entity_id = 314159
+    view._root_source = "virtual"
+    view._file_mode = "both"
+    view._tag_mode = "both"
+    view._center = None
+    view._empty = "empty"
+    view._show_edge_info = False
+    view._highlight_groups = []
+    view._highlight_serial = 0
+    view._camera = (1.2, 30.0, -10.0)
+    view._rendered_key = None
+    view._layout_positions = {}
+    view._layout_scope = None
+    view._layout_previous = None
+    view._layout_signature = None
+    view._node_data = {}
+    nodes = [
+        _Node("t1", "A", "tag"),
+        _Node("f1", "a.md", "file"),
+        _Node("f2", "b.md", "file"),
+    ]
+    edges = [_Edge("t1", "f1", "", "")]
+    view._nodes, view._edges, view._node_counts = GraphView._virtual_root_layers(nodes, edges)
+    view._is_virtual_root = True
+    pages: list[str] = []
+    view._webview = SimpleNamespace(load_html=lambda html, base: pages.append(html))
+    graph_view_module._RENDER_CACHE.clear()
+    view._render()
+    return view, pages
+
+
+def test_virtual_root_page_has_lod_group_and_camera_state() -> None:
+    _view_render, pages = _render_view()
+
+    assert len(pages) == 1
+    page = pages[0]
+    assert "<body class='virtual-root'>" in page
+    assert "body.virtual-root.lod .count" in page
+    assert 'class="node group"' in page
+    assert 'class="count"' in page
+    assert 'id="world"' in page
+    assert "const initialCamera=[1.2, 30.0, -10.0];" in page
+    assert 'const graphScope="root|314159|virtual|both|both";' in page
+
+
+def test_layout_reuses_previous_positions_after_incremental_change() -> None:
+    view = _view()
+    view._center = None
+    first = view._layout()
+    view._layout_previous = {key: (value[0], value[1]) for key, value in first.items()}
+    view._nodes.append(_Node("f4", "new.md", "file"))
+    view._edges.append(_Edge("t1", "f4", "child", ""))
+
+    second = view._layout()
+
+    for key in first:
+        assert second[key][:2] == first[key][:2]
+    assert "f4" in second

@@ -1,14 +1,15 @@
-"""Small, deterministic one-hop relation graph for the right pane.
+"""Static world-coordinate relation graph for the right pane.
 
 The graph answers one question: "what is directly around this file or tag?"
-It is rendered as SVG in a WebView, which keeps the right pane lightweight and
-gives us the same hover/tooltip behaviour as the rest of the app.  Nodes are
-small circles laid out on one or two rings.  Labels are never truncated: long
-names wrap onto multiple lines, and the collision pass places them on a free
-side of their node.  A label that must move farther away gets a thin leader
-line.  The SVG is pannable and can be zoomed over a wide range.  Clicking a
-node opens its file or tag through the host callback; the layout itself is
-static and is cached until the graph data changes.
+It renders every returned node and edge as SVG in an infinite world canvas:
+the viewport only changes a camera transform, so edge lengths no longer depend
+on how many nodes fit on screen.  Positions come from a deterministic force
+layout that is cached and updated incrementally when small changes arrive.
+Labels are never truncated: long names wrap onto multiple lines, and the
+collision pass places them on a free side of their node.  A label that must
+move farther away gets a thin leader line.  Virtual-directory root graphs show
+tag counts at low zoom and reveal files when zoomed in; clicking a node opens
+its file or tag through the host callback.
 """
 
 from __future__ import annotations
@@ -30,19 +31,12 @@ gi.require_version("WebKit", "6.0")
 from gi.repository import Gdk, GLib, Gtk, Pango, WebKit  # noqa: E402
 
 from . import db, service  # noqa: E402
-from . import diagnostics
+from . import diagnostics, graph_layout  # noqa: E402
 from .webview_lifecycle import dispose_webview  # noqa: E402
 
-_MAX_NODES = 24
-_MAX_EDGES = 60
-_FORCE_ITERATIONS = 260
-_FORCE_GRAVITY = 0.01
-_DISCONNECTED_GRAVITY = 1.5
 _NODE_RADIUS = 6.0
 _CENTER_RADIUS = 6.0
 _NODE_HALF = 7.0
-_VIEW_WIDTH = 360
-_VIEW_HEIGHT = 380
 _LABEL_FONT_SIZE = 14.0
 _LABEL_LINE_HEIGHT = 18.0
 _LABEL_ASCENT = 15.0
@@ -145,6 +139,14 @@ class GraphView(Gtk.Box):
         self._highlight_groups: list[_Highlight] = []
         self._highlight_serial = 0
         self._graph_generation = 0
+        self._layout_positions: dict[str, tuple[float, float]] = {}
+        self._layout_scope: tuple[Any, ...] | None = None
+        self._layout_previous: dict[str, tuple[float, float]] | None = None
+        self._layout_signature: tuple[Any, ...] | None = None
+        self._node_counts: dict[str, int] = {}
+        self._is_virtual_root = False
+        self._camera: tuple[float, float, float] | None = None
+        self._rendered_key: tuple[Any, ...] | None = None
 
         self.set_margin_start(8)
         self.set_margin_end(8)
@@ -194,12 +196,26 @@ class GraphView(Gtk.Box):
     def cleanup_webviews(self) -> None:
         dispose_webview(self._webview)
 
+    def _camera_scope_key(self) -> str:
+        return "|".join(
+            str(value)
+            for value in (
+                self._kind,
+                self._entity_id,
+                self._root_source,
+                self._file_mode,
+                self._tag_mode,
+            )
+        )
+
     def _install_node_bridge(self) -> None:
         manager = self._webview.get_user_content_manager()
         manager.register_script_message_handler("graphNode")
         manager.connect("script-message-received::graphNode", self._on_node_message)
         manager.register_script_message_handler("graphHighlight")
         manager.connect("script-message-received::graphHighlight", self._on_highlight_message)
+        manager.register_script_message_handler("graphCamera")
+        manager.connect("script-message-received::graphCamera", self._on_camera_message)
 
     def _on_node_message(self, _manager: Any, result: Any) -> None:
         try:
@@ -221,6 +237,21 @@ class GraphView(Gtk.Box):
         key = str(payload.get("key") or "")
         action = str(payload.get("action") or "")
         self._highlight_node(key, action)
+
+    def _on_camera_message(self, _manager: Any, result: Any) -> None:
+        try:
+            value = result.get_js_value() if hasattr(result, "get_js_value") else result
+            payload = json.loads(value.to_string())
+            if str(payload.get("scope") or "") != self._camera_scope_key():
+                return
+            scale = float(payload["scale"])
+            cx = float(payload["cx"])
+            cy = float(payload["cy"])
+        except Exception:
+            return
+        if not all(math.isfinite(value) for value in (scale, cx, cy)):
+            return
+        self._camera = (max(0.01, min(8.0, scale)), cx, cy)
 
     def _highlight_node(self, key: str, action: str) -> None:
         if action == "clear":
@@ -430,10 +461,21 @@ class GraphView(Gtk.Box):
         self._tag_mode = "both"
         self._highlight_groups = []
         self._highlight_serial = 0
+        self._reset_layout_state()
         self._title.set_text("关系图")
         self._mode_grid.set_visible(False)
         self._hint.set_text("")
         self._show_empty(message)
+
+    def _reset_layout_state(self) -> None:
+        self._layout_positions = {}
+        self._layout_scope = None
+        self._layout_previous = None
+        self._layout_signature = None
+        self._node_counts = {}
+        self._is_virtual_root = False
+        self._camera = None
+        self._rendered_key = None
 
     def refresh(self) -> None:
         self._load()
@@ -469,6 +511,20 @@ class GraphView(Gtk.Box):
             self.clear(f"无法读取关系图：{exc}")
             return
 
+        scope = (
+            self._kind,
+            self._entity_id,
+            self._root_source,
+            self._file_mode,
+            self._tag_mode,
+        )
+        if self._layout_scope is not None and self._layout_scope != scope:
+            self._camera = None
+            self._rendered_key = None
+        previous = None
+        if self._layout_scope == scope and self._layout_positions:
+            previous = dict(self._layout_positions)
+
         nodes = [
             _Node(
                 key=str(node["key"]),
@@ -477,7 +533,7 @@ class GraphView(Gtk.Box):
                 center=bool(node.get("center")),
             )
             for node in raw.get("nodes", [])
-        ][:_MAX_NODES]
+        ]
         allowed = {node.key for node in nodes}
         edges = [
             _Edge(
@@ -488,23 +544,40 @@ class GraphView(Gtk.Box):
             )
             for edge in raw.get("edges", [])
             if str(edge.get("src")) in allowed and str(edge.get("dst")) in allowed
-        ][:_MAX_EDGES]
+        ]
         self._nodes = nodes
         self._edges = edges
         self._node_data = {
             str(node.get("key")): dict(node) for node in raw.get("nodes", [])
         }
+        self._is_virtual_root = (
+            self._kind == "root" and (self._root_source or "virtual") == "virtual"
+        )
+        if self._is_virtual_root:
+            self._nodes, self._edges, self._node_counts = self._virtual_root_layers(
+                nodes, edges
+            )
+        else:
+            self._node_counts = {}
         self._center = str(raw["center"]) if raw.get("center") else None
         self._empty = str(raw.get("empty") or "没有可显示的关系")
         self._is_relation = bool(raw.get("is_relation"))
         self._show_edge_info = bool(raw.get("edge_info", True))
         self._highlight_groups = []
         self._highlight_serial = 0
+        self._layout_scope = scope
+        self._layout_previous = previous
+        self._layout_signature = None
         self._title.set_text(str(raw.get("title") or "关系图"))
 
         if self._kind == "root":
             self._mode_grid.set_visible(False)
-            self._hint.set_text("滚轮缩放、拖动平移；点击节点打开内容页，右键进入内容页")
+            if self._is_virtual_root:
+                self._hint.set_text(
+                    "滚轮缩放、拖动平移；低缩放显示 tag 计数，放大显示文件；点击节点打开内容页，右键进入内容页"
+                )
+            else:
+                self._hint.set_text("滚轮缩放、拖动平移；点击节点打开内容页，右键进入内容页")
         else:
             is_tag = self._kind == "tag"
             self._configure_mode_buttons(self._kind)
@@ -519,6 +592,45 @@ class GraphView(Gtk.Box):
                     "tag 作为连线；可切换作为源、作为靶或混合；滚轮缩放、拖动平移；悬停连线查看 tag 名称和备注"
                 )
         self._render()
+
+    @staticmethod
+    def _virtual_root_layers(
+        nodes: list[_Node], edges: list[_Edge]
+    ) -> tuple[list[_Node], list[_Edge], dict[str, int]]:
+        """Add a synthetic ungrouped bucket and count files per tag."""
+        by_key = {node.key: node for node in nodes}
+        adjacency: dict[str, set[str]] = {node.key: set() for node in nodes}
+        for edge in edges:
+            if edge.src in adjacency and edge.dst in adjacency:
+                adjacency[edge.src].add(edge.dst)
+                adjacency[edge.dst].add(edge.src)
+        counts: dict[str, int] = {}
+        tagged_files: set[str] = set()
+        for node in nodes:
+            if node.kind != "tag":
+                continue
+            children = {
+                neighbor
+                for neighbor in adjacency[node.key]
+                if by_key.get(neighbor, node).kind == "file"
+            }
+            tagged_files.update(children)
+            if children:
+                counts[node.key] = len(children)
+        ungrouped = sorted(
+            node.key
+            for node in nodes
+            if node.kind == "file" and node.key not in tagged_files
+        )
+        if not ungrouped:
+            return nodes, edges, counts
+        group_key = "g_ungrouped"
+        extra_nodes = list(nodes) + [_Node(group_key, "未分组", "group")]
+        extra_edges = list(edges) + [
+            _Edge(group_key, key, "", "") for key in ungrouped
+        ]
+        counts[group_key] = len(ungrouped)
+        return extra_nodes, extra_edges, counts
 
     def _configure_mode_buttons(self, kind: str | None) -> None:
         if kind == "file":
@@ -570,6 +682,7 @@ class GraphView(Gtk.Box):
         self._edges = []
         self._node_data = {}
         self._center = None
+        self._reset_layout_state()
         body = f'<div class="empty">{html.escape(message)}</div>'
         self._webview.load_html(self._page(body), "about:blank")
 
@@ -589,28 +702,35 @@ class GraphView(Gtk.Box):
         )
 
     def _render(self) -> None:
+        data_key = self._render_key()
+        if self._rendered_key == data_key:
+            return
         if not self._nodes or (not self._edges and self._kind != "root"):
+            self._rendered_key = None
             body = f'<div class="empty">{html.escape(self._empty)}</div>'
             self._webview.load_html(self._page(body), "about:blank")
             return
 
-        cache_key = self._render_key()
+        camera = self._camera
+        cache_key = data_key + (camera,)
         cached = _RENDER_CACHE.get(cache_key)
         if cached is not None:
             _RENDER_CACHE.move_to_end(cache_key)
             self._webview.load_html(cached, "about:blank")
+            self._rendered_key = data_key
             return
 
         circles = self._layout()
         labels = self._label_layout(circles)
         view_left, view_top, view_width, view_height = self._view_bounds(circles, labels)
+        node_kinds = {node.key: node.kind for node in self._nodes}
         parts = [
-            '<div id="viewport"><div id="canvas">',
-            f'<svg viewBox="{view_left:.1f} {view_top:.1f} {view_width:.1f} {view_height:.1f}" '
-            'preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">',
+            '<div id="viewport">',
+            '<svg id="scene" xmlns="http://www.w3.org/2000/svg">',
             "<defs><marker id=\"arrow\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" "
             "markerWidth=\"9\" markerHeight=\"9\" orient=\"auto-start-reverse\">"
             '<path d="M 0 0 L 10 5 L 0 10 z" fill="#8a8a8a"/></marker></defs>',
+            '<g id="world">',
         ]
         pair_count: dict[tuple[str, str], int] = {}
         pair_index: dict[tuple[str, str], int] = {}
@@ -628,9 +748,13 @@ class GraphView(Gtk.Box):
             x1, y1, x2, y2 = geometry
             label = html.escape(edge.label, quote=True)
             info = html.escape(edge.info, quote=True)
+            file_edge = " file-edge" if "file" in {
+                node_kinds.get(edge.src),
+                node_kinds.get(edge.dst),
+            } else ""
             if self._show_edge_info:
                 parts.append(
-                    f'<g class="edge" data-index="{edge_index}" '
+                    f'<g class="edge{file_edge}" data-index="{edge_index}" '
                     f'data-src="{html.escape(edge.src, quote=True)}" '
                     f'data-dst="{html.escape(edge.dst, quote=True)}" '
                     f'data-label="{label}" data-info="{info}">'
@@ -642,7 +766,7 @@ class GraphView(Gtk.Box):
                 )
             else:
                 parts.append(
-                    f'<g class="edge plain" data-index="{edge_index}" '
+                    f'<g class="edge plain{file_edge}" data-index="{edge_index}" '
                     f'data-src="{html.escape(edge.src, quote=True)}" '
                     f'data-dst="{html.escape(edge.dst, quote=True)}">'
                     f'<line class="edge-line" x1="{x1:.1f}" y1="{y1:.1f}" '
@@ -657,7 +781,11 @@ class GraphView(Gtk.Box):
             x, y, radius, square = circle
             cls = "node center" if node.center else f"node {node.kind}"
             lines = placement.lines or (self._label_text(node),)
-            full = html.escape(node.label, quote=True)
+            count = self._node_counts.get(node.key)
+            title = node.label
+            if node.kind == "group":
+                title = f"{node.label}（{count or 0} 个文件）"
+            full = html.escape(title, quote=True)
             if square:
                 hit_half = max(15.0, _NODE_HALF + 8.0)
                 ball = (
@@ -680,7 +808,8 @@ class GraphView(Gtk.Box):
                     f'x2="{ex:.1f}" y2="{ey:.1f}"/>'
                 )
             parts.append(
-                f'<g class="{cls}" data-key="{html.escape(node.key, quote=True)}">'
+                f'<g class="{cls}" data-key="{html.escape(node.key, quote=True)}" '
+                f'data-kind="{html.escape(node.kind, quote=True)}">'
                 f"<title>{full}</title>"
                 f"{leader_svg}{hit}{ball}"
                 + "".join(
@@ -692,7 +821,24 @@ class GraphView(Gtk.Box):
                 )
                 + "</g>"
             )
-        parts.append("</svg></div></div>")
+        if self._is_virtual_root:
+            for node in self._nodes:
+                count = self._node_counts.get(node.key)
+                circle = circles.get(node.key)
+                if not count or circle is None:
+                    continue
+                x, y = circle[0], circle[1]
+                text = str(count)
+                width = 12.0 + 6.2 * len(text)
+                parts.append(
+                    f'<g class="count" data-key="{html.escape(node.key, quote=True)}" '
+                    f'data-x="{x:.1f}" data-y="{y:.1f}" '
+                    f'transform="translate({x:.1f},{y:.1f})">'
+                    f'<rect x="5" y="-19" width="{width:.1f}" height="16" rx="8"/>'
+                    f'<text x="{5 + width / 2:.1f}" y="-7" '
+                    f'text-anchor="middle">{text}</text></g>'
+                )
+        parts.append("</g></svg></div>")
         parts.append(
             '<div id="tip" class="tip"></div>'
             '<div id="node-menu" class="node-menu">'
@@ -702,6 +848,7 @@ class GraphView(Gtk.Box):
             )
             + "</div>"
             '<div class="zoom-controls" aria-label="图谱缩放">'
+            '<button type="button" data-zoom="fit" title="适应全图">适配</button>'
             '<button type="button" data-zoom="out" title="缩小">−</button>'
             '<span id="zoom-value">100%</span>'
             '<button type="button" data-zoom="in" title="放大">+</button>'
@@ -751,6 +898,7 @@ class GraphView(Gtk.Box):
             "  if(nodeMenu.contains(e.target))return;"
             "  const g=nodeAt(e);"
             "  if(!g){hideNodeMenu();return;}"
+            "  if(g.dataset.kind==='group')return;"
             "  e.preventDefault();e.stopPropagation();"
             "  hideNodeMenu();sendNode(g.dataset.key);"
             "},true);"
@@ -758,6 +906,7 @@ class GraphView(Gtk.Box):
             "  const g=nodeAt(e);"
             "  if(!g)return;"
             "  e.preventDefault();e.stopPropagation();"
+            "  if(g.dataset.kind==='group')return;"
             "  showNodeMenu(e.clientX,e.clientY,g.dataset.key);"
             "},true);"
             "document.querySelectorAll('.edge').forEach(function(g){"
@@ -782,12 +931,57 @@ class GraphView(Gtk.Box):
             "  });"
             "});"
             "const vp=document.getElementById('viewport');"
-            "const canvas=document.getElementById('canvas');"
+            "const world=document.getElementById('world');"
             "const zoomValue=document.getElementById('zoom-value');"
             "let scale=1,tx=0,ty=0;"
-            "function clampScale(v){return Math.min(8,Math.max(0.25,v));}"
-            "function apply(){canvas.style.transform='translate('+tx+'px,'+ty+'px) scale('+scale+')';"
-            "  zoomValue.textContent=Math.round(scale*100)+'%';}"
+            "const LOD_THRESHOLD=0.7;"
+            f"const graphScope={json.dumps(self._camera_scope_key())};"
+            f"const initialCamera={json.dumps(list(self._camera) if self._camera else None)};"
+            f"const bounds={{left:{view_left:.2f},top:{view_top:.2f},"
+            f"width:{max(view_width, 1.0):.2f},height:{max(view_height, 1.0):.2f}}};"
+            "function clampScale(v){return Math.min(8,Math.max(0.01,v));}"
+            "let cameraPending=null;"
+            "function reportCamera(){"
+            "  if(cameraPending)return;"
+            "  cameraPending=setTimeout(function(){"
+            "    cameraPending=null;"
+            "    if(!window.webkit||!window.webkit.messageHandlers||!window.webkit.messageHandlers.graphCamera)return;"
+            "    const vw=vp.clientWidth||window.innerWidth||1;"
+            "    const vh=vp.clientHeight||window.innerHeight||1;"
+            "    window.webkit.messageHandlers.graphCamera.postMessage(JSON.stringify({"
+            "      scope:graphScope,scale:scale,"
+            "      cx:(vw/2-tx)/scale,cy:(vh/2-ty)/scale"
+            "    }));"
+            "  },120);"
+            "}"
+            "function apply(){"
+            "  world.setAttribute('transform','translate('+tx+','+ty+') scale('+scale+')');"
+            "  zoomValue.textContent=Math.round(scale*100)+'%';"
+            "  document.body.classList.toggle('lod',scale<LOD_THRESHOLD);"
+            "  document.querySelectorAll('.count').forEach(function(g){"
+            "    g.setAttribute('transform','translate('+g.dataset.x+','+g.dataset.y+') scale('+(1/scale)+')');"
+            "  });"
+            "  reportCamera();"
+            "}"
+            "function fit(initial){"
+            "  const vw=vp.clientWidth||window.innerWidth||1;"
+            "  const vh=vp.clientHeight||window.innerHeight||1;"
+            "  let next=Math.min(vw/bounds.width,vh/bounds.height)*0.92;"
+            "  next=clampScale(next);"
+            "  if(initial)next=Math.min(1,next);"
+            "  scale=next;"
+            "  tx=vw/2-(bounds.left+bounds.width/2)*scale;"
+            "  ty=vh/2-(bounds.top+bounds.height/2)*scale;"
+            "  apply();"
+            "}"
+            "function resetView(){"
+            "  const vw=vp.clientWidth||window.innerWidth||1;"
+            "  const vh=vp.clientHeight||window.innerHeight||1;"
+            "  scale=1;"
+            "  tx=vw/2-(bounds.left+bounds.width/2);"
+            "  ty=vh/2-(bounds.top+bounds.height/2);"
+            "  apply();"
+            "}"
             "function zoomAt(clientX,clientY,factor){"
             "  const next=clampScale(scale*factor);"
             "  if(next===scale)return;"
@@ -799,6 +993,17 @@ class GraphView(Gtk.Box):
             "  e.preventDefault();"
             "  zoomAt(e.clientX,e.clientY,e.deltaY<0?1.18:1/1.18);"
             "},{passive:false});"
+            "scale=1;tx=0;ty=0;"
+            "if(initialCamera){"
+            "  const vw=vp.clientWidth||window.innerWidth||1;"
+            "  const vh=vp.clientHeight||window.innerHeight||1;"
+            "  scale=clampScale(initialCamera[0]);"
+            "  tx=vw/2-initialCamera[1]*scale;"
+            "  ty=vh/2-initialCamera[2]*scale;"
+            "  apply();"
+            "}else{"
+            "  fit(true);"
+            "}"
             "let drag=null;"
             "vp.addEventListener('pointerdown',function(e){"
             "  if(e.button!==0||e.target.closest('.edge')||e.target.closest('.node')||e.target.closest('.zoom-controls'))return;"
@@ -817,7 +1022,7 @@ class GraphView(Gtk.Box):
             "vp.addEventListener('pointercancel',endDrag);"
             "vp.addEventListener('dblclick',function(e){"
             "  if(e.target.closest('.edge'))return;"
-            "  scale=1;tx=0;ty=0;apply();"
+            "  resetView();"
             "});"
             "document.querySelectorAll('[data-zoom]').forEach(function(btn){"
             "  btn.addEventListener('click',function(e){"
@@ -827,7 +1032,8 @@ class GraphView(Gtk.Box):
             "    const action=btn.dataset.zoom;"
             "    if(action==='in')zoomAt(x,y,1.6);"
             "    else if(action==='out')zoomAt(x,y,1/1.6);"
-            "    else{scale=1;tx=0;ty=0;apply();}"
+            "    else if(action==='fit')fit(false);"
+            "    else resetView();"
             "  });"
             "});"
             "function markerFor(color){"
@@ -876,19 +1082,29 @@ class GraphView(Gtk.Box):
             "applyGraphHighlights(" + json.dumps([{"color": h.color, "edges": list(h.edges)} for h in self._highlight_groups]) + ");"
             "</script>"
         )
-        page = self._page("".join(parts), show_zoom=True)
+        page = self._page(
+            "".join(parts),
+            show_zoom=True,
+            body_class="virtual-root" if self._is_virtual_root else "",
+        )
         _RENDER_CACHE[cache_key] = page
         _RENDER_CACHE.move_to_end(cache_key)
         while len(_RENDER_CACHE) > _RENDER_CACHE_LIMIT:
             _RENDER_CACHE.popitem(last=False)
         self._webview.load_html(page, "about:blank")
+        self._rendered_key = data_key
 
-    def _page(self, body: str, *, show_zoom: bool = False) -> str:
+    def _page(
+        self,
+        body: str,
+        *,
+        show_zoom: bool = False,
+        body_class: str = "",
+    ) -> str:
         zoom = (
             "#viewport{position:relative;width:100vw;height:100vh;overflow:hidden;cursor:grab;"
             "touch-action:none;user-select:none;}"
             "#viewport.dragging{cursor:grabbing;}"
-            "#canvas{position:absolute;inset:0;transform-origin:0 0;will-change:transform;}"
             "svg{display:block;width:100%;height:100%;text-rendering:geometricPrecision;}"
             ".zoom-controls{position:fixed;right:6px;top:6px;display:flex;align-items:center;"
             "gap:2px;z-index:10;background:rgba(255,255,255,.86);border-radius:6px;"
@@ -931,6 +1147,16 @@ class GraphView(Gtk.Box):
             "letter-spacing:0;pointer-events:auto;}"
             f".node.center text{{font-size:{_LABEL_FONT_SIZE:g}px;font-weight:700;"
             "fill:#1f6b3a;text-rendering:geometricPrecision;}"
+            ".node.group .ball{fill:#fff;stroke:#b07a2a;stroke-width:1.2;"
+            "stroke-dasharray:3 2;}"
+            ".node.group text{fill:#7a5518;font-weight:600;}"
+            ".count{display:none;pointer-events:none;}"
+            ".count rect{fill:rgba(255,255,255,.92);stroke:#5a9a72;stroke-width:1;}"
+            ".count text{fill:#2f6b49;font-size:10px;font-weight:600;"
+            "font-family:'Noto Sans','Noto Sans CJK SC',sans-serif;}"
+            "body.virtual-root.lod .count{display:inline;}"
+            "body.virtual-root.lod #world .node.file,"
+            "body.virtual-root.lod #world .edge.file-edge{display:none;}"
             ".empty{display:flex;align-items:center;justify-content:center;"
             "height:100vh;color:#6b6b6b;font-size:12px;padding:8px;box-sizing:border-box;"
             "text-align:center;}"
@@ -949,133 +1175,46 @@ class GraphView(Gtk.Box):
             ".node-menu button[data-action=unhighlight-out]{"
             "border-top:1px solid rgba(0,0,0,.12);margin-top:2px;}"
             + zoom
-            + "</style></head><body>"
+            + "</style></head><body"
+            + (f" class='{body_class}'" if body_class else "")
+            + ">"
             + body
             + "</body></html>"
         )
 
     def _layout(self) -> dict[str, tuple[float, float, float, bool]]:
-        """Compute the graph once; the result is fixed until the data changes."""
-        center_node = next((node for node in self._nodes if node.key == self._center), None)
-        cx, cy = _VIEW_WIDTH / 2, _VIEW_HEIGHT / 2
-        if len(self._nodes) == 1:
-            node = self._nodes[0]
-            return {
-                node.key: (
-                    cx,
-                    cy,
-                    _CENTER_RADIUS if node.center else _NODE_RADIUS,
-                    node.kind == "tag",
-                )
-            }
-        positions: dict[str, list[float]] = {}
-        count = max(1, len(self._nodes))
-        seed_radius = min(_VIEW_WIDTH, _VIEW_HEIGHT) * 0.28
-        for index, node in enumerate(self._nodes):
-            angle = -math.pi / 2 + 2 * math.pi * index / count
-            positions[node.key] = [
-                cx + seed_radius * math.cos(angle),
-                cy + seed_radius * math.sin(angle),
-            ]
-        self._settle(positions, center_node.key if center_node else None)
+        """Compute a static layout in world coordinates, reusing old positions."""
+        nodes = list(getattr(self, "_nodes", ()))
+        edges = list(getattr(self, "_edges", ()))
+        signature = (
+            tuple((node.key, node.label, node.kind, node.center) for node in nodes),
+            tuple((edge.src, edge.dst, edge.label, edge.info) for edge in edges),
+            getattr(self, "_center", None),
+        )
+        positions = getattr(self, "_layout_positions", {})
+        if getattr(self, "_layout_signature", None) != signature or set(positions) != {
+            node.key for node in nodes
+        }:
+            positions = graph_layout.layout_graph(
+                [node.key for node in nodes],
+                [(edge.src, edge.dst) for edge in edges],
+                span=self._layout_span(),
+                center_key=getattr(self, "_center", None),
+                previous=getattr(self, "_layout_previous", None),
+            )
+            self._layout_positions = dict(positions)
+            self._layout_signature = signature
+            self._layout_previous = None
         return {
             node.key: (
                 positions[node.key][0],
                 positions[node.key][1],
                 _CENTER_RADIUS if node.center else _NODE_RADIUS,
-                node.kind == "tag",
+                node.kind in {"tag", "group"},
             )
-            for node in self._nodes
+            for node in nodes
+            if node.key in positions
         }
-
-    def _settle(
-        self,
-        positions: dict[str, list[float]],
-        center_key: str | None,
-    ) -> None:
-        """Run a deterministic Fruchterman-Reingold layout with no animation."""
-        if len(positions) < 2:
-            return
-        keys = list(positions)
-        cx, cy = _VIEW_WIDTH / 2, _VIEW_HEIGHT / 2
-        area = _VIEW_WIDTH * (_VIEW_HEIGHT - 40.0)
-        k = math.sqrt(area / len(keys))
-        edges = set()
-        for edge in getattr(self, "_edges", ()):
-            if edge.src in positions and edge.dst in positions:
-                edges.add((edge.src, edge.dst))
-                edges.add((edge.dst, edge.src))
-        components = self._component_count(keys, edges)
-        # Isolated components repel each other without an edge to pull them
-        # back; a stronger gravity keeps them compact before normalization.
-        gravity = _DISCONNECTED_GRAVITY if components > 1 else _FORCE_GRAVITY
-        temperature = 0.1 * max(_VIEW_WIDTH, _VIEW_HEIGHT)
-        for _ in range(_FORCE_ITERATIONS):
-            disp = {key: [0.0, 0.0] for key in keys}
-            for index, first in enumerate(keys):
-                x1, y1 = positions[first]
-                for second in keys[index + 1 :]:
-                    x2, y2 = positions[second]
-                    dx, dy = x1 - x2, y1 - y2
-                    dist = max(1e-3, math.hypot(dx, dy))
-                    force = (k * k) / dist
-                    ux, uy = dx / dist, dy / dist
-                    disp[first][0] += ux * force
-                    disp[first][1] += uy * force
-                    disp[second][0] -= ux * force
-                    disp[second][1] -= uy * force
-            for src, dst in edges:
-                dx = positions[dst][0] - positions[src][0]
-                dy = positions[dst][1] - positions[src][1]
-                dist = max(1e-3, math.hypot(dx, dy))
-                force = (dist * dist) / k
-                ux, uy = dx / dist, dy / dist
-                disp[src][0] += ux * force
-                disp[src][1] += uy * force
-                disp[dst][0] -= ux * force
-                disp[dst][1] -= uy * force
-            for key in keys:
-                if key == center_key:
-                    continue
-                disp[key][0] += (cx - positions[key][0]) * gravity
-                disp[key][1] += (cy - positions[key][1]) * gravity
-                length = math.hypot(*disp[key]) or 1.0
-                step = min(length, temperature)
-                positions[key][0] += disp[key][0] / length * step
-                positions[key][1] += disp[key][1] / length * step
-            if center_key is not None:
-                positions[center_key] = [cx, cy]
-            cooling = (0.1 * max(_VIEW_WIDTH, _VIEW_HEIGHT) - 0.5) / _FORCE_ITERATIONS
-            temperature = max(0.5, temperature - cooling)
-        xs = [position[0] for position in positions.values()]
-        ys = [position[1] for position in positions.values()]
-        span = max(max(xs) - min(xs), max(ys) - min(ys), 1.0)
-        scale = self._layout_span() / span
-        mid_x = (max(xs) + min(xs)) / 2.0
-        mid_y = (max(ys) + min(ys)) / 2.0
-        for key in keys:
-            positions[key][0] = cx + (positions[key][0] - mid_x) * scale
-            positions[key][1] = cy + (positions[key][1] - mid_y) * scale
-
-    @staticmethod
-    def _component_count(keys: list[str], edges: set[tuple[str, str]]) -> int:
-        """Count connected components, including isolated nodes."""
-        adjacency = {key: set() for key in keys}
-        for src, dst in edges:
-            adjacency[src].add(dst)
-            adjacency[dst].add(src)
-        remaining = set(keys)
-        count = 0
-        while remaining:
-            count += 1
-            stack = [remaining.pop()]
-            while stack:
-                current = stack.pop()
-                for neighbor in adjacency[current]:
-                    if neighbor in remaining:
-                        remaining.remove(neighbor)
-                        stack.append(neighbor)
-        return count
 
     def _layout_span(self) -> float:
         """Derive the canvas scale from the labels and the number of nodes."""
@@ -1092,7 +1231,10 @@ class GraphView(Gtk.Box):
         """Place every label next to its node without overlapping other labels."""
         if not self._nodes:
             return {}
-        cx, cy = _VIEW_WIDTH / 2, _VIEW_HEIGHT / 2
+        xs = [circle[0] for circle in circles.values()]
+        ys = [circle[1] for circle in circles.values()]
+        cx = (min(xs) + max(xs)) / 2.0 if xs else 0.0
+        cy = (min(ys) + max(ys)) / 2.0 if ys else 0.0
         occupied: list[tuple[float, float, float, float]] = []
         for x, y, radius, _square in circles.values():
             occupied.append((x - radius - 2.0, y - radius - 2.0, x + radius + 2.0, y + radius + 2.0))
@@ -1262,7 +1404,10 @@ class GraphView(Gtk.Box):
         circles: dict[str, tuple[float, float, float, bool]],
         labels: dict[str, _LabelPlacement],
     ) -> tuple[float, float, float, float]:
-        left, top, right, bottom = 0.0, 0.0, float(_VIEW_WIDTH), float(_VIEW_HEIGHT)
+        if not circles and not labels:
+            return 0.0, 0.0, 0.0, 0.0
+        left = top = float("inf")
+        right = bottom = float("-inf")
         for x, y, radius, _square in circles.values():
             left = min(left, x - radius - 8.0)
             top = min(top, y - radius - 8.0)

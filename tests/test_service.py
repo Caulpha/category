@@ -324,3 +324,80 @@ def test_virtual_root_batches_child_tag_lookup(monkeypatch):
     assert root_calls == [1]
     assert child_calls == [[2, 3]]
     assert [child["tag_name"] for child in data["children"]] == ["two", "three"]
+
+
+def test_virtual_root_graph_keeps_more_than_two_hundred_units(monkeypatch):
+    from category_app import service
+
+    tag_rows = [
+        {
+            "src": 9,
+            "dst": 1000 + index,
+            "src_name": "root",
+            "src_info": "",
+            "dst_name": f"tag-{index}",
+            "dst_info": "",
+        }
+        for index in range(201)
+    ]
+    file_rows = [
+        {
+            "tag_id": 1000,
+            "file_id": 2000 + index,
+            "name": f"file-{index}.md",
+            "rel_path": f"file-{index}.md",
+            "mime": None,
+            "root_key": "/root",
+        }
+        for index in range(201)
+    ]
+
+    def fake_rows(_conn, sql, *_args, **_kwargs):
+        if "from category.file_tag" in sql:
+            return file_rows
+        if "from category.tag_rel" in sql:
+            return tag_rows
+        return []
+
+    monkeypatch.setattr(
+        service, "get_tag", lambda *_a, **_k: {"tag_id": 9, "tag_name": "root"}
+    )
+    monkeypatch.setattr(service.db, "rows", fake_rows)
+
+    data = service.root_graph(None, 9, "virtual")
+
+    assert len(data["nodes"]) == 402
+    assert len(data["edges"]) == 201
+
+
+def test_graph_queries_do_not_apply_row_limits(monkeypatch):
+    from category_app import service
+
+    captured: list[str] = []
+    center = {
+        "tag_id": 1,
+        "tag_name": "tag",
+        "tag_info": "",
+        "file_id": 1,
+        "original_name": None,
+        "rel_path": "a.md",
+        "mime": None,
+        "root_key": "/root",
+    }
+
+    def fake_rows(_conn, sql, *_args, **_kwargs):
+        captured.append(sql)
+        return []
+
+    monkeypatch.setattr(service.db, "rows", fake_rows)
+    monkeypatch.setattr(service.db, "one", lambda *_a, **_k: center)
+    monkeypatch.setattr(service, "get_tag", lambda *_a, **_k: center)
+
+    service.graph_directory(None, 1)
+    service.root_graph(None, 1, "virtual")
+    service.file_graph(None, 1)
+    service.tag_graph(None, 1, "both")
+    service.tag_graph(None, 1, "relation")
+
+    assert captured
+    assert all("limit" not in sql.lower() for sql in captured)
