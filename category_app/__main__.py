@@ -1,3 +1,3 @@
-from .desktop_shell import main
+from .cli import main
 
 raise SystemExit(main())

@@ -182,7 +182,7 @@ GUI 大模块按职责分层，新增功能不要重新堆回入口文件：
 
 ## 平台边界
 
-`category_app` 的 core（`db`、`service`、`actions`、`operations`、`history`、`backup`、`migrate`、`paths`）不得导入 GTK、WebKit 或 Tkinter。用户界面包括默认的 Linux 桌面入口 `category_app.desktop_shell`（WebKit 6，加载共享 Web 前端）、保留为 `category-gtk` 的旧 GTK 界面 `category_app.app`，以及浏览器/PWA 使用的 `category_app.web_reader`。Windows/Tk 前端、内置 PostgreSQL 和安装器已停止维护，源码与产物归档保存，不再随主仓库构建或测试。
+`category_app` 的 core（`db`、`service`、`actions`、`operations`、`history`、`backup`、`migrate`、`paths`）不得导入 GTK、WebKit 或 Tkinter。用户界面包括 Linux 桌面入口 `category_app.app`（GTK 4）、浏览器/PWA 使用的 `category_app.web_reader`，以及通过 WebKit 6 加载同一 Web 前端的桌面 Web 壳 `category_app.desktop_shell`。Windows/Tk 前端、内置 PostgreSQL 和安装器已停止维护，源码与产物归档保存，不再随主仓库构建或测试。
 
 路径按 XDG 解析：源码树继续使用仓库根下的 `file/`；安装版使用 `$XDG_DATA_HOME/category`、`$XDG_CONFIG_HOME/category`、`$XDG_CACHE_HOME/category` 和 `$XDG_STATE_HOME/category`。历史、模型和向量始终放在数据目录，不随源码树移动。数据库 DSN 优先级为 `CATEGORY_DSN` → `config.json` 的 `database.dsn` → 开发默认值；`pg_dump`/`pg_restore` 通过 PATH 或 `CATEGORY_PG_DUMP`/`CATEGORY_PG_RESTORE` 发现。
 

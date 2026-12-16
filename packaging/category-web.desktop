@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Category Web
+Name[zh_CN]=category Web
+Comment=Open the shared Category web interface in a desktop window
+Comment[zh_CN]=在桌面窗口中打开共享的 Category Web 界面
+Exec=category-web
+TryExec=category-web
+Icon=category
+Terminal=false
+Categories=Utility;
+Keywords=category;knowledge;notes;web;知识库;
+StartupNotify=true
+StartupWMClass=category-web

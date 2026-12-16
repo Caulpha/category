@@ -23,9 +23,8 @@ dev = [
 ]
 
 [project.scripts]
-category = "category_app.desktop_shell:main"
+category = "category_app.cli:main"
 category-web = "category_app.desktop_shell:main"
-category-gtk = "category_app.cli:main"
 
 [tool.setuptools]
 include-package-data = true
@@ -44,7 +43,7 @@ category_app = [
 [tool.setuptools.data-files]
 "share/applications" = [
   "packaging/category.desktop",
-  "packaging/category-gtk.desktop",
+  "packaging/category-web.desktop",
 ]
 "share/icons/hicolor/scalable/apps" = ["packaging/category.svg"]
 "share/category/migrations" = ["migrations/*.sql"]
