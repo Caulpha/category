@@ -1,10 +1,11 @@
-"""Web/PWA reader and small account/ACL management API over the library.
+"""Web/PWA reader, owner editor and account/ACL API over the library.
 
-The desktop remains the only editor.  The browser can read the resources the
-current viewer is allowed to read, and the library owner can manage reader
-accounts, groups and the public/group visibility of files and tags.  The API is
-served from the same process as the static web shell; rendered Markdown keeps
-the desktop renderer's local KaTeX support.
+The desktop remains the owner's native editor.  The browser can read the
+resources the current viewer is allowed to read; the library owner can also
+edit existing UTF-8 text files online and manage reader accounts, groups and
+the public/group visibility of files and tags.  The API is served from the same
+process as the static web shell; rendered Markdown keeps the desktop renderer's
+local KaTeX support.
 
 Run with::
 
@@ -35,14 +36,17 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import multae
 
-from . import accounts, db, markdown_render, operations, service
+from . import accounts, db, markdown_render, operations, service, text_edit
 from .migrate import apply_migrations
 from .special_tokens import FILE_REF_RE
 
-MAX_TEXT_BYTES = 8 * 1024 * 1024
+MAX_TEXT_BYTES = text_edit.MAX_TEXT_BYTES
 MAX_MEDIA_BYTES = 64 * 1024 * 1024
 MAX_INLINE_ATTACHMENT_BYTES = 1024 * 1024
 MAX_JSON_BYTES = 64 * 1024
+# JSON escaping can expand control characters up to six bytes per input byte;
+# the edit endpoint decodes its payload and then enforces MAX_TEXT_BYTES.
+MAX_EDIT_JSON_BYTES = 6 * MAX_TEXT_BYTES + 64 * 1024
 
 _TEXT_MIMES = {
     "application/json",
@@ -185,6 +189,10 @@ class NotFoundError(ReaderError):
 
 class BadRequestError(ReaderError):
     status = 400
+
+
+class EditConflictError(ReaderError):
+    status = 409
 
 
 class FileTooLargeError(ReaderError):
@@ -662,6 +670,7 @@ class WebReader:
                 for row in _visible_file_edges(page["edges_in"], access)
             ],
             "can_download": access.can_download(file_id),
+            "can_edit": viewer.is_owner and text_edit.is_editable_text(page["file"]),
         }
         if viewer.is_owner:
             with self._connection() as conn:
@@ -731,6 +740,71 @@ class WebReader:
             "query": query,
             "files": [_public_file(row) for row in result["files"]],
             "tags": [_public_tag(row) for row in result["tags"]],
+        }
+
+    def edit_source(
+        self,
+        file_id: int,
+        viewer: accounts.Viewer = accounts.ANONYMOUS,
+    ) -> dict[str, Any]:
+        self._require_owner(viewer)
+        try:
+            result = operations.read_text_edit(file_id)
+        except FileNotFoundError as exc:
+            raise NotFoundError(str(exc) or "未找到文件") from exc
+        except text_edit.NotEditableError as exc:
+            raise UnsupportedPreviewError(str(exc)) from exc
+        except text_edit.TextFileTooLargeError as exc:
+            raise FileTooLargeError(str(exc)) from exc
+        except text_edit.TextEncodingError as exc:
+            raise UnreadableFileError(str(exc)) from exc
+        except text_edit.TextReadError as exc:
+            raise UnreadableFileError(str(exc)) from exc
+        except text_edit.TextEditError as exc:
+            raise ReaderError(str(exc)) from exc
+        return {
+            "file": _public_file(result["file"]),
+            "content": result["content"],
+            "sha256": result["sha256"],
+            "size": result["size"],
+        }
+
+    def save_source(
+        self,
+        file_id: int,
+        content: Any,
+        base_sha256: Any,
+        viewer: accounts.Viewer = accounts.ANONYMOUS,
+    ) -> dict[str, Any]:
+        self._require_owner(viewer)
+        try:
+            result = operations.save_text_edit(file_id, content, base_sha256)
+        except FileNotFoundError as exc:
+            raise NotFoundError(str(exc) or "未找到文件") from exc
+        except text_edit.TextValidationError as exc:
+            raise BadRequestError(str(exc)) from exc
+        except text_edit.TextConflictError as exc:
+            raise EditConflictError(str(exc)) from exc
+        except text_edit.SelfReferenceError as exc:
+            raise BadRequestError(str(exc)) from exc
+        except text_edit.NotEditableError as exc:
+            raise UnsupportedPreviewError(str(exc)) from exc
+        except text_edit.TextFileTooLargeError as exc:
+            raise FileTooLargeError(str(exc)) from exc
+        except text_edit.TextEncodingError as exc:
+            raise UnreadableFileError(str(exc)) from exc
+        except text_edit.TextReadError as exc:
+            raise UnreadableFileError(str(exc)) from exc
+        except text_edit.TextWriteError as exc:
+            raise ReaderError(str(exc)) from exc
+        except text_edit.TextEditError as exc:
+            raise ReaderError(str(exc)) from exc
+        return {
+            "file": _public_file(result["file"]),
+            "sha256": result["sha256"],
+            "size": result["size"],
+            "changed": result["changed"],
+            "snapshot": result["snapshot"],
         }
 
     def _file_path(
@@ -974,7 +1048,7 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
             parts.append("Secure")
         return "; ".join(parts)
 
-    def _read_json(self) -> dict[str, Any]:
+    def _read_json(self, *, limit: int = MAX_JSON_BYTES) -> dict[str, Any]:
         raw_length = self.headers.get("Content-Length")
         if raw_length is None:
             if self.headers.get("Transfer-Encoding"):
@@ -989,7 +1063,7 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
         if length < 0:
             self.close_connection = True
             raise BadRequestError("Content-Length 无效")
-        if length > MAX_JSON_BYTES:
+        if length > limit:
             self.close_connection = True
             raise PayloadTooLargeError("请求体过大")
         raw = self.rfile.read(length) if length else b""
@@ -1052,6 +1126,14 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                 head=head,
             )
             return
+        match = re.fullmatch(r"/api/files/(\d+)/edit", path)
+        if match:
+            self._send_json(
+                200,
+                self.server.reader.edit_source(int(match.group(1)), viewer),
+                head=head,
+            )
+            return
         match = re.fullmatch(r"/api/files/(\d+)/content", path)
         if match:
             document = self.server.reader.content(int(match.group(1)), viewer)
@@ -1108,6 +1190,25 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
         raise NotFoundError("接口不存在")
 
     def _route_post(self, path: str) -> None:
+        edit_match = re.fullmatch(r"/api/files/(\d+)/edit", path)
+        if edit_match:
+            viewer = self._current_viewer()
+            try:
+                self.server.reader._require_owner(viewer)
+            except accounts.AccountError:
+                # The request body has not been consumed; do not keep this
+                # connection alive after rejecting a possibly large payload.
+                self.close_connection = True
+                raise
+            body = self._read_json(limit=MAX_EDIT_JSON_BYTES)
+            result = self.server.reader.save_source(
+                int(edit_match.group(1)),
+                body.get("content"),
+                body.get("base_sha256"),
+                viewer,
+            )
+            self._send_json(200, result, head=False)
+            return
         body = self._read_json()
         if path == "/api/auth/setup":
             if not self._setup_allowed():
@@ -1308,7 +1409,7 @@ def create_server(
     reader: WebReader | None = None,
     static_root: str | Path | None = None,
 ) -> ReaderHTTPServer:
-    """Create a threaded browser/PWA reading server bound to ``host:port``."""
+    """Create a threaded browser/PWA reading and owner-editing server."""
     if reader is None:
         reader = WebReader(static_root=static_root)
     return ReaderHTTPServer((host, port), ReaderRequestHandler, reader=reader)
@@ -1316,7 +1417,7 @@ def create_server(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Serve the browser/PWA reader and account API for Category."
+        description="Serve the browser/PWA reader, owner editor and account API for Category."
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)

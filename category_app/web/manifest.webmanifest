@@ -1,7 +1,7 @@
 {
   "name": "Category Reader",
   "short_name": "Category",
-  "description": "Category 本地知识库的只读阅读端",
+  "description": "Category 本地知识库的阅读与编辑入口",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

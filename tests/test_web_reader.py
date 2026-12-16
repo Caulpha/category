@@ -16,7 +16,7 @@ from pathlib import Path
 import multae
 import pytest
 
-from category_app import accounts, web_reader
+from category_app import accounts, operations, text_edit, web_reader
 
 OWNER = accounts.Viewer(
     account_id=1,
@@ -195,6 +195,7 @@ def test_file_detail_uses_service_page_and_drops_internal_paths(monkeypatch):
         {"relation_id": 4, "relation": "uses", "file_id": 2, "title": "other"}
     ]
     assert data["can_download"] is True
+    assert data["can_edit"] is True
     assert data["permissions"]["read_scope"] == "owner"
 
 
@@ -930,4 +931,235 @@ def test_reader_shell_exposes_reading_progress_folder_and_search_shortcuts():
     assert "updateReadingProgress" in app
     assert ".folder-chip" in styles
     assert ".reader-frame.is-measured" in styles
-    assert "category-reader-v4" in worker
+    assert "category-reader-v5" in worker
+
+
+def test_reader_shell_exposes_owner_editor_controls():
+    web_root = Path(web_reader.__file__).with_name("web")
+    app = (web_root / "app.js").read_text(encoding="utf-8")
+    styles = (web_root / "styles.css").read_text(encoding="utf-8")
+    manifest = json.loads((web_root / "manifest.webmanifest").read_text(encoding="utf-8"))
+
+    assert "renderFileEdit" in app
+    assert 'id="file-edit-form"' in app
+    assert "data-editor-save" in app
+    assert "can_edit" in app
+    assert "beforeunload" in app
+    assert "未保存的修改" in app
+    assert ".editor-textarea" in styles
+    assert "只读" not in manifest["description"]
+
+
+def test_edit_methods_require_owner(monkeypatch):
+    reader = web_reader.WebReader(connect=_connect)
+
+    with pytest.raises(accounts.AuthenticationError) as anonymous:
+        reader.edit_source(1)
+    assert anonymous.value.status == 401
+
+    with pytest.raises(accounts.AccessDeniedError) as reader_error:
+        reader.edit_source(1, READER)
+    assert reader_error.value.status == 403
+
+    with pytest.raises(accounts.AccessDeniedError):
+        reader.save_source(1, "new\n", "a" * 64, READER)
+
+
+@pytest.mark.parametrize(
+    ("operation_name", "error", "status"),
+    [
+        ("read_text_edit", FileNotFoundError("未找到文件"), 404),
+        ("read_text_edit", text_edit.NotEditableError("此文件不支持在线编辑"), 415),
+        (
+            "read_text_edit",
+            text_edit.TextFileTooLargeError("文件超过 8 MB，暂不支持在线编辑"),
+            413,
+        ),
+        ("read_text_edit", text_edit.TextEncodingError("文件不是 UTF-8 文本"), 422),
+        ("read_text_edit", text_edit.TextReadError("读取文件失败"), 422),
+        ("save_text_edit", text_edit.TextValidationError("content 必须是字符串"), 400),
+        ("save_text_edit", text_edit.TextConflictError("文件已被修改"), 409),
+        ("save_text_edit", text_edit.SelfReferenceError([1]), 400),
+        ("save_text_edit", text_edit.TextWriteError("保存文件失败"), 500),
+    ],
+)
+def test_edit_methods_map_errors_to_http_statuses(
+    monkeypatch, operation_name, error, status
+):
+    def raise_error(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(web_reader.operations, operation_name, raise_error)
+    reader = web_reader.WebReader(connect=_connect)
+
+    with pytest.raises(web_reader.ReaderError) as caught:
+        if operation_name == "read_text_edit":
+            reader.edit_source(1, OWNER)
+        else:
+            reader.save_source(1, "new\n", "a" * 64, OWNER)
+
+    assert caught.value.status == status
+    assert caught.value.message == str(error)
+
+
+def test_file_detail_marks_can_edit_false_for_reader(monkeypatch):
+    page = {
+        "file": _file_row(),
+        "tags": [],
+        "edges_out": [],
+        "edges_in": [],
+    }
+    access = accounts.AccessContext(
+        viewer=READER,
+        is_owner=False,
+        file_ids=frozenset({1}),
+        tag_ids=frozenset(),
+        download_ids=frozenset(),
+    )
+    monkeypatch.setattr(web_reader.service, "file_page", lambda _conn, _fid: page)
+    reader = web_reader.WebReader(connect=_connect)
+    monkeypatch.setattr(reader, "_access", lambda _conn, viewer: access)
+
+    assert reader.file_detail(1, READER)["can_edit"] is False
+
+
+def test_http_edit_requires_owner_and_saves_text_with_history(tmp_path, monkeypatch):
+    note = tmp_path / "note.md"
+    note.write_bytes(b"old\n")
+    page = {
+        "file": _file_row(
+            file_id=1,
+            root_key=str(tmp_path),
+            rel_path="note.md",
+            mime="text/markdown",
+        ),
+        "tags": [],
+        "edges_out": [],
+        "edges_in": [],
+    }
+    monkeypatch.setattr(operations.db, "connect", _connect)
+    monkeypatch.setattr(operations.service, "file_page", lambda _conn, _fid: page)
+    monkeypatch.setattr(operations, "_history_limits", lambda: (5, 7))
+    monkeypatch.setenv("CATEGORY_HISTORY_DIR", str(tmp_path / "history"))
+    reader = web_reader.WebReader(connect=_connect)
+    _use_sessions(
+        monkeypatch,
+        reader,
+        {"owner-token": OWNER, "reader-token": READER},
+    )
+
+    with _serve(reader) as port:
+        status, _headers, body = _request(port, "GET", "/api/files/1/edit")
+        assert status == 401
+        assert _json(body) == {"error": "请先登录"}
+
+        status, _headers, body = _request(
+            port,
+            "GET",
+            "/api/files/1/edit",
+            headers={"Cookie": "category_session=reader-token"},
+        )
+        assert status == 403
+        assert _json(body) == {"error": "只有库所有者可以执行此操作"}
+
+        status, headers, body = _request(
+            port, "GET", "/api/files/1/edit", headers=_owner_cookie()
+        )
+        assert status == 200
+        assert headers["cache-control"] == "no-store"
+        source = _json(body)
+        assert source["content"] == "old\n"
+        assert source["size"] == 4
+        assert source["file"]["file_id"] == 1
+        assert "root_key" not in source["file"]
+
+        payload = json.dumps(
+            {"content": "new\n", "base_sha256": source["sha256"]}
+        ).encode()
+        status, _headers, body = _request(
+            port,
+            "POST",
+            "/api/files/1/edit",
+            payload,
+            headers={
+                **_owner_cookie(),
+                "Content-Type": "application/json",
+            },
+        )
+        assert status == 200
+        result = _json(body)
+        assert result["changed"] is True
+        assert result["snapshot"] is True
+        assert result["size"] == 4
+        assert result["file"]["file_id"] == 1
+        assert note.read_bytes() == b"new\n"
+
+        status, _headers, body = _request(
+            port,
+            "POST",
+            "/api/files/1/edit",
+            payload,
+            headers={
+                **_owner_cookie(),
+                "Content-Type": "application/json",
+            },
+        )
+        assert status == 409
+        assert _json(body) == {"error": "文件已被修改，请重新加载后再保存"}
+
+        status, _headers, body = _request(
+            port,
+            "GET",
+            "/api/files/1/edit",
+            headers={"Cookie": "category_session=reader-token"},
+        )
+        assert status == 403
+
+
+def test_http_edit_accepts_a_body_larger_than_the_regular_json_limit(
+    monkeypatch,
+):
+    reader = web_reader.WebReader(connect=_connect)
+    _use_sessions(monkeypatch, reader, {"owner-token": OWNER})
+    seen: dict[str, object] = {}
+
+    def fake_save(file_id, content, base_sha256, viewer):
+        seen.update(
+            file_id=file_id,
+            content=content,
+            base_sha256=base_sha256,
+            viewer=viewer,
+        )
+        return {
+            "file": web_reader._public_file(_file_row()),
+            "sha256": "f" * 64,
+            "size": len(content),
+            "changed": True,
+            "snapshot": True,
+        }
+
+    monkeypatch.setattr(reader, "save_source", fake_save)
+    content = "x" * 70_000
+    payload = json.dumps(
+        {"content": content, "base_sha256": "0" * 64}
+    ).encode()
+    assert len(payload) > web_reader.MAX_JSON_BYTES
+
+    with _serve(reader) as port:
+        status, _headers, body = _request(
+            port,
+            "POST",
+            "/api/files/1/edit",
+            payload,
+            headers={
+                **_owner_cookie(),
+                "Content-Type": "application/json",
+            },
+        )
+
+    assert status == 200
+    assert _json(body)["changed"] is True
+    assert seen["file_id"] == 1
+    assert seen["content"] == content
+    assert seen["base_sha256"] == "0" * 64
+    assert seen["viewer"] == OWNER

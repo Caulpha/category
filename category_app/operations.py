@@ -14,7 +14,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from . import accounts, actions, backup, db, history, multae, semantic, service, writes
+from . import (
+    accounts,
+    actions,
+    backup,
+    config,
+    db,
+    history,
+    multae,
+    semantic,
+    service,
+    text_edit,
+    writes,
+)
 
 
 def _unique_ids(values: Iterable[int]) -> list[int]:
@@ -1047,3 +1059,109 @@ def update_tag_acl(
             read_group_id=read_group_id,
             updated_by=updated_by,
         )
+
+
+def _file_edit_target(file_id: int) -> tuple[dict[str, Any], Path]:
+    with db.connect() as conn:
+        page = service.file_page(conn, file_id)
+    if page is None:
+        raise FileNotFoundError("未找到文件")
+    row = page["file"]
+    root_key = str(row.get("root_key") or "")
+    rel_path = str(row.get("rel_path") or "")
+    if not root_key or not rel_path:
+        raise FileNotFoundError("文件路径不完整")
+    path = Path(root_key) / rel_path
+    if not path.is_file():
+        raise FileNotFoundError("文件不存在或已被移动")
+    if not text_edit.is_editable_text(row):
+        raise text_edit.NotEditableError("此文件不支持在线编辑")
+    return row, path
+
+
+def _history_limits() -> tuple[int, int]:
+    try:
+        settings = config.Config()
+        return (
+            max(1, int(settings.history_max_versions)),
+            max(1, int(settings.history_max_days)),
+        )
+    except Exception:
+        return 10, 7
+
+
+def read_text_edit(file_id: int) -> dict[str, Any]:
+    """Load an editable text file and the revision of its on-disk bytes."""
+
+    row, path = _file_edit_target(file_id)
+    content, digest, size = text_edit.read_text(path)
+    return {
+        "file": row,
+        "content": content,
+        "sha256": digest,
+        "size": size,
+    }
+
+
+def save_text_edit(
+    file_id: int,
+    content: Any,
+    base_sha256: Any,
+    *,
+    max_versions: int | None = None,
+    max_days: int | None = None,
+) -> dict[str, Any]:
+    """Save an edited text file without touching the database row."""
+
+    if not isinstance(content, str):
+        raise text_edit.TextValidationError("content 必须是字符串")
+    if not isinstance(base_sha256, str):
+        raise text_edit.TextValidationError("base_sha256 必须是 64 位十六进制字符串")
+    base_sha256 = base_sha256.strip().lower()
+    if len(base_sha256) != 64 or any(
+        char not in "0123456789abcdef" for char in base_sha256
+    ):
+        raise text_edit.TextValidationError("base_sha256 必须是 64 位十六进制字符串")
+
+    row, path = _file_edit_target(file_id)
+    new_text = text_edit.normalize_newlines(content)
+    if len(new_text.encode("utf-8")) > text_edit.MAX_TEXT_BYTES:
+        raise text_edit.TextFileTooLargeError("文件超过 8 MB，暂不支持在线保存")
+    current_text, current_sha, current_size = text_edit.read_text(path)
+    if base_sha256 != current_sha:
+        raise text_edit.TextConflictError("文件已被修改，请重新加载后再保存")
+    self_refs = text_edit.self_reference_ids(new_text, file_id)
+    if self_refs:
+        raise text_edit.SelfReferenceError(self_refs)
+    if new_text == current_text:
+        return {
+            "file": row,
+            "sha256": current_sha,
+            "size": current_size,
+            "changed": False,
+            "snapshot": False,
+        }
+    if max_versions is None or max_days is None:
+        default_versions, default_days = _history_limits()
+    else:
+        default_versions = default_days = 1
+    versions = default_versions if max_versions is None else max(1, int(max_versions))
+    days = default_days if max_days is None else max(1, int(max_days))
+    snapshot = False
+    try:
+        snapshot = history.HistoryStore().snapshot(
+            path,
+            current_text,
+            max_versions=versions,
+            max_days=days,
+        )
+    except Exception:
+        snapshot = False
+    digest, size = text_edit.write_text(path, new_text)
+    return {
+        "file": row,
+        "sha256": digest,
+        "size": size,
+        "changed": True,
+        "snapshot": snapshot,
+    }

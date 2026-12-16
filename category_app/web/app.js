@@ -15,6 +15,7 @@
   let renderSequence = 0;
   let progressFrame = 0;
   let adminFlash = null;
+  let editorState = null;
   const auth = {
     loaded: false,
     setupRequired: false,
@@ -127,7 +128,7 @@
       footerMode.textContent = auth.setupRequired
         ? "初始化"
         : viewer
-          ? viewer.is_owner ? "所有者 · 只读模式" : "读者 · 只读模式"
+          ? viewer.is_owner ? "所有者 · 可编辑" : "读者 · 只读模式"
           : "只读模式";
     }
     document.body.classList.toggle("setup-mode", Boolean(auth.setupRequired));
@@ -135,16 +136,24 @@
     if (logout) logout.addEventListener("click", handleLogout);
   }
 
+  function confirmLeaveEditor() {
+    if (!editorState || !editorState.dirty) return true;
+    return window.confirm("当前修改尚未保存，确定离开编辑页吗？");
+  }
+
   async function handleLogout(event) {
+    if (!confirmLeaveEditor()) return;
     const button = event.currentTarget;
     button.disabled = true;
     try {
       await api("/api/auth/logout", null, { method: "POST" });
+      editorState = null;
       auth.viewer = null;
       auth.setupRequired = false;
       renderAccount();
       const hash = window.location.hash;
-      if (hash.startsWith("#/admin") || hash.startsWith("#/setup")) {
+      if (hash.startsWith("#/admin") || hash.startsWith("#/setup")
+          || /^#\/file\/\d+\/edit$/.test(hash)) {
         go("#/");
       } else {
         void renderRoute();
@@ -441,7 +450,7 @@
         <div class="hero-copy">
           <p class="eyebrow">YOUR LOCAL KNOWLEDGE</p>
           <h1>把零散的笔记，<br>读成一条线索。</h1>
-          <p class="hero-lead">Category 的只读阅读端：按标签浏览、搜索文件，并直接打开 Markdown 与 .multae 笔记。编辑和整理仍留在桌面端。</p>
+          <p class="hero-lead">Category 的阅读与编辑入口：按标签浏览、搜索文件，并直接打开 Markdown 与 .multae 笔记。所有者可以在浏览器里修改文本文件。</p>
           <div class="hero-actions">
             <a class="button primary" href="#/files">浏览全部文件</a>
             <a class="button ghost" href="#/tags">查看标签</a>
@@ -674,6 +683,7 @@
     if (sequence !== renderSequence) return;
     const file = data.file;
     const canDownload = data.can_download !== false;
+    const canEdit = data.can_edit === true;
     const folder = dirname(file.path);
     setTitle(file.title);
     const tags = data.tags;
@@ -691,10 +701,13 @@
             <nav class="reader-path" aria-label="文件所在文件夹">${readerPath(file)}</nav>
           </div>
           <div class="reader-actions">
+            ${canEdit
+              ? `<a class="button primary" href="#/file/${Number(file.file_id)}/edit">编辑</a>`
+              : ""}
             <a class="button ghost" href="/api/files/${Number(file.file_id)}/raw"
               target="_blank" rel="noopener">打开原文件</a>
             ${canDownload
-              ? `<a class="button primary" href="/api/files/${Number(file.file_id)}/raw?download=1">下载</a>`
+              ? `<a class="button ${canEdit ? "ghost" : "primary"}" href="/api/files/${Number(file.file_id)}/raw?download=1">下载</a>`
               : `<span class="reader-permission-note">仅在线阅读</span>`}
           </div>
         </header>
@@ -706,6 +719,126 @@
       </article>
     `);
     setupReaderFrames();
+  }
+
+  async function renderFileEdit(sequence, fileId) {
+    setTitle("编辑文件");
+    editorState = null;
+    const data = await api(`/api/files/${fileId}/edit`);
+    if (sequence !== renderSequence) return;
+    const file = data.file;
+    setTitle(`${file.title} · 编辑`);
+    editorState = {
+      fileId,
+      hash: window.location.hash,
+      original: data.content,
+      dirty: false,
+    };
+    setMain(`
+      <a class="back-link" href="#/file/${Number(file.file_id)}">← 返回文件</a>
+      <form id="file-edit-form" class="editor-shell" data-file-id="${Number(file.file_id)}">
+        <header class="reader-head editor-head">
+          <div>
+            <p class="eyebrow">编辑 · ${esc(formatLabel(file))}</p>
+            <h1>${esc(file.title)}</h1>
+            <nav class="reader-path" aria-label="文件所在文件夹">${readerPath(file)}</nav>
+          </div>
+          <div class="editor-actions">
+            <span class="editor-status" data-editor-status role="status">没有未保存的更改</span>
+            <button type="submit" class="button primary" data-editor-save disabled>保存</button>
+          </div>
+        </header>
+        <div class="editor-body">
+          <label class="sr-only" for="file-edit-content">编辑 ${esc(file.title)}</label>
+          <textarea id="file-edit-content" name="content" class="editor-textarea"
+            spellcheck="false" autocapitalize="off" autocomplete="off" autofocus></textarea>
+          <input type="hidden" name="base_sha256" value="${esc(data.sha256)}">
+          <div class="editor-foot">
+            <p class="editor-hint">保存会覆盖磁盘上的文件并创建历史快照。仅支持 UTF-8 文本，最大 8 MB。</p>
+            <button type="button" class="button ghost editor-reload" data-editor-reload hidden>放弃修改并重新加载</button>
+            <p class="form-error" data-editor-error role="alert" hidden></p>
+          </div>
+        </div>
+      </form>
+    `);
+    const form = document.getElementById("file-edit-form");
+    const textarea = document.getElementById("file-edit-content");
+    if (!form || !textarea) return;
+    textarea.value = data.content;
+    const saveButton = form.querySelector("[data-editor-save]");
+    const reloadButton = form.querySelector("[data-editor-reload]");
+    const statusNode = form.querySelector("[data-editor-status]");
+    const errorNode = form.querySelector("[data-editor-error]");
+    const baseField = form.querySelector("input[name='base_sha256']");
+
+    const setEditorStatus = (message, kind = "") => {
+      if (!statusNode) return;
+      statusNode.textContent = message;
+      statusNode.dataset.kind = kind;
+    };
+
+    const updateDirty = () => {
+      if (!editorState) return;
+      editorState.dirty = textarea.value !== editorState.original;
+      if (saveButton) saveButton.disabled = !editorState.dirty;
+      setEditorStatus(
+        editorState.dirty ? "有未保存的更改" : "没有未保存的更改",
+        editorState.dirty ? "dirty" : ""
+      );
+    };
+
+    textarea.addEventListener("input", () => {
+      showFormError(errorNode, "");
+      if (reloadButton) reloadButton.hidden = true;
+      updateDirty();
+    });
+
+    if (reloadButton) {
+      reloadButton.addEventListener("click", async () => {
+        if (!editorState) return;
+        if (editorState.dirty && !window.confirm("放弃当前未保存的修改并重新加载最新内容？")) return;
+        reloadButton.hidden = true;
+        editorState = null;
+        setMain(loadingHtml("正在重新加载…"));
+        await renderRoute();
+      });
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (sequence !== renderSequence || !editorState || !editorState.dirty) return;
+      if (reloadButton) reloadButton.hidden = true;
+      showFormError(errorNode, "");
+      if (saveButton) saveButton.disabled = true;
+      textarea.readOnly = true;
+      setEditorStatus("正在保存…", "saving");
+      try {
+        const result = await api(`/api/files/${fileId}/edit`, null, {
+          method: "POST",
+          body: {
+            content: textarea.value,
+            base_sha256: baseField ? baseField.value : "",
+          },
+        });
+        if (sequence !== renderSequence) return;
+        editorState.original = textarea.value;
+        editorState.dirty = false;
+        if (baseField) baseField.value = result.sha256;
+        if (saveButton) saveButton.disabled = true;
+        setEditorStatus(
+          result.changed ? "已保存" : "没有需要保存的更改",
+          "success"
+        );
+      } catch (error) {
+        if (sequence !== renderSequence) return;
+        showFormError(errorNode, error instanceof Error ? error.message : "保存失败。");
+        setEditorStatus("保存失败", "error");
+        if (saveButton) saveButton.disabled = !editorState.dirty;
+        if (reloadButton && error && error.status === 409) reloadButton.hidden = false;
+      } finally {
+        textarea.readOnly = false;
+      }
+    });
   }
 
   async function renderTag(sequence, tagId) {
@@ -1241,6 +1374,12 @@
   async function renderRoute() {
     const sequence = ++renderSequence;
     const route = parseRoute();
+    const staysInEditor = Boolean(editorState)
+      && route.parts.length === 3
+      && route.parts[0] === "file"
+      && route.parts[2] === "edit"
+      && route.parts[1] === String(editorState.fileId);
+    if (editorState && !staysInEditor) editorState = null;
     clearReaderFrames();
     window.scrollTo({ top: 0, behavior: "auto" });
     syncSearchInput(route.parts[0] === "search" ? route.params.get("q") || "" : "");
@@ -1319,6 +1458,18 @@
         await renderSearch(sequence, route.params.get("q") || "");
         return;
       }
+      if (section === "file" && argument && extra === "edit" && route.parts.length === 3) {
+        const fileId = integerSegment(route.parts, 1);
+        if (fileId === null) {
+          setNav(null);
+          setMain(errorHtml("文件地址无效。"));
+          return;
+        }
+        setNav("files");
+        setMain(loadingHtml("正在打开编辑器…"));
+        await renderFileEdit(sequence, fileId);
+        return;
+      }
       if (section === "file" && argument && !extra) {
         const fileId = integerSegment(route.parts, 1);
         if (fileId === null) {
@@ -1390,7 +1541,16 @@
 
   window.addEventListener("message", handleContentMessage);
   window.addEventListener("hashchange", () => {
+    if (editorState && editorState.dirty && !confirmLeaveEditor()) {
+      window.history.replaceState(null, "", editorState.hash);
+      return;
+    }
     void renderRoute();
+  });
+  window.addEventListener("beforeunload", (event) => {
+    if (!editorState || !editorState.dirty) return;
+    event.preventDefault();
+    event.returnValue = "";
   });
   window.addEventListener("scroll", scheduleReadingProgress, { passive: true });
   window.addEventListener("resize", () => {
@@ -1399,6 +1559,13 @@
   });
   document.addEventListener("keydown", (event) => {
     if (event.defaultPrevented) return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s"
+        && document.getElementById("file-edit-form")) {
+      event.preventDefault();
+      const save = main.querySelector("[data-editor-save]");
+      if (save && !save.disabled) save.click();
+      return;
+    }
     const target = event.target;
     const editable = target instanceof Element
       && Boolean(target.closest("input, textarea, select, [contenteditable='true']"));
