@@ -219,6 +219,15 @@ def _mime_for(row: dict[str, Any], path: Path | None = None) -> str:
     return mime
 
 
+def _text_content_type(mime: str) -> str:
+    if "charset=" in mime.lower():
+        return mime
+    base = mime.split(";", 1)[0].strip().lower()
+    if base.startswith("text/") or base in _TEXT_MIMES:
+        return f"{mime}; charset=utf-8"
+    return mime
+
+
 def _preview_kind(row: dict[str, Any]) -> str:
     rel_path = str(row.get("rel_path") or "")
     suffix = Path(rel_path).suffix.lower()
@@ -1347,7 +1356,7 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
             raise NotFoundError("文件不存在或已被移动") from exc
         disposition = "attachment" if attachment else "inline"
         self.send_response(200)
-        self.send_header("Content-Type", mime)
+        self.send_header("Content-Type", _text_content_type(mime))
         self.send_header("Content-Length", str(size))
         self.send_header("Content-Disposition", _content_disposition(disposition, filename))
         self.send_header("X-Content-Type-Options", "nosniff")

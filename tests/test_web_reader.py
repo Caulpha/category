@@ -440,6 +440,7 @@ def test_http_content_and_raw_download_headers(tmp_path, monkeypatch):
             port, "GET", "/api/files/1/raw", headers=_owner_cookie()
         )
         assert status == 200
+        assert headers["content-type"] == "text/markdown; charset=utf-8"
         assert headers["content-disposition"].startswith("inline;")
         assert body == b"Read **me**"
 
@@ -447,8 +448,22 @@ def test_http_content_and_raw_download_headers(tmp_path, monkeypatch):
             port, "GET", "/api/files/1/raw?download=1", headers=_owner_cookie()
         )
         assert status == 200
+        assert headers["content-type"] == "text/markdown; charset=utf-8"
         assert headers["content-disposition"].startswith("attachment;")
         assert body == b"Read **me**"
+
+
+def test_text_content_type_declares_utf8_only_for_text():
+    assert web_reader._text_content_type("text/plain") == "text/plain; charset=utf-8"
+    assert web_reader._text_content_type("application/json") == (
+        "application/json; charset=utf-8"
+    )
+    assert web_reader._text_content_type("application/pdf") == "application/pdf"
+    assert web_reader._text_content_type("image/png") == "image/png"
+    assert (
+        web_reader._text_content_type("text/plain; charset=iso-8859-1")
+        == "text/plain; charset=iso-8859-1"
+    )
 
 
 def test_http_media_packet_is_streamed(tmp_path, monkeypatch):
