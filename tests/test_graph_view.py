@@ -44,8 +44,9 @@ def test_highlight_colors_default_to_one_purple() -> None:
 def test_square_border_keeps_arrow_outside_the_node() -> None:
     square = GraphView._border_point((0.0, 0.0, 6.0, True), 100.0, 0.0)
     circle = GraphView._border_point((0.0, 0.0, 6.0, False), 100.0, 0.0)
-    assert square[0] > 7.0
+    assert math.isclose(square[0], graph_view_module._NODE_HALF + graph_view_module._EDGE_GAP)
     assert square[1] == 0.0
+    assert math.isclose(circle[0], graph_view_module._NODE_RADIUS + graph_view_module._EDGE_GAP)
     assert circle[0] < square[0]
 
 
@@ -474,6 +475,19 @@ def test_virtual_root_page_has_lod_group_and_camera_state() -> None:
     assert 'id="world"' in page
     assert "const initialCamera=[1.2, 30.0, -10.0];" in page
     assert 'const graphScope="root|314159|virtual|both|both";' in page
+
+
+def test_arrow_markers_use_a_fixed_world_size() -> None:
+    _view_render, pages = _render_view()
+    page = pages[0]
+    size = f"{graph_view_module._ARROW_MARKER_SIZE:g}"
+
+    assert 'markerUnits="userSpaceOnUse"' in page
+    assert f'markerWidth="{size}"' in page
+    assert f'markerHeight="{size}"' in page
+    assert "m.setAttribute('markerUnits','userSpaceOnUse')" in page
+    assert f"m.setAttribute('markerWidth','{size}')" in page
+    assert f"m.setAttribute('markerHeight','{size}')" in page
 
 
 def test_layout_reuses_previous_positions_after_incremental_change() -> None:

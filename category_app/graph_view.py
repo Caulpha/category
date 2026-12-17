@@ -37,13 +37,15 @@ from .webview_lifecycle import dispose_webview  # noqa: E402
 _NODE_RADIUS = 6.0
 _CENTER_RADIUS = 6.0
 _NODE_HALF = 7.0
-_LABEL_FONT_SIZE = 14.0
-_LABEL_LINE_HEIGHT = 18.0
-_LABEL_ASCENT = 15.0
+_LABEL_FONT_SIZE = 12.0
+_LABEL_LINE_HEIGHT = 16.0
+_LABEL_ASCENT = 13.0
 _LABEL_GAP = 6.0
 _LABEL_WRAP_WIDTH = 120.0
 _CHAR_EM = 0.5625
 _WIDE_CHAR_EM = 1.025
+_ARROW_MARKER_SIZE = 7.0
+_EDGE_GAP = 2.0
 _DEFAULT_HIGHLIGHT_COLOR = "#8b5cf6"
 _NODE_MENU_ITEMS = (
     ("open", "进入内容页"),
@@ -727,8 +729,9 @@ class GraphView(Gtk.Box):
         parts = [
             '<div id="viewport">',
             '<svg id="scene" xmlns="http://www.w3.org/2000/svg">',
-            "<defs><marker id=\"arrow\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" "
-            "markerWidth=\"9\" markerHeight=\"9\" orient=\"auto-start-reverse\">"
+            "<defs><marker id=\"arrow\" viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" "
+            f"markerWidth=\"{_ARROW_MARKER_SIZE:g}\" markerHeight=\"{_ARROW_MARKER_SIZE:g}\" "
+            "markerUnits=\"userSpaceOnUse\" orient=\"auto-start-reverse\">"
             '<path d="M 0 0 L 10 5 L 0 10 z" fill="#8a8a8a"/></marker></defs>',
             '<g id="world">',
         ]
@@ -1042,8 +1045,10 @@ class GraphView(Gtk.Box):
             "    const defs=document.querySelector('svg defs');"
             "    const m=document.createElementNS('http://www.w3.org/2000/svg','marker');"
             "    m.setAttribute('id',id);m.setAttribute('viewBox','0 0 10 10');"
-            "    m.setAttribute('refX','9');m.setAttribute('refY','5');"
-            "    m.setAttribute('markerWidth','9');m.setAttribute('markerHeight','9');"
+            "    m.setAttribute('refX','10');m.setAttribute('refY','5');"
+            f"    m.setAttribute('markerWidth','{_ARROW_MARKER_SIZE:g}');"
+            f"    m.setAttribute('markerHeight','{_ARROW_MARKER_SIZE:g}');"
+            "    m.setAttribute('markerUnits','userSpaceOnUse');"
             "    m.setAttribute('orient','auto-start-reverse');"
             "    const path=document.createElementNS('http://www.w3.org/2000/svg','path');"
             "    path.setAttribute('d','M 0 0 L 10 5 L 0 10 z');path.setAttribute('fill',color);"
@@ -1223,7 +1228,7 @@ class GraphView(Gtk.Box):
             for node in self._nodes
         )
         median = widths[len(widths) // 2] if widths else _LABEL_WRAP_WIDTH
-        return max(4.0 * median, 2.5 * median * math.sqrt(len(widths)))
+        return max(4.8 * median, 3.0 * median * math.sqrt(len(widths)))
 
     def _label_layout(
         self, circles: dict[str, tuple[float, float, float, bool]]
@@ -1500,11 +1505,14 @@ class GraphView(Gtk.Box):
         if length < 0.001:
             return cx, cy
         if square:
-            half = _NODE_HALF + 1.2
+            half = _NODE_HALF + _EDGE_GAP
             scales = [half / abs(dx)] if abs(dx) > 0.001 else []
             if abs(dy) > 0.001:
                 scales.append(half / abs(dy))
             if scales:
                 scale = min(scales)
                 return cx + dx * scale, cy + dy * scale
-        return cx + dx / length * (radius + 1.0), cy + dy / length * (radius + 1.0)
+        return (
+            cx + dx / length * (radius + _EDGE_GAP),
+            cy + dy / length * (radius + _EDGE_GAP),
+        )
