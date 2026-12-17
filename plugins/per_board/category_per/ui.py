@@ -51,6 +51,10 @@ _TABS = (
 )
 _KIND_ORDER = ("block", "day", "week", "month", "year", "prog", "none", "soon")
 _PART_ORDER = ("am", "pm", "ev")
+# Give the seven-day grid enough room and keep the right sidebar compact.
+_SIDEBAR_DEFAULT_WIDTH = 320
+_SIDEBAR_MIN_WIDTH = 260
+_WEEK_VIEW_MIN_WIDTH = 600
 
 _CSS = """
 .per-root { background: #fbfbf9; color: #1c1c1a; }
@@ -169,6 +173,12 @@ def _spacer() -> Gtk.Box:
 def _separator() -> Gtk.Separator:
     separator = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
     return separator
+
+
+def _sidebar_width_for(total_width: int) -> int:
+    """Return the sidebar width that keeps room for the full week grid."""
+    available = total_width - _WEEK_VIEW_MIN_WIDTH
+    return max(_SIDEBAR_MIN_WIDTH, min(_SIDEBAR_DEFAULT_WIDTH, available))
 
 
 def _format_minutes(value: Any) -> str:
@@ -303,7 +313,7 @@ class PerPage(Gtk.Box):
 
         self._sidebar_scroll = Gtk.ScrolledWindow()
         self._sidebar_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self._sidebar_scroll.set_size_request(260, -1)
+        self._sidebar_scroll.set_size_request(_SIDEBAR_MIN_WIDTH, -1)
         self._sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self._sidebar.add_css_class("per-sidebar")
         self._sidebar_scroll.set_child(self._sidebar)
@@ -311,6 +321,8 @@ class PerPage(Gtk.Box):
         self._paned.set_resize_start_child(True)
         self._paned.set_shrink_start_child(False)
         self._paned.set_shrink_end_child(False)
+        self._paned.connect("notify::max-position", self._on_paned_bounds)
+        self._paned.connect("notify::min-position", self._on_paned_bounds)
         self._make_drop_target(
             self._sidebar,
             lambda: ("week", iso_week(self.anchor), ""),
@@ -336,6 +348,17 @@ class PerPage(Gtk.Box):
         self._footer = _label("", css="per-footer")
         self._footer.set_hexpand(True)
         self.append(self._footer)
+
+    def _on_paned_bounds(self, *_args: object) -> None:
+        self._apply_paned_split()
+
+    def _apply_paned_split(self) -> None:
+        width = self._paned.get_width()
+        if width <= 0:
+            return
+        position = max(0, width - _sidebar_width_for(width))
+        if self._paned.get_position() != position:
+            self._paned.set_position(position)
 
     def _build_header(self) -> None:
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
@@ -554,10 +577,8 @@ class PerPage(Gtk.Box):
         self._soon_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         self._soon_box.append(_label("近期待排", css="per-sec"))
         soon_items = self.model.soon_items()
-        self._soon_box.append(_label(f"{len(soon_items)} 条" if soon_items else "", css="per-hint"))
+        self._soon_box.append(_label(f"{len(soon_items)} 条" if soon_items else "空", css="per-hint"))
         self._make_drop_target(self._soon_box, self._soon_drop_target)
-        if not soon_items:
-            self._soon_box.append(_label("空。记下近期要做、但还不想定死哪天的事。", css="per-hint", wrap=True))
         for item in soon_items:
             chip = self._chip(item)
             content = chip.get_child()
@@ -573,8 +594,14 @@ class PerPage(Gtk.Box):
         soon_add.append(self._soon_entry)
         soon_add.append(_button("＋", self._add_soon_quick, tooltip="加入近期待排"))
         self._soon_box.append(soon_add)
-        hint = "已选中：拖到格子 = 定到那天；拖到「本周待排」= 这周做" if self.selected_id else "拖进格子就排上；格子里的条目也能拖回来"
-        self._soon_box.append(_label(hint, css="per-hint", wrap=True))
+        if self.selected_id:
+            self._soon_box.append(
+                _label(
+                    "已选中：拖到格子 = 定到那天；拖到「本周待排」= 这周做",
+                    css="per-hint",
+                    wrap=True,
+                )
+            )
         self._sidebar.append(self._soon_box)
         self._sidebar.append(_separator())
 
@@ -587,11 +614,10 @@ class PerPage(Gtk.Box):
             self._pool_box.append(_label("空", css="per-hint"))
         for item in progs + occs + weeks:
             self._pool_box.append(self._chip(item))
-        pool_hint = (
-            "已选中：拖到格子，或点格子落下去" if self.selected_id
-            else ("进度目标拖到格子 = 排一次；拖到这里 = 本周 +1" if (progs or occs or weeks) else "")
-        )
-        self._pool_box.append(_label(pool_hint, css="per-hint", wrap=True))
+        if self.selected_id:
+            self._pool_box.append(
+                _label("已选中：拖到格子，或点格子落下去", css="per-hint", wrap=True)
+            )
         self._sidebar.append(self._pool_box)
 
     def _soon_drop_target(self) -> tuple[str, str, str] | None:

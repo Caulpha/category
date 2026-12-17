@@ -218,6 +218,14 @@ def test_native_page_defers_font_size_to_the_application() -> None:
     assert "font:" not in ui._CSS
 
 
+def test_sidebar_width_leaves_room_for_the_whole_week() -> None:
+    from category_per import ui
+
+    assert ui._sidebar_width_for(1280) == 320
+    assert ui._sidebar_width_for(880) == 280
+    assert ui._sidebar_width_for(760) == 260
+
+
 def test_plugin_registers_the_per_page() -> None:
     from category_per import activate
 
