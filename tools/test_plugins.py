@@ -34,6 +34,10 @@ class FakeHost:
     def open_multae(self, path: str) -> None:
         self.events.append(("open_multae", path))
 
+    def embed_multae(self, path: str, **kwargs: object) -> object:
+        self.events.append(("embed_multae", path))
+        return object()
+
     def open_page(self, page_id: str) -> None:
         self.events.append(("open_page", page_id))
 

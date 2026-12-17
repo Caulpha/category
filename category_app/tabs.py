@@ -16,6 +16,7 @@ from gi.repository import Gtk  # noqa: E402
 
 from . import db, service  # noqa: E402
 from .page_side import PageSide  # noqa: E402
+from .plugin_api import PageDocument  # noqa: E402
 from .workspace import MAX_TABS  # noqa: E402
 from .webview_lifecycle import cleanup_widget_tree  # noqa: E402
 
@@ -172,13 +173,20 @@ class TabsMixin:
                 return
             if keep_open:
                 return
-        page = tab.get("editor") or tab.get("multae")
+        editor_page = tab.get("editor") or tab.get("multae")
+        page = editor_page
+        if page is None:
+            candidate = tab.get("page")
+            if isinstance(candidate, PageDocument):
+                page = candidate
         if page is not None and getattr(page, "dirty", False):
             name = getattr(page, "path", "文件")
             if tab.get("multae") is not None:
                 message = f"{name} 还有未保存的正文或资源池修改。关闭会丢弃这些修改。"
-            else:
+            elif editor_page is not None:
                 message = f"{name} 还有未保存的修改。关闭会丢弃这些修改（草稿仍可恢复）。"
+            else:
+                message = f"{name} 还有未保存的修改。关闭会丢弃这些修改。"
             self._confirm(
                 "未保存的修改",
                 message,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 from . import db, notes, service
 
@@ -38,6 +38,26 @@ class WindowHost:
 
     def open_multae(self, path: str) -> None:
         self._window._open_multae(path)
+
+    def embed_multae(
+        self,
+        path: str,
+        *,
+        read_only: bool = False,
+        lock_title: bool = False,
+        show_editor: bool = False,
+        on_saved: Callable[[], None] | None = None,
+    ) -> object:
+        from .multae_view import MultaeView
+
+        return MultaeView(
+            self._window,
+            path,
+            read_only=read_only,
+            lock_title=lock_title,
+            show_editor=show_editor,
+            on_saved=on_saved,
+        )
 
     def open_page(self, page_id: str) -> None:
         self._window._open_plugin_page(page_id)

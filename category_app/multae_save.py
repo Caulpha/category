@@ -8,7 +8,7 @@ from dataclasses import replace
 
 from gi.repository import GLib
 
-from . import multae
+from . import diagnostics, multae
 from .multae_media import _PoolItem
 
 
@@ -156,6 +156,12 @@ class MultaeSaveMixin:
         self._refresh_all_previews()
         self._update_dirty()
         self._set_status("已保存")
+        callback = getattr(self, "on_saved", None)
+        if callback is not None:
+            try:
+                callback()
+            except Exception as exc:
+                diagnostics.report_exception("MultaeView._after_save", exc, level="warning")
 
     def _start_save_job(
         self, canonical: str, pua_body: str, items: list[multae.MediaItem]

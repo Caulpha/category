@@ -13,6 +13,7 @@ from gi.repository import Gdk, Gtk  # noqa: E402
 from . import config as cfg  # noqa: E402
 from .command_palette import CommandPalette  # noqa: E402
 from .commands import Command  # noqa: E402
+from .plugin_api import PageDocument  # noqa: E402
 from . import diagnostics
 
 
@@ -172,6 +173,10 @@ class CommandsMixin:
         multae_view = tab.get("multae")
         if multae_view is not None:
             multae_view._save_text()
+            return
+        page = tab.get("page")
+        if isinstance(page, PageDocument):
+            page.save()
             return
         self.status.set_text("当前标签页没有可保存的文档")
 

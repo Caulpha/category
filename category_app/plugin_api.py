@@ -18,7 +18,7 @@ from .commands import Command, CommandRegistry
 from . import diagnostics
 
 API_VERSION = 1
-API_REVISION = "1.2"
+API_REVISION = "1.3"
 
 
 @runtime_checkable
@@ -42,6 +42,22 @@ class PageHost(Protocol):
     def open_multae(self, path: str) -> None:
         ...
 
+    def embed_multae(
+        self,
+        path: str,
+        *,
+        read_only: bool = False,
+        lock_title: bool = False,
+        show_editor: bool = False,
+        on_saved: Callable[[], None] | None = None,
+    ) -> object:
+        """Return an embedded .multae editor widget for *path*.
+
+        The object is a GTK widget exposing ``dirty`` and ``save()``; a plugin
+        page may implement :class:`PageDocument` by delegating to it.
+        """
+        ...
+
     def refresh(self) -> None:
         ...
 
@@ -58,6 +74,18 @@ class PageHost(Protocol):
 
     def update_plugin_settings(self, name: str, values: dict[str, object]) -> None:
         """Merge *values* into this plugin's settings and persist them."""
+        ...
+
+
+@runtime_checkable
+class PageDocument(Protocol):
+    """A plugin page that owns an editable document."""
+
+    @property
+    def dirty(self) -> bool:
+        ...
+
+    def save(self) -> None:
         ...
 
 

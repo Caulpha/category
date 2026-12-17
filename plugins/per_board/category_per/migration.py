@@ -12,7 +12,6 @@ from __future__ import annotations
 import copy
 import json
 import os
-import shutil
 import tempfile
 import uuid
 from datetime import datetime, timezone
@@ -34,7 +33,7 @@ def _now_iso() -> str:
 
 
 def plugin_data_home() -> Path:
-    """Directory containing this plugin's per data and diary."""
+    """Directory containing this plugin's per data."""
     override = os.environ.get("CATEGORY_PER_HOME")
     if override:
         return Path(override).expanduser()
@@ -136,23 +135,6 @@ def _simple_items(path: Path) -> list[Any] | None:
     return value["items"]
 
 
-def _copy_diary(source: Path, target: Path) -> int:
-    if not source.is_dir():
-        return 0
-    target.mkdir(parents=True, exist_ok=True)
-    copied = 0
-    for path in sorted(source.glob("*.md")):
-        destination = target / path.name
-        if destination.exists():
-            continue
-        try:
-            shutil.copy2(path, destination)
-            copied += 1
-        except OSError:
-            continue
-    return copied
-
-
 def _per_item(raw: dict[str, Any], item_id: str) -> dict[str, Any] | None:
     text = str(raw.get("text", "")).strip()
     kind = str(raw.get("kind", ""))
@@ -226,7 +208,6 @@ def migrate_once(home: str | Path | None = None) -> dict[str, Any]:
         return {"skipped": True}
 
     seeded_from: Path | None = None
-    diary_copied = 0
     target: dict[str, Any] | None
 
     if data_path.exists():
@@ -245,9 +226,6 @@ def migrate_once(home: str | Path | None = None) -> dict[str, Any]:
             # Never seed a separate plugin with the very file it owns.
             if seeded_from.resolve() != data_path.resolve():
                 target = copy.deepcopy(source_data)
-                diary_copied = _copy_diary(
-                    seeded_from.parent / "diary", home_path / "diary"
-                )
 
     if target is None:
         target = _blank_data()
@@ -279,7 +257,6 @@ def migrate_once(home: str | Path | None = None) -> dict[str, Any]:
     if seeded_from is not None or simple_items is not None:
         report = {
             "seeded_from": str(seeded_from) if seeded_from else "",
-            "diary_copied": diary_copied,
             "simple_todo": str(simple_path) if simple_items is not None else "",
             "simple_imported": imported,
             "simple_skipped": skipped,
@@ -291,7 +268,6 @@ def migrate_once(home: str | Path | None = None) -> dict[str, Any]:
     return {
         "skipped": False,
         "seeded_from": str(seeded_from) if seeded_from else "",
-        "diary_copied": diary_copied,
         "simple_imported": imported,
         "simple_skipped": skipped,
         "data_written": write_data,

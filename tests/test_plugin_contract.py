@@ -3,6 +3,7 @@ from __future__ import annotations
 from category_app.commands import CommandRegistry
 from category_app.plugin_api import (
     PageContext,
+    PageDocument,
     PluginContext,
     PluginManager,
 )
@@ -23,6 +24,10 @@ class Host:
 
     def open_multae(self, path: str) -> None:
         self.events.append(f"multae:{path}")
+
+    def embed_multae(self, path: str, **kwargs: object) -> object:
+        self.events.append(f"embed:{path}")
+        return object()
 
     def open_page(self, page_id: str) -> None:
         self.events.append(f"page:{page_id}")
@@ -70,6 +75,16 @@ def test_command_errors_are_reported_inside_the_plugin_boundary() -> None:
     assert loaded and not failures
     registry.get("demo.boom").run()
     assert host.events == ["notify:插件命令失败（demo）：ZeroDivisionError: division by zero"]
+
+
+def test_page_document_protocol_recognizes_owned_documents() -> None:
+    class Document:
+        dirty = False
+
+        def save(self) -> None:
+            pass
+
+    assert isinstance(Document(), PageDocument)
 
 
 def test_page_close_and_deactivate_hooks() -> None:

@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "category-diem"
+version = "1.0.0"
+description = "The Diem diary as a Category plugin"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.entry-points."category.plugins"]
+diem = "category_diem"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["category_diem*"]

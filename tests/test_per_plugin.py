@@ -36,8 +36,6 @@ def _source_per(tmp_path: Path) -> Path:
             ],
         },
     )
-    (source / "diary").mkdir()
-    (source / "diary" / "2026-12-15.md").write_text("原有日记", encoding="utf-8")
     return source
 
 
@@ -93,7 +91,6 @@ def test_migration_seeds_per_data_and_merges_simple_todo(
     report = migrate_once(target)
 
     assert report["seeded_from"] == str(source / "data.json")
-    assert report["diary_copied"] == 1
     assert report["simple_imported"] == 2
     assert report["simple_skipped"] == 1
     data = json.loads((target / "data.json").read_text(encoding="utf-8"))
@@ -103,7 +100,6 @@ def test_migration_seeds_per_data_and_merges_simple_todo(
     assert soon["kind"] == "soon"
     assert soon["ptype"] == "none"
     assert data["items"][2]["done_at"] == "2026-12-15T08:00:00+00:00"
-    assert (target / "diary" / "2026-12-15.md").read_text(encoding="utf-8") == "原有日记"
     assert (source / "data.json").read_text(encoding="utf-8") == before
     assert (target / "imports.json").exists()
 
@@ -158,7 +154,7 @@ def test_broken_existing_data_is_not_overwritten(
     assert broken.read_text(encoding="utf-8") == "{broken"
 
 
-def test_store_roundtrip_and_diary(tmp_path: Path) -> None:
+def test_store_roundtrip(tmp_path: Path) -> None:
     from category_per.model import Model
     from category_per.store import Store
 
@@ -171,9 +167,6 @@ def test_store_roundtrip_and_diary(tmp_path: Path) -> None:
     file_store = Store(home)
     loaded = file_store.load()
     assert [item["action"] for item in loaded["items"]] == ["写测试"]
-    file_store.write_diary("2026-12-15", "今天的事")
-    assert file_store.read_diary("2026-12-15") == "今天的事"
-    assert file_store.diary_days() == ["2026-12-15"]
 
 
 def test_migration_does_not_scan_a_source_checkout(
@@ -197,18 +190,6 @@ def test_migration_does_not_scan_a_source_checkout(
     assert report["seeded_from"] == ""
     assert report["simple_imported"] == 0
     assert not (home / "data.json").exists()
-
-
-def test_reading_is_scheduled_as_a_week_item() -> None:
-    from category_per.model import Model, blank_data
-
-    model = Model(blank_data())
-    added = model.schedule_reading("p1", "x1", "读 X", "2026-W51")
-    assert added is not None
-    assert added["kind"] == "week"
-    assert added["value"] == "2026-W51"
-    assert added["ref"] == "reading:p1/x1"
-    assert model.schedule_reading("p1", "x1", "读 X", "2026-W51") is None
 
 
 def test_native_page_defers_font_size_to_the_application() -> None:
@@ -241,6 +222,9 @@ def test_plugin_registers_the_per_page() -> None:
 
         def open_multae(self, path: str) -> None:
             pass
+
+        def embed_multae(self, path: str, **kwargs: object) -> object:
+            return object()
 
         def open_page(self, page_id: str) -> None:
             pass

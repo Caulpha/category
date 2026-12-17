@@ -8,8 +8,6 @@ while inheriting Category's global font provider through ordinary widgets.
 from __future__ import annotations
 
 import json
-import threading
-import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -17,7 +15,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 from .model import (  # noqa: E402
     KIND_LABEL,
@@ -35,7 +33,6 @@ from .model import (  # noqa: E402
     week_start_of,
     year_of,
 )
-from .readplan import ReadplanClient  # noqa: E402
 from .store import StorageError, Store  # noqa: E402
 
 _TABS = (
@@ -44,8 +41,6 @@ _TABS = (
     ("month", "月"),
     ("year", "年"),
     ("progress", "进度"),
-    ("reading", "阅读"),
-    ("diary", "日记"),
     ("none", "无期限"),
     ("pending", "搁置"),
 )
@@ -84,7 +79,6 @@ _CSS = """
 .per-chip.pending { border-style: dashed; color: #9a9a92; }
 .per-chip.prog { border-left: 3px solid #2f6f4f; }
 .per-chip.occ { border-left: 3px solid #7aa38d; }
-.per-chip.read { border-left: 3px solid #6f83a8; }
 .per-chip.dragging { opacity: 0.45; }
 .per-badge { color: #2f6f4f; padding-left: 4px; }
 .per-card { background: #ffffff; border: 1px solid #e2e2dc; border-radius: 6px; padding: 10px 12px; }
@@ -93,12 +87,6 @@ _CSS = """
 .per-footer { background: #ffffff; border-top: 1px solid #e2e2dc; padding: 5px 12px; color: #8a8a83; }
 .per-entry { border: 1px solid #e2e2dc; border-radius: 5px; padding: 4px 7px; background: #ffffff; }
 .per-error { color: #a33; }
-.per-diary { background: #ffffff; border: 1px solid #e2e2dc; border-radius: 6px; padding: 8px; }
-.per-stat { background: #ffffff; border: 1px solid #e2e2dc; border-radius: 6px; padding: 7px 9px; }
-.per-rp-title { font-weight: 700; }
-.per-rp-kicker { color: #8a8a83; }
-.per-rp-question { font-weight: 600; }
-.per-rp-stage-current { background: #eef4f0; border-radius: 4px; }
 """
 
 _css_provider: Gtk.CssProvider | None = None
@@ -181,44 +169,6 @@ def _sidebar_width_for(total_width: int) -> int:
     return max(_SIDEBAR_MIN_WIDTH, min(_SIDEBAR_DEFAULT_WIDTH, available))
 
 
-def _format_minutes(value: Any) -> str:
-    try:
-        minutes = max(0, round(float(value or 0)))
-    except (TypeError, ValueError):
-        minutes = 0
-    if minutes < 60:
-        return f"{minutes}m"
-    hours, remainder = divmod(minutes, 60)
-    return f"{hours}h{remainder}m" if remainder else f"{hours}h"
-
-
-def _format_seconds(value: Any) -> str:
-    try:
-        seconds = max(0, round(float(value or 0)))
-    except (TypeError, ValueError):
-        seconds = 0
-    if seconds < 60:
-        return f"{seconds}s"
-    minutes, remainder = divmod(seconds, 60)
-    if minutes < 60:
-        return f"{minutes}m{remainder}s" if remainder else f"{minutes}m"
-    hours, minutes = divmod(minutes, 60)
-    return f"{hours}h{minutes}m" if minutes else f"{hours}h"
-
-
-def _format_when(value: str) -> str:
-    if not value:
-        return ""
-    try:
-        from .model import local_dt
-        moment = local_dt(value)
-    except Exception:
-        return ""
-    if moment is None:
-        return ""
-    return f"{moment:%Y-%m-%d %H:%M}"
-
-
 class PerPage(Gtk.Box):
     def __init__(self, page_context: Any = None) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
@@ -236,28 +186,10 @@ class PerPage(Gtk.Box):
         self.drag_id: str | None = None
         self._message_timeout = 0
         self._dialogs: list[Gtk.Window] = []
-        self._reading_client = ReadplanClient()
-        self._reading: dict[str, Any] | None = None
-        self._reading_busy = False
-        self._reading_error = ""
-        self._reading_flash = ""
-        self._reading_draft = ""
-        self._reading_draft_id: str | None = None
-        self._reading_question_id: str | None = None
-        self._diary_day: str | None = None
-        self._diary_loading = False
-        self._diary_timer = 0
-        self._diary_status: Gtk.Label | None = None
-        self._diary_buffer: Gtk.TextBuffer | None = None
         _ensure_css()
         self._build_ui()
         self._load()
-        self.connect("unmap", self._on_unmap)
         self._install_shortcuts()
-
-    def _on_unmap(self, *_args: object) -> None:
-        """Flush the diary when the page leaves the window or closes."""
-        self._flush_diary()
 
     def _install_shortcuts(self) -> None:
         controller = Gtk.EventControllerKey()
@@ -377,14 +309,12 @@ class PerPage(Gtk.Box):
         self._undo_button = _button("撤销", self._undo, css="per-button", tooltip="撤销上一步（Ctrl+Z）")
         self._export_button = _button("导出", self._export_data, css="per-button", tooltip="导出 data.json")
         self._import_button = _button("导入", self._import_data, css="per-button", tooltip="导入 data.json")
-        self._knowledge_button = _button("知识", self._open_knowledge, css="per-button", tooltip="打开本地知识服务")
         for widget in (
             self._add_button,
             self._avail_button,
             self._undo_button,
             self._export_button,
             self._import_button,
-            self._knowledge_button,
         ):
             actions.append(widget)
         top.append(actions)
@@ -427,7 +357,6 @@ class PerPage(Gtk.Box):
         box.set_vexpand(True)
         box.set_hexpand(True)
         title = _label("per 无法载入", css="per-sec")
-        title.add_css_class("per-rp-title")
         detail = _label(message, wrap=True, selectable=True)
         detail.add_css_class("per-error")
         box.append(title)
@@ -471,8 +400,6 @@ class PerPage(Gtk.Box):
         return self.model.by_id(self.selected_id)
 
     def _select(self, item_id: str) -> None:
-        if self.view == "reading":
-            return
         if self.avail_mode:
             self.avail_mode = False
         self.selected_id = item_id if self.selected_id != item_id else None
@@ -512,7 +439,7 @@ class PerPage(Gtk.Box):
         if view == "week":
             start = week_start_of(self.anchor)
             text = f"{start} ~ {add_days(start, 6)}  ·  {iso_week(start)}"
-        elif view in ("day", "diary"):
+        elif view == "day":
             text = f"{self.anchor}  周{WD[dow_of(self.anchor)]}"
         elif view == "month":
             text = month_of(self.anchor)
@@ -520,15 +447,12 @@ class PerPage(Gtk.Box):
             text = year_of(self.anchor) + " 年"
         elif view == "progress":
             text = "进度目标"
-        elif view == "reading":
-            title = ((self._reading or {}).get("plan") or {}).get("title") or ""
-            text = "阅读 · " + title if title else "阅读"
         elif view == "pending":
             text = "搁置"
         else:
             text = "无期限"
         self._anchor_label.set_text(text)
-        no_nav = view in ("reading", "pending")
+        no_nav = view == "pending"
         self._nav_prev.set_sensitive(not no_nav)
         self._nav_next.set_sensitive(not no_nav)
         self._today_button.set_sensitive(not no_nav and view != "none")
@@ -536,9 +460,7 @@ class PerPage(Gtk.Box):
     def _render_view(self) -> None:
         _clear(self._view_root)
         self._view_scroll.set_visible(True)
-        if self.view == "reading":
-            self._render_reading()
-        elif self.view == "week":
+        if self.view == "week":
             self._render_week()
         elif self.view == "day":
             self._render_day()
@@ -554,8 +476,6 @@ class PerPage(Gtk.Box):
                 and item["state"] != "pending",
                 "今年没有条目",
             )
-        elif self.view == "diary":
-            self._render_diary()
         elif self.view == "progress":
             self._render_progress()
         elif self.view == "pending":
@@ -569,10 +489,6 @@ class PerPage(Gtk.Box):
 
     def _render_sidebar(self) -> None:
         _clear(self._sidebar)
-        visible = self.view != "reading"
-        self._sidebar.set_visible(visible)
-        if not visible:
-            return
         # Soon
         self._soon_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         self._soon_box.append(_label("近期待排", css="per-sec"))
@@ -687,8 +603,6 @@ class PerPage(Gtk.Box):
             add("✕ 放弃", lambda: self._drop_item(item["id"]), css="per-button danger")
         else:
             add("↺ 恢复", lambda: self._resume_item(item["id"]))
-        if self.model.is_reading_ref(item):
-            add("打开阅读", self._open_reading, tooltip="跳到阅读页")
         add("取消选择", self._clear_selection, tooltip="Esc")
 
     def _render_footer(self) -> None:
@@ -704,28 +618,18 @@ class PerPage(Gtk.Box):
         self._undo_button.set_sensitive(top is not None)
         self._undo_button.set_tooltip_text(f"撤销：{top['label']}（Ctrl+Z）" if top else "没有可撤销的操作")
         self._avail_button.set_sensitive(self.view == "week" or not self.avail_mode)
-        self._actionbar_scroll.set_visible(self.view != "reading")
 
     # -- navigation and toolbar actions ----------------------------------
 
     def _select_tab(self, key: str) -> None:
-        if key == "reading":
-            self._open_reading()
-            return
-        self._flush_diary()
         self.view = key
         self.selected_id = None
-        if key == "diary":
-            self._diary_day = None
         self._render()
 
     def _shift(self, direction: int) -> None:
-        if self.view == "reading":
-            return
-        self._flush_diary()
         if self.view == "week":
             self.anchor = add_days(self.anchor, 7 * direction)
-        elif self.view in ("day", "diary"):
+        elif self.view == "day":
             self.anchor = add_days(self.anchor, direction)
         elif self.view == "month":
             self.anchor = shift_month(self.anchor, direction) + "-01"
@@ -734,7 +638,6 @@ class PerPage(Gtk.Box):
         self._render()
 
     def _go_today(self) -> None:
-        self._flush_diary()
         self.anchor = today_str()
         self._render()
 
@@ -753,12 +656,6 @@ class PerPage(Gtk.Box):
         self.selected_id = None
         self._commit(f"撤销：{label}")
 
-    def _open_knowledge(self) -> None:
-        try:
-            Gio.AppInfo.launch_default_for_uri("http://127.0.0.1:8765", None)
-        except Exception as exc:
-            self._set_message(f"无法打开知识服务：{exc}")
-
     def _clear_selection(self) -> None:
         self.selected_id = None
         self._render()
@@ -774,8 +671,6 @@ class PerPage(Gtk.Box):
             button.add_css_class(item["state"])
         if item["kind"] in ("prog", "occ"):
             button.add_css_class(item["kind"])
-        if self.model.is_reading_ref(item):
-            button.add_css_class("read")
         if item.get("id") == self.selected_id:
             button.add_css_class("sel")
         content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
@@ -789,8 +684,6 @@ class PerPage(Gtk.Box):
         content.append(action)
         content.set_hexpand(True)
         button.set_child(content)
-        if self.model.is_reading_ref(item):
-            content.append(_label("读", css="per-badge"))
         badge = ""
         if item["kind"] == "prog":
             total = self.model.prog_total(item["id"])
@@ -802,18 +695,8 @@ class PerPage(Gtk.Box):
         tip = item.get("action") or ""
         if item.get("kind") == "occ" and item.get("week") and not item.get("date"):
             tip += "\n本周 +1，还没落到某天；拖到格子就定到那天"
-        if self.model.is_reading_ref(item):
-            tip += "\n来自阅读计划；双击打开阅读页"
         button.set_tooltip_text(tip)
         button.connect("clicked", lambda _button: self._select(item["id"]))
-        if self.model.is_reading_ref(item):
-            click = Gtk.GestureClick()
-            click.set_button(Gdk.BUTTON_PRIMARY)
-            click.connect(
-                "pressed",
-                lambda _gesture, presses, _x, _y: self._open_reading() if presses == 2 else None,
-            )
-            button.add_controller(click)
         if item.get("state") == "open":
             self._make_draggable(button, item["id"])
         return button
@@ -979,14 +862,6 @@ class PerPage(Gtk.Box):
             return
         self._soon_entry.set_text("")
         self._commit()
-
-    def _open_reading(self) -> None:
-        self._flush_diary()
-        self.view = "reading"
-        self.selected_id = None
-        self._reading_error = ""
-        self._render()
-        self._load_reading(False)
 
     # -- week / day / list views ----------------------------------------
 
@@ -1722,427 +1597,6 @@ class PerPage(Gtk.Box):
         entry.connect("activate", lambda _entry: submit())
         entry.grab_focus()
         window.present()
-
-    # -- reading ---------------------------------------------------------
-
-    def _load_reading(self, start: bool) -> None:
-        if self._reading_busy:
-            return
-        self._reading_busy = True
-        self._reading_error = ""
-        self._render()
-
-        def work() -> None:
-            data: dict[str, Any] | None = None
-            error = ""
-            try:
-                data = self._reading_client.start() if start else self._reading_client.status()
-            except Exception as exc:
-                error = str(exc)
-            GLib.idle_add(self._reading_done, data, error, False)
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _reading_done(
-        self,
-        data: dict[str, Any] | None,
-        error: str,
-        clear_flash: bool = True,
-    ) -> bool:
-        self._reading_busy = False
-        if error:
-            self._reading_error = error
-        elif data is not None:
-            self._reading = data
-            current = data.get("current") or None
-            if current and current.get("id") != self._reading_draft_id:
-                self._reading_draft_id = str(current.get("id") or "")
-                self._reading_draft = str(current.get("answer") or "")
-            elif not current:
-                self._reading_draft_id = None
-                self._reading_draft = ""
-        if clear_flash:
-            self._reading_flash = ""
-        self._render()
-        return False
-
-    def _reading_action(
-        self, *, force: bool = False, skip: bool = False, reason: str = ""
-    ) -> None:
-        if self._reading_busy:
-            return
-        current = (self._reading or {}).get("current") or None
-        if current is None:
-            return
-        item_id = str(current.get("id") or "")
-        self._reading_busy = True
-        self._reading_error = ""
-        self._reading_flash = ""
-        self._render()
-
-        def work() -> None:
-            data: dict[str, Any] | None = None
-            error = ""
-            try:
-                if skip:
-                    data = self._reading_client.skip(item_id, reason)
-                else:
-                    data = self._reading_client.answer(
-                        item_id, self._reading_draft, force=force, reason=reason
-                    )
-            except Exception as exc:
-                error = str(exc)
-            GLib.idle_add(self._reading_done, data, error, True)
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _schedule_reading(self, current: dict[str, Any]) -> None:
-        plan = (self._reading or {}).get("plan") or {}
-        plan_id = str(plan.get("id") or "")
-        item_id = str(current.get("id") or "")
-        title = str(current.get("title") or "")
-        if not plan_id or not item_id:
-            return
-        added = self.model.schedule_reading(plan_id, item_id, title, iso_week(self.anchor))
-        if added is None:
-            self._reading_flash = "这一项已经在看板上了"
-            self._render()
-            return
-        self._reading_flash = "已排到本周：" + title
-        self._commit()
-
-    def _render_reading(self) -> None:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        self._view_root.append(box)
-        if self._reading_error:
-            error_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            error_box.append(_label(self._reading_error, css="per-error", wrap=True))
-            error_box.append(_button("重试", lambda: self._load_reading(False)))
-            box.append(error_box)
-        if self._reading is None:
-            box.append(
-                _label(
-                    "正在读取阅读计划…" if self._reading_busy else "还没有读到阅读计划。",
-                    css="per-hint",
-                )
-            )
-            return
-        reading = self._reading
-        plan = reading.get("plan") or {}
-        stats = reading.get("stats") or {}
-        total = int(stats.get("total") or 0)
-        done = int(stats.get("done") or 0)
-        skipped = int(stats.get("skipped") or 0)
-        head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        title = _label(str(plan.get("title") or "阅读计划"), css="per-sec")
-        title.add_css_class("per-rp-title")
-        head.append(title)
-        if plan.get("goal"):
-            head.append(_label(str(plan.get("goal")), css="per-hint", wrap=True))
-        progress = Gtk.ProgressBar()
-        progress.set_hexpand(True)
-        progress.set_fraction(min(1.0, max(0.0, (done + skipped) / max(1, total))))
-        progress.set_show_text(False)
-        head.append(progress)
-        head.append(
-            _label(
-                f"{done}/{total} 完成 · {_format_minutes(stats.get('remaining'))} 剩余",
-                css="per-hint",
-            )
-        )
-        box.append(head)
-
-        cards = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        cards.set_homogeneous(True)
-        for label, value in (
-            ("完成", f"{done}/{total}"),
-            ("已投入", _format_seconds(stats.get("spent"))),
-            ("预计总时", _format_minutes(stats.get("estimated"))),
-            ("跳过", str(skipped)),
-        ):
-            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            card.add_css_class("per-stat")
-            card.append(_label(value, css="per-sec"))
-            card.append(_label(label, css="per-hint"))
-            cards.append(card)
-        box.append(cards)
-        if self._reading_flash:
-            box.append(_label(self._reading_flash, css="per-sec", wrap=True))
-
-        current = reading.get("current") or None
-        if current is None:
-            done_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            done_card.add_css_class("per-card")
-            done_card.append(_label("这个计划已经全部完成", css="per-sec"))
-            done_card.append(
-                _label(
-                    "阅读记录在 readplan 的状态里；可以回看导出的复盘页。",
-                    css="per-hint",
-                    wrap=True,
-                )
-            )
-            box.append(done_card)
-        else:
-            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            card.add_css_class("per-card")
-            kicker = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            kicker.add_css_class("per-rp-kicker")
-            stage = f"第 {current.get('stage_index')} 段 · {current.get('stage_title')}"
-            kicker.append(_label(stage))
-            kicker.append(_label(f"预计 {_format_minutes(current.get('est_min'))}"))
-            if current.get("seconds"):
-                kicker.append(_label(f"已投入 {_format_seconds(current.get('seconds'))}"))
-            if current.get("shown_at"):
-                kicker.append(_label(f"计时从 {_format_when(str(current.get('shown_at')))}"))
-            card.append(kicker)
-            title_label = _label(str(current.get("title") or ""), css="per-sec", wrap=True)
-            title_label.add_css_class("per-rp-title")
-            card.append(title_label)
-            if current.get("why"):
-                card.append(_label(str(current.get("why")), css="per-hint", wrap=True))
-            files = current.get("files") or []
-            if isinstance(files, str):
-                files = [files]
-            if files:
-                file_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                for item_file in files:
-                    file_row.append(_label(str(item_file), css="per-hint", selectable=True))
-                card.append(file_row)
-            if current.get("deliverable"):
-                card.append(
-                    _label("产出：" + str(current.get("deliverable")), css="per-hint", wrap=True)
-                )
-            question = str(current.get("question") or "")
-            if question:
-                qlabel = _label(question, css="per-sec", wrap=True)
-                qlabel.add_css_class("per-rp-question")
-                card.append(qlabel)
-                card.append(_label("写一句你自己的答案；空着不能完成。", css="per-hint"))
-            else:
-                card.append(_label("这一项没有必答问题，读完直接标记完成。", css="per-hint"))
-
-            submit_button = _button(
-                "提交答案" if question else "标记完成",
-                lambda: self._reading_action(),
-                css="per-button primary",
-            )
-            submit_button.set_sensitive(
-                not self._reading_busy and (not question or bool(self._reading_draft.strip()))
-            )
-            if question:
-                draft_view = Gtk.TextView()
-                draft_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-                draft_buffer = Gtk.TextBuffer()
-                draft_buffer.set_text(self._reading_draft or "")
-                draft_view.set_buffer(draft_buffer)
-                draft_scroll = Gtk.ScrolledWindow()
-                draft_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-                draft_scroll.set_min_content_height(76)
-                draft_scroll.set_child(draft_view)
-                card.append(draft_scroll)
-
-                def draft_changed(buffer: Gtk.TextBuffer) -> None:
-                    self._reading_draft = buffer.get_text(
-                        buffer.get_start_iter(), buffer.get_end_iter(), True
-                    )
-                    submit_button.set_sensitive(
-                        not self._reading_busy and bool(self._reading_draft.strip())
-                    )
-
-                draft_buffer.connect("changed", draft_changed)
-
-            actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
-            start_button = _button(
-                "重新计时" if current.get("shown_at") else "开始",
-                lambda: self._load_reading(True),
-                tooltip="重置这一项的计时起点",
-            )
-            start_button.set_sensitive(not self._reading_busy)
-            actions.append(start_button)
-            actions.append(submit_button)
-            schedule_button = _button(
-                "排到本周",
-                lambda c=current: self._schedule_reading(c),
-                tooltip="在看板的当前周加一条阅读块，不复制阅读状态",
-            )
-            schedule_button.set_sensitive(not self._reading_busy)
-            actions.append(schedule_button)
-            force_button = _button(
-                "强制完成",
-                lambda c=current: self._prompt(
-                    "不回答的理由：",
-                    "先跳过问题，之后补",
-                    "先跳过问题，之后补",
-                    lambda reason: self._reading_action(force=True, reason=reason),
-                ),
-                css="per-button danger",
-            )
-            force_button.set_sensitive(not self._reading_busy)
-            actions.append(force_button)
-            skip_button = _button(
-                "跳过",
-                lambda: self._prompt(
-                    "为什么跳过这一项？",
-                    "读过了 / 不需要",
-                    "读过了 / 不需要",
-                    lambda reason: self._skip_reading(reason),
-                ),
-                css="per-button danger",
-            )
-            skip_button.set_sensitive(not self._reading_busy)
-            actions.append(skip_button)
-            card.append(actions)
-            if current.get("answer"):
-                card.append(
-                    _label(str(current.get("answer")), css="per-hint", wrap=True, selectable=True)
-                )
-            box.append(card)
-
-        stages = reading.get("stages") or []
-        if stages:
-            stages_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            stages_card.add_css_class("per-card")
-            stages_card.append(_label("阶段", css="per-hint"))
-            for stage_data in stages:
-                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-                if stage_data.get("current"):
-                    row.add_css_class("per-rp-stage-current")
-                row.append(_label(str(stage_data.get("index") or ""), css="per-hint"))
-                name = _label(str(stage_data.get("title") or ""), css="per-sec")
-                name.set_hexpand(True)
-                row.append(name)
-                meta = f"{stage_data.get('done', 0)}/{stage_data.get('total', 0)} · {_format_seconds(stage_data.get('seconds'))}"
-                if stage_data.get("skipped"):
-                    meta += " · 跳过 " + str(stage_data.get("skipped"))
-                row.append(_label(meta, css="per-hint"))
-                stages_card.append(row)
-            box.append(stages_card)
-        box.append(
-            _label("阅读状态由 readplan 管理；看板只调用它，不另存一份。", css="per-hint", wrap=True)
-        )
-
-    def _skip_reading(self, reason: str) -> None:
-        reason = reason.strip()
-        if not reason:
-            self._set_message("跳过需要一个理由")
-            return
-        self._reading_action(skip=True, reason=reason)
-
-    # -- diary -----------------------------------------------------------
-
-    def _render_diary(self) -> None:
-        day = self.anchor
-        if self._diary_day != day:
-            self._flush_diary()
-            self._load_diary(day)
-        wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        head.append(_label("一天一个文件，随时回来改。Ctrl+S 立刻写盘。", css="per-hint"))
-        status = _label("", css="per-hint")
-        status.set_hexpand(True)
-        status.set_xalign(1.0)
-        self._diary_status = status
-        head.append(status)
-        wrap.append(head)
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        scroll.set_min_content_height(420)
-        scroll.set_vexpand(True)
-        text_view = Gtk.TextView()
-        text_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        text_view.set_buffer(self._diary_buffer)
-        text_view.set_hexpand(True)
-        text_view.set_vexpand(True)
-        controller = Gtk.EventControllerKey()
-        controller.connect("key-pressed", self._diary_key_pressed)
-        text_view.add_controller(controller)
-        scroll.set_child(text_view)
-        wrap.append(scroll)
-        wrap.append(
-            _label(
-                "文件：" + str(self.store.diary_dir / f"{day}.md"),
-                css="per-hint",
-                selectable=True,
-            )
-        )
-        self._view_root.append(wrap)
-        text_view.grab_focus()
-
-    def _load_diary(self, day: str) -> None:
-        error = ""
-        try:
-            text = self.store.read_diary(day)
-        except StorageError as exc:
-            text = ""
-            error = str(exc)
-        self._diary_loading = True
-        self._diary_day = day
-        self._diary_saved_text = text
-        buffer = Gtk.TextBuffer()
-        buffer.set_text(text)
-        buffer.connect("changed", self._on_diary_changed)
-        self._diary_buffer = buffer
-        self._diary_loading = False
-        if error:
-            self._set_message(error)
-
-    def _on_diary_changed(self, _buffer: Gtk.TextBuffer) -> None:
-        if self._diary_loading:
-            return
-        if self._diary_status is not None:
-            self._diary_status.set_text("保存中…")
-        if self._diary_timer:
-            GLib.source_remove(self._diary_timer)
-        self._diary_timer = GLib.timeout_add(600, self._diary_timeout)
-
-    def _diary_timeout(self) -> bool:
-        self._diary_timer = 0
-        self._flush_diary()
-        return False
-
-    def _diary_text(self) -> str:
-        buffer = self._diary_buffer
-        if buffer is None:
-            return ""
-        return buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-
-    def _save_diary_now(self, day: str | None = None) -> bool:
-        target = day or self._diary_day
-        if not target:
-            return False
-        text = self._diary_text()
-        try:
-            self.store.write_diary(target, text)
-        except StorageError as exc:
-            if self._diary_status is not None:
-                self._diary_status.set_text("保存失败：" + str(exc))
-            return False
-        self._diary_saved_text = text
-        if self._diary_status is not None:
-            self._diary_status.set_text("已保存 " + time.strftime("%H:%M:%S"))
-        return True
-
-    def _flush_diary(self) -> None:
-        if self._diary_timer:
-            GLib.source_remove(self._diary_timer)
-            self._diary_timer = 0
-        if self._diary_day is None or self._diary_buffer is None:
-            return
-        if self._diary_text() == self._diary_saved_text:
-            return
-        self._save_diary_now(self._diary_day)
-
-    def _diary_key_pressed(
-        self,
-        _controller: Gtk.EventControllerKey,
-        keyval: int,
-        _keycode: int,
-        state: Gdk.ModifierType,
-    ) -> bool:
-        if state & Gdk.ModifierType.CONTROL_MASK and keyval in (Gdk.KEY_s, Gdk.KEY_S):
-            self._flush_diary()
-            return True
-        return False
 
     # -- import / export -------------------------------------------------
 

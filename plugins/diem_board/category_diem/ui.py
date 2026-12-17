@@ -1,0 +1,443 @@
+"""Diem's native GTK4 diary page."""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+from typing import Any
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gdk, Gtk
+
+from .dates import WEEKDAY_SHORT, month_grid, month_start, shift_month, weekday_name
+from .store import DiaryStore
+
+_CSS = b"""
+.diem-page { background-color: #fffdf8; }
+.diem-main { background-color: #fffdf8; }
+.diem-header { padding: 8px 14px; border-bottom: 1px solid #e2e2dc; }
+.diem-heading { font-weight: 700; }
+.diem-mode { color: #7d7768; }
+.diem-sidebar { background-color: #fcfcfa; border-left: 1px solid #e2e2dc; padding: 10px 12px 12px 12px; }
+.diem-month { font-weight: 700; }
+.diem-nav { min-width: 28px; min-height: 28px; padding: 0 4px; }
+.diem-today { min-height: 28px; padding: 0 8px; }
+.diem-weekday { color: #8b867a; }
+.diem-day { background-color: transparent; border: 1px solid transparent; border-radius: 6px; padding: 0; min-height: 32px; min-width: 30px; }
+.diem-day:hover { background-color: #f1eee6; }
+.diem-day-other { color: #b6b0a4; }
+.diem-day-today { border-color: #b68137; }
+.diem-day-selected { background-color: #e8f0ed; border-color: #235e57; }
+.diem-day:disabled { opacity: 0.55; }
+.diem-day-mark { color: #235e57; }
+.diem-list { background-color: transparent; }
+.diem-entry { padding: 6px 4px; border-radius: 6px; }
+.diem-entry:hover { background-color: #f1eee6; }
+.diem-entry:selected { background-color: #e8f0ed; }
+.diem-entry-title { font-weight: 600; }
+.diem-entry-sub { color: #8b867a; }
+.diem-empty { color: #8b867a; padding: 6px 4px; }
+.diem-message { padding: 18px; color: #a33; }
+"""
+
+_css_provider: Gtk.CssProvider | None = None
+_SIDEBAR_WIDTH = 252
+
+
+def _ensure_css() -> None:
+    global _css_provider
+    if _css_provider is not None:
+        return
+    display = Gdk.Display.get_default()
+    if display is None:
+        return
+    provider = Gtk.CssProvider()
+    provider.load_from_data(_CSS, -1)
+    Gtk.StyleContext.add_provider_for_display(
+        display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    )
+    _css_provider = provider
+
+
+def _clear(container: Gtk.Widget) -> None:
+    child = container.get_first_child()
+    while child is not None:
+        following = child.get_next_sibling()
+        container.remove(child)
+        child = following
+
+
+class DiaryPage(Gtk.Box):
+    """The center diary editor plus its internal calendar and history rail.
+
+    Only today and yesterday are editable.  Older non-empty days are opened in
+    a read-only rendering, and the embedded editor is replaced whenever the
+    selected day changes.
+    """
+
+    def __init__(
+        self,
+        page_context: Any,
+        *,
+        store: DiaryStore | None = None,
+        today: date | None = None,
+    ) -> None:
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        _ensure_css()
+        self.context = page_context
+        self.host = page_context.host
+        self.store = store if store is not None else DiaryStore()
+        self._today = today or date.today()
+        self._selected = self._today
+        self._month = month_start(self._today)
+        self._marked: set[date] = set()
+        self._history_dates: list[date] = []
+        self._view: Any | None = None
+        self._view_host: Gtk.Box
+        self._days_grid: Gtk.Grid
+        self._history: Gtk.ListBox
+        self._date_label: Gtk.Label
+        self._mode_label: Gtk.Label
+        self._month_label: Gtk.Label
+        self._destroyed = False
+
+        self.add_css_class("diem-page")
+        self.set_hexpand(True)
+        self.set_vexpand(True)
+        self.connect("destroy", self._on_destroy)
+
+        load_error = ""
+        try:
+            self.store.ensure_ready()
+        except OSError as exc:
+            load_error = f"无法访问日记数据目录：{exc}"
+        self._build_page()
+        if load_error:
+            self._show_message(load_error)
+            return
+        if self.store.last_error:
+            self.host.notify(self.store.last_error)
+        self._switch_to(self._today)
+
+    # ------------------------------------------------------------------
+    # Page construction
+
+    def _build_page(self) -> None:
+        outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        outer.set_hexpand(True)
+        outer.set_vexpand(True)
+
+        main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        main.add_css_class("diem-main")
+        main.set_hexpand(True)
+        main.set_vexpand(True)
+
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        header.add_css_class("diem-header")
+        self._date_label = Gtk.Label(xalign=0)
+        self._date_label.add_css_class("diem-heading")
+        self._mode_label = Gtk.Label(xalign=0)
+        self._mode_label.add_css_class("diem-mode")
+        header.append(self._date_label)
+        header.append(self._mode_label)
+        main.append(header)
+
+        self._view_host = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self._view_host.set_hexpand(True)
+        self._view_host.set_vexpand(True)
+        main.append(self._view_host)
+        outer.append(main)
+        outer.append(self._build_sidebar())
+        self.append(outer)
+        self._update_header(self._is_editable(self._selected))
+
+    def _build_sidebar(self) -> Gtk.Widget:
+        sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        sidebar.add_css_class("diem-sidebar")
+        sidebar.set_size_request(_SIDEBAR_WIDTH, -1)
+        sidebar.set_vexpand(True)
+
+        month_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        previous = Gtk.Button(label="‹")
+        previous.add_css_class("diem-nav")
+        previous.set_tooltip_text("上个月")
+        previous.connect("clicked", lambda _button: self._shift_month(-1))
+        self._month_label = Gtk.Label()
+        self._month_label.add_css_class("diem-month")
+        self._month_label.set_hexpand(True)
+        self._month_label.set_halign(Gtk.Align.CENTER)
+        following = Gtk.Button(label="›")
+        following.add_css_class("diem-nav")
+        following.set_tooltip_text("下个月")
+        following.connect("clicked", lambda _button: self._shift_month(1))
+        today_button = Gtk.Button(label="今天")
+        today_button.add_css_class("diem-today")
+        today_button.set_tooltip_text("回到今天的日记")
+        today_button.connect("clicked", self._go_today)
+        month_bar.append(previous)
+        month_bar.append(self._month_label)
+        month_bar.append(following)
+        month_bar.append(today_button)
+        sidebar.append(month_bar)
+
+        weekdays = Gtk.Grid()
+        weekdays.set_column_homogeneous(True)
+        weekdays.set_column_spacing(2)
+        for column, text in enumerate(WEEKDAY_SHORT):
+            label = Gtk.Label(label=text, xalign=0.5)
+            label.add_css_class("diem-weekday")
+            label.set_hexpand(True)
+            label.set_halign(Gtk.Align.CENTER)
+            weekdays.attach(label, column, 0, 1, 1)
+        sidebar.append(weekdays)
+
+        self._days_grid = Gtk.Grid()
+        self._days_grid.set_column_homogeneous(True)
+        self._days_grid.set_row_homogeneous(True)
+        self._days_grid.set_column_spacing(2)
+        self._days_grid.set_row_spacing(2)
+        sidebar.append(self._days_grid)
+
+        sidebar.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+
+        self._history = Gtk.ListBox()
+        self._history.add_css_class("diem-list")
+        self._history.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self._history.set_activate_on_single_click(True)
+        self._history.connect("row-activated", self._on_history_activated)
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_vexpand(True)
+        scroller.set_child(self._history)
+        sidebar.append(scroller)
+        return sidebar
+
+    # ------------------------------------------------------------------
+    # Calendar and history rail
+
+    def _refresh_sidebar(self) -> None:
+        self._month_label.set_text(f"{self._month.year}年{self._month.month}月")
+        try:
+            self._marked = self.store.nonempty_dates()
+        except OSError as exc:
+            self._marked = set()
+            self.host.notify(f"读取日记列表失败：{exc}")
+        self._build_month_days()
+        self._build_history()
+
+    def _build_month_days(self) -> None:
+        _clear(self._days_grid)
+        for index, day in enumerate(month_grid(self._month)):
+            row, column = divmod(index, 7)
+            self._days_grid.attach(self._day_button(day), column, row, 1, 1)
+
+    def _day_button(self, day: date) -> Gtk.Widget:
+        marked = day in self._marked
+        editable = self._is_editable(day)
+        allowed = editable or marked
+        button = Gtk.Button()
+        button.add_css_class("diem-day")
+        if day.month != self._month.month or day.year != self._month.year:
+            button.add_css_class("diem-day-other")
+        if day == self._today:
+            button.add_css_class("diem-day-today")
+        if day == self._selected:
+            button.add_css_class("diem-day-selected")
+        button.set_hexpand(True)
+        button.set_sensitive(allowed)
+
+        overlay = Gtk.Overlay()
+        number = Gtk.Label(label=str(day.day))
+        number.set_halign(Gtk.Align.START)
+        number.set_valign(Gtk.Align.START)
+        number.set_margin_start(4)
+        number.set_margin_top(2)
+        overlay.set_child(number)
+        if marked:
+            mark = Gtk.Label()
+            mark.set_markup("<small>✓</small>")
+            mark.add_css_class("diem-day-mark")
+            mark.set_halign(Gtk.Align.END)
+            mark.set_valign(Gtk.Align.END)
+            mark.set_margin_end(2)
+            mark.set_margin_bottom(1)
+            overlay.add_overlay(mark)
+        button.set_child(overlay)
+
+        if editable:
+            button.set_tooltip_text("今天 · 编辑" if day == self._today else "昨天 · 编辑")
+        elif marked:
+            button.set_tooltip_text("浏览（只读）")
+        if allowed:
+            button.connect("clicked", lambda _button, target=day: self._open_day(target))
+        return button
+
+    def _build_history(self) -> None:
+        self._history.remove_all()
+        self._history_dates = sorted(
+            (day for day in self._marked if day < self._today), reverse=True
+        )
+        if not self._history_dates:
+            empty = Gtk.ListBoxRow()
+            empty.set_selectable(False)
+            empty.set_activatable(False)
+            label = Gtk.Label(label="还没有历史日记", xalign=0)
+            label.add_css_class("diem-empty")
+            empty.set_child(label)
+            self._history.append(empty)
+            return
+        for day in self._history_dates:
+            row = Gtk.ListBoxRow()
+            row.add_css_class("diem-entry")
+            content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+            title = Gtk.Label(label=f"{day.month}月{day.day}日", xalign=0)
+            title.add_css_class("diem-entry-title")
+            subtitle = Gtk.Label(
+                label="昨天" if day == self._today - timedelta(days=1) else weekday_name(day),
+                xalign=0,
+            )
+            subtitle.add_css_class("diem-entry-sub")
+            content.append(title)
+            content.append(subtitle)
+            row.set_child(content)
+            self._history.append(row)
+        if self._selected in self._history_dates:
+            index = self._history_dates.index(self._selected)
+            row = self._history.get_row_at_index(index)
+            if row is not None:
+                self._history.select_row(row)
+
+    def _on_history_activated(self, _listbox: Gtk.ListBox, row: Gtk.ListBoxRow) -> None:
+        index = row.get_index()
+        if 0 <= index < len(self._history_dates):
+            self._open_day(self._history_dates[index])
+
+    def _shift_month(self, delta: int) -> None:
+        self._month = shift_month(self._month, delta)
+        self._refresh_sidebar()
+
+    def _go_today(self, _button: Gtk.Button | None = None) -> None:
+        today = date.today()
+        changed = today != self._today
+        self._today = today
+        self._month = month_start(today)
+        self._refresh_sidebar()
+        self._open_day(today, force=changed)
+
+    # ------------------------------------------------------------------
+    # View switching and editing rules
+
+    def _is_editable(self, day: date) -> bool:
+        return day in (self._today, self._today - timedelta(days=1))
+
+    def _open_day(self, day: date, *, force: bool = False) -> None:
+        if not force and day == self._selected and self._view is not None:
+            return
+        if not (self._is_editable(day) or day in self._marked):
+            return
+        if self.dirty:
+            try:
+                self.save()
+            except Exception as exc:
+                self.host.notify(f"保存当前日记失败：{exc}")
+            if self.dirty:
+                self.host.notify("正在保存当前日记，请稍后再切换")
+                return
+        self._switch_to(day)
+
+    def _switch_to(self, day: date) -> None:
+        editable = self._is_editable(day)
+        try:
+            path = (
+                self.store.ensure_day(day)
+                if editable
+                else self.store.path_for(day)
+            )
+        except OSError as exc:
+            self._notify_error(f"无法创建日记文件：{exc}")
+            return
+        if not editable and not path.is_file():
+            self._notify_error("这篇日记文件已不存在")
+            self._refresh_sidebar()
+            return
+        try:
+            view = self.host.embed_multae(
+                str(path),
+                read_only=not editable,
+                lock_title=True,
+                show_editor=editable,
+                on_saved=self._on_view_saved,
+            )
+        except Exception as exc:
+            self._notify_error(f"无法打开日记：{exc}")
+            return
+        old = self._view
+        if old is not None:
+            self._view = None
+            self._view_host.remove(old)
+            cleanup = getattr(old, "cleanup_webviews", None)
+            if callable(cleanup):
+                try:
+                    cleanup()
+                except Exception:
+                    pass
+        else:
+            _clear(self._view_host)
+        self._view = view
+        self._view_host.append(view)
+        self._selected = day
+        if self._month.year != day.year or self._month.month != day.month:
+            self._month = month_start(day)
+        self._update_header(editable)
+        self._refresh_sidebar()
+
+    def _update_header(self, editable: bool) -> None:
+        day = self._selected
+        self._date_label.set_text(
+            f"{day.year}年{day.month}月{day.day}日 {weekday_name(day)}"
+        )
+        if editable:
+            if day == self._today:
+                mode = "今天 · 编辑"
+            elif day == self._today - timedelta(days=1):
+                mode = "昨天 · 编辑"
+            else:
+                mode = "编辑"
+        else:
+            mode = "只读"
+        self._mode_label.set_text(mode)
+
+    def _on_view_saved(self) -> None:
+        if not self._destroyed:
+            self._refresh_sidebar()
+
+    def _show_message(self, message: str) -> None:
+        _clear(self._view_host)
+        label = Gtk.Label(label=message, xalign=0, wrap=True)
+        label.add_css_class("diem-message")
+        self._view_host.append(label)
+
+    def _notify_error(self, message: str) -> None:
+        self.host.notify(message)
+        if self._view is None and self._view_host.get_first_child() is None:
+            self._show_message(message)
+
+    # ------------------------------------------------------------------
+    # PageDocument protocol used by the window's save/close paths
+
+    @property
+    def dirty(self) -> bool:
+        view = self._view
+        return bool(getattr(view, "dirty", False)) if view is not None else False
+
+    def save(self) -> None:
+        view = self._view
+        if view is not None:
+            view.save()
+
+    def _on_destroy(self, _widget: Gtk.Widget) -> None:
+        self._destroyed = True
+
+
+__all__ = ["DiaryPage"]

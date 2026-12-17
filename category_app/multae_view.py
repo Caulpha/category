@@ -58,6 +58,7 @@ from .multae_media import (
     _kind_label,
 )  # noqa: E402
 from .multae_editor import MultaeEditorMixin  # noqa: E402
+from .multae_embed import MultaeEmbedMixin  # noqa: E402
 from .multae_pool import MultaePoolMixin  # noqa: E402
 from .multae_proxy import ProxyMixin  # noqa: E402
 from .multae_save import MultaeSaveMixin  # noqa: E402
@@ -195,7 +196,7 @@ class MultaeView(
     MultaeTreeEditMixin,
     MultaePoolMixin,
     MultaeHistoryMixin,
-    MultaeSaveMixin,
+    MultaeSaveMixin, MultaeEmbedMixin,
     ProxyMixin,
     Gtk.Box,
 ):
@@ -209,6 +210,10 @@ class MultaeView(
         on_title_changed: Callable[[str], None] | None = None,
         on_path_changed: Callable[[Path], None] | None = None,
         plugin_actions: tuple[MultaeActionSpec, ...] = (),
+        read_only: bool = False,
+        lock_title: bool = False,
+        show_editor: bool = False,
+        on_saved: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         _install_css()
@@ -216,6 +221,8 @@ class MultaeView(
         self.path = Path(path)
         self.on_title_changed = on_title_changed
         self.on_path_changed = on_path_changed
+        self.read_only, self.lock_title = bool(read_only), bool(lock_title)
+        self.show_editor, self.on_saved = bool(show_editor), on_saved
         self._plugin_actions = tuple(plugin_actions)
         self._plugin_buttons: list[tuple[MultaeActionSpec, Gtk.Button]] = []
         self._title_entry: Gtk.Entry | None = None
@@ -265,6 +272,8 @@ class MultaeView(
         except Exception as exc:
             diagnostics.report_exception("MultaeView.__init__", exc, level="warning")
         self._preview_controller: MultaePreview | None = None
+        self._toolbar: Gtk.Widget | None = None
+        self._pool_panel: Gtk.Widget | None = None
         self._body_cache = BodyCache()
         self._web_context = WebKit.WebContext()
         self._web_context.register_uri_scheme("multae-media", self._on_media_uri)
@@ -349,6 +358,7 @@ class MultaeView(
         self._build_toolbar()
         self._build_body()
         self._build_busy_overlay()
+        self._apply_embed_options()
         self._load_reader()
         self._watch_file()
         self.connect("destroy", self._on_destroy)
@@ -357,6 +367,7 @@ class MultaeView(
     def _build_toolbar(self) -> None:
         toolbar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         toolbar.add_css_class("multae-toolbar")
+        self._toolbar = toolbar
         toolbar.set_margin_start(8)
         toolbar.set_margin_end(8)
         toolbar.set_margin_top(6)
@@ -510,7 +521,8 @@ class MultaeView(
         workspace.set_shrink_start_child(False)
         self._workspace_paned = workspace
         self._content.append(workspace)
-        self._content.append(self._build_pool_panel())
+        self._pool_panel = self._build_pool_panel()
+        self._content.append(self._pool_panel)
         self._vim_status = Gtk.Label(label="-- NORMAL --", xalign=0)
         self._vim_status.add_css_class("multae-vim-status")
         self._vim_status.set_selectable(True)

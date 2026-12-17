@@ -1,6 +1,6 @@
 # Category 插件 API
 
-Category 的插件接口从 **API_VERSION 1** 开始，当前修订为 **API_REVISION 1.2**；1.1 只增加可选能力和生命周期钩子，1.2 增加插件设置、Notes 生成与 `.multae` 工具栏动作，不破坏 1.0/1.1 插件。目标不是让插件直接操作 GTK 窗口，而是给插件一组稳定的“意图”接口：打开文件、打开标签、刷新、提示。这样主窗口以后继续拆分或改版时，插件不需要跟着重写。
+Category 的插件接口从 **API_VERSION 1** 开始，当前修订为 **API_REVISION 1.3**；1.1 只增加可选能力和生命周期钩子，1.2 增加插件设置、Notes 生成与 `.multae` 工具栏动作，1.3 增加页面内嵌 `.multae` 编辑器和页面文档保存/关闭接入，不破坏旧插件。目标不是让插件直接操作 GTK 窗口，而是给插件一组稳定的“意图”接口：打开文件、打开标签、刷新、提示。这样主窗口以后继续拆分或改版时，插件不需要跟着重写。
 
 ## 插件如何被发现
 
@@ -98,6 +98,10 @@ class PageHost(Protocol):
     def open_tag(self, tag_id: int, *, new_tab: bool = True) -> None: ...
     def open_editor(self, path: str) -> None: ...
     def open_multae(self, path: str) -> None: ...
+    def embed_multae(
+        self, path: str, *, read_only: bool = False, lock_title: bool = False,
+        show_editor: bool = False, on_saved=None,
+    ) -> object: ...
     def refresh(self) -> None: ...
     def notify(self, message: str) -> None: ...
     def list_tags(self) -> list[dict[str, object]]: ...
@@ -114,6 +118,17 @@ class Host(PageHost, Protocol):
 ```
 
 `list_tags()` / `list_files()` 是只读快照，返回数据库行的普通字典；插件用它发现 `tag_id` / `file_id`，再调用 `open_tag` / `open_file`。不要缓存这些行，数据可能在两次调用之间变化。
+
+### 在页面内嵌入 `.multae` 编辑器
+
+`embed_multae(path, *, read_only=False, lock_title=False, show_editor=False, on_saved=None)` 返回一个可直接放进插件页面的 `Gtk.Widget`。它和普通 `.multae` 标签页使用同一个编辑器、预览和保存链路，但由插件页面自己布局；`open_multae()` 仍然打开独立标签页。返回值实现 `PageDocument` 协议，暴露 `dirty` 属性和 `save()` 方法。
+
+- `read_only=True` 隐藏编辑区、工具栏、outline 和媒体池，只保留渲染预览，适合历史只读内容。
+- `lock_title=True` 隐藏并禁用文档标题输入框，避免内嵌文档被重命名。
+- `show_editor=True` 以编辑区展开、目录收起的写作视图开始（预览仍展开；工具栏的“目录”按钮可以重新显示目录）。
+- `on_saved` 在文档保存成功后于主线程调用，可用于刷新插件自己的导航或日历。
+
+如果插件页面自身也暴露 `dirty` 属性和 `save()` 方法（即实现 `PageDocument` 协议），窗口的 `Ctrl+S` 会调用页面的 `save()`，关闭该插件页标签时也会先检查 `dirty` 并提示未保存修改。注意页面刷新会重建页面，因此需要把长期状态放在插件自己的数据/模块中。
 
 ### `.multae` 工具栏动作
 
@@ -163,6 +178,7 @@ def activate(context):
 - 命令命名空间；
 - 命令执行和命令异常隔离；
 - 页面注册、页面命名空间和 `on_close`；
+- `PageDocument` 页面文档协议；
 - 单个插件异常不影响其它插件；
 - 重复命令/页面 id 被报告为失败；
 - `deactivate` 在关闭时调用。

@@ -839,15 +839,6 @@ class Model:
         self._new_done_occ(prog, diff, adj=True, note=note, unitFrom=old_unit, unitTo=new_unit)
         return True
 
-    def schedule_reading(self, plan_id: str, item_id: str, title: str, week: str) -> dict[str, Any] | None:
-        ref = f"reading:{plan_id}/{item_id}"
-        if any(i.get("ref") == ref and i["state"] == "open" for i in self.items):
-            return None
-        return self.add_item({"action": f"读：{title}", "kind": "week", "value": week, "ref": ref})
-
-    def is_reading_ref(self, item: dict[str, Any]) -> bool:
-        return str(item.get("ref") or "").startswith("reading:")
-
     def counts_for_footer(self) -> tuple[int, list[tuple[str, int]]]:
         open_items = [i for i in self.items if i["state"] == "open"]
         return len(open_items), [

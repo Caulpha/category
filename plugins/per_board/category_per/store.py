@@ -1,4 +1,4 @@
-"""File storage for per's data.json and diary files.
+"""File storage for per's data.json.
 
 The on-disk layout is intentionally identical to the old per plugin so the
 one-time migration and existing backups remain valid.
@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -16,18 +15,15 @@ from typing import Any
 from .migration import MigrationError, migrate_once, plugin_data_home
 from .model import blank_data, normalize_data
 
-_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
 
 class StorageError(RuntimeError):
-    """per's data or diary cannot be read or written."""
+    """per's data cannot be read or written."""
 
 
 class Store:
     def __init__(self, home: str | Path | None = None) -> None:
         self.home = Path(home).expanduser() if home else plugin_data_home()
         self.data_path = self.home / "data.json"
-        self.diary_dir = self.home / "diary"
         self.last_error = ""
 
     def initialize(self) -> dict[str, Any]:
@@ -75,39 +71,3 @@ class Store:
         except OSError as exc:
             self.last_error = str(exc)
             return False
-
-    def _diary_path(self, day: str) -> Path:
-        if not _DATE_RE.match(day or ""):
-            raise StorageError("日记日期格式不正确")
-        return self.diary_dir / f"{day}.md"
-
-    def read_diary(self, day: str) -> str:
-        try:
-            path = self._diary_path(day)
-            return path.read_text(encoding="utf-8") if path.is_file() else ""
-        except OSError as exc:
-            raise StorageError(f"无法读取日记：{exc}") from exc
-
-    def write_diary(self, day: str, text: str) -> None:
-        try:
-            path = self._diary_path(day)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    handle.write(text)
-                os.replace(temporary, path)
-            except Exception:
-                try:
-                    os.unlink(temporary)
-                except OSError:
-                    pass
-                raise
-            self.last_error = ""
-        except OSError as exc:
-            raise StorageError(f"无法写入日记：{exc}") from exc
-
-    def diary_days(self) -> list[str]:
-        if not self.diary_dir.is_dir():
-            return []
-        return sorted(path.stem for path in self.diary_dir.glob("*.md"))

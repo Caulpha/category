@@ -10,6 +10,7 @@
 - `category_app/` —— 实现（M2 实目录/登记/标签/opener/设置、M3 虚目录、M4 搜索、M5 语义）。
 - `PLUGINS.md` —— 公开插件 API（Host 接口、命令注册、entry point、生命周期）。
 - `plugins/per_board/` —— 完整 per 规划器插件（独立安装，替代旧 Simple Todo；GTK4 原生页面，字号跟随应用设置；安装后从左栏插件页打开，见其 README）。
+- `plugins/diem_board/` —— Diem 日记插件（独立安装；中栏由 multae 编辑器打开每日日记，页面内右侧为月历和旧日记列表；仅昨天、今天可编辑，见其 README）。
 - 内置 `Notes` 插件：在 `.multae` 内容页生成只含标题骨架的 `Notes:<文件名>` 笔记；设置页可启用/停用、复制原标签、复制原 file 边、绑定固定标签。
 
 ## 技术基线
