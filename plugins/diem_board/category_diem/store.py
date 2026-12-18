@@ -489,6 +489,73 @@ class DiaryStore:
             ).fetchall()
         return [date.fromisoformat(str(row["date"])) for row in rows]
 
+    def summary_for(self, day: date) -> tuple[str, str] | None:
+        """Return ``(summary, summary_state)`` for *day*, if it exists."""
+
+        self.ensure_ready()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT summary, summary_state FROM entries WHERE date = ?",
+                (day.isoformat(),),
+            ).fetchone()
+        return None if row is None else (str(row["summary"]), str(row["summary_state"]))
+
+    def pending_entries(self) -> list[dict[str, object]]:
+        """Return entries that still have pending tags or a pending summary."""
+
+        self.ensure_ready()
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT date, text, summary, summary_state FROM entries"
+                " WHERE summary_state = 'pending'"
+                " OR EXISTS (SELECT 1 FROM entry_tags"
+                "            WHERE entry_tags.entry_date = entries.date"
+                "              AND entry_tags.state = 'pending')"
+                " ORDER BY date DESC"
+            ).fetchall()
+            result: list[dict[str, object]] = []
+            for row in rows:
+                tag_rows = connection.execute(
+                    "SELECT tags.id AS tag_id, tags.name,"
+                    " entry_tags.similarity, entry_tags.source"
+                    " FROM entry_tags"
+                    " JOIN tags ON tags.id = entry_tags.tag_id"
+                    " WHERE entry_tags.entry_date = ? AND entry_tags.state = 'pending'"
+                    " ORDER BY entry_tags.similarity IS NULL,"
+                    " entry_tags.similarity DESC, tags.name COLLATE NOCASE",
+                    (row["date"],),
+                ).fetchall()
+                result.append(
+                    {
+                        "day": date.fromisoformat(str(row["date"])),
+                        "text": str(row["text"]),
+                        "summary": str(row["summary"]),
+                        "summary_state": str(row["summary_state"]),
+                        "tags": [
+                            {
+                                "tag_id": int(tag["tag_id"]),
+                                "name": str(tag["name"]),
+                                "similarity": tag["similarity"],
+                                "source": str(tag["source"]),
+                            }
+                            for tag in tag_rows
+                        ],
+                    }
+                )
+        return result
+
+    def pending_count(self) -> int:
+        """Count the pending tag and summary decisions waiting for the user."""
+
+        self.ensure_ready()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT (SELECT COUNT(*) FROM entry_tags WHERE state = 'pending')"
+                " + (SELECT COUNT(*) FROM entries WHERE summary_state = 'pending')"
+                " AS n"
+            ).fetchone()
+        return int(row["n"])
+
     def seal_due(self, today: date) -> int:
         """Seal entries older than yesterday and return the number sealed."""
 

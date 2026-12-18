@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import sys
 from datetime import date
 from pathlib import Path
@@ -14,7 +15,12 @@ from category_app.plugin_api import PluginManager  # noqa: E402
 from multae import MediaItem, MultaeReader, write_v1_document  # noqa: E402
 
 from category_diem import activate  # noqa: E402
-from category_diem.dates import month_grid, shift_month, weekday_name  # noqa: E402
+from category_diem.dates import (  # noqa: E402
+    last_year_today,
+    month_grid,
+    shift_month,
+    weekday_name,
+)
 from category_diem.store import DiarySealedError, DiaryStore, default_home  # noqa: E402
 
 
@@ -53,6 +59,11 @@ def test_month_grid_is_monday_first_and_always_six_weeks() -> None:
     assert shift_month(date(2024, 1, 31), 1) == date(2024, 2, 1)
     assert shift_month(date(2024, 3, 1), -1) == date(2024, 2, 1)
     assert shift_month(date(2024, 12, 1), 1) == date(2025, 1, 1)
+
+
+def test_last_year_today_keeps_month_day_and_handles_leap_day() -> None:
+    assert last_year_today(date(2026, 12, 18)) == date(2025, 12, 18)
+    assert last_year_today(date(2024, 2, 29)) == date(2023, 2, 28)
 
 
 def test_store_creates_today_in_its_cache_and_database(tmp_path: Path) -> None:
@@ -208,6 +219,83 @@ def test_sealed_entries_reject_edits(tmp_path: Path) -> None:
     assert store.state_for(yesterday) == "sealed"
     with pytest.raises(DiarySealedError):
         store.ensure_day(yesterday)
+
+
+def test_pending_queue_lists_only_pending_tags_and_summary(tmp_path: Path) -> None:
+    home = tmp_path / "diem"
+    store = DiaryStore(home, legacy_dir=None)
+    store.ensure_ready()
+    day = date(2026, 12, 18)
+    path = store.ensure_day(day)
+    _write(path, "旧信和窗边的光")
+    store.sync_from_cache(day)
+    other = date(2026, 12, 19)
+    other_path = store.ensure_day(other)
+    _write(other_path, "普通的一天")
+    store.sync_from_cache(other)
+    now = "2026-12-19T00:00:00+00:00"
+    with sqlite3.connect(store.db_path) as connection:
+        tag_id = connection.execute(
+            "INSERT INTO tags(name, created_at) VALUES (?, ?)", ("窗边的光", now)
+        ).lastrowid
+        connection.execute(
+            "INSERT INTO entry_tags"
+            " (entry_date, tag_id, state, similarity, source, created_at)"
+            " VALUES (?, ?, 'pending', 0.63, 'probe', ?)",
+            (day.isoformat(), tag_id, now),
+        )
+        connection.execute(
+            "UPDATE entries SET summary = ?, summary_state = 'pending' WHERE date = ?",
+            ("你终于允许自己，不必用一个答案证明什么。", day.isoformat()),
+        )
+        other_tag = connection.execute(
+            "INSERT INTO tags(name, created_at) VALUES (?, ?)", ("普通", now)
+        ).lastrowid
+        connection.execute(
+            "INSERT INTO entry_tags"
+            " (entry_date, tag_id, state, similarity, source, created_at)"
+            " VALUES (?, ?, 'confirmed', 0.40, 'probe', ?)",
+            (other.isoformat(), other_tag, now),
+        )
+
+    assert store.summary_for(day) == (
+        "你终于允许自己，不必用一个答案证明什么。",
+        "pending",
+    )
+    assert store.pending_count() == 2
+    entries = store.pending_entries()
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry["day"] == day
+    assert entry["summary"] == "你终于允许自己，不必用一个答案证明什么。"
+    assert entry["summary_state"] == "pending"
+    tags = entry["tags"]
+    assert isinstance(tags, list)
+    assert tags == [
+        {
+            "tag_id": tag_id,
+            "name": "窗边的光",
+            "similarity": 0.63,
+            "source": "probe",
+        }
+    ]
+
+    with sqlite3.connect(store.db_path) as connection:
+        connection.execute(
+            "UPDATE entries SET summary_state = 'confirmed' WHERE date = ?",
+            (day.isoformat(),),
+        )
+        connection.execute(
+            "UPDATE entry_tags SET state = 'confirmed' WHERE entry_date = ?",
+            (day.isoformat(),),
+        )
+    assert store.pending_count() == 0
+    assert store.pending_entries() == []
+    assert store.summary_for(day) == (
+        "你终于允许自己，不必用一个答案证明什么。",
+        "confirmed",
+    )
+    assert store.summary_for(other) == ("", "none")
 
 
 def test_home_environment_override(
