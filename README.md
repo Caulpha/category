@@ -197,7 +197,7 @@ python3 -m category_app.app --multae book.multae
 ```bash
 .venv/bin/python tools/local_backup.py
 .venv/bin/python tools/local_backup.py --output /media/usb/category-backups
-.venv/bin/python tools/local_backup.py --no-history --no-vectors
+.venv/bin/python tools/local_backup.py --no-history --no-vectors --no-plugins
 ```
 
 备份目录包含：
@@ -206,27 +206,28 @@ python3 -m category_app.app --multae book.multae
 - `files/`：受管 `file/` 根；
 - `history/`：文件历史（可选）；
 - `vectors/`：语义向量（可选）；
-- `manifest.json`：格式版本、应用 schema 版本、清单、数量和 dump 的 SHA-256。
+- `plugins/`：插件拥有的 SQLite 数据库（可选；用 SQLite backup API 写入一致快照）；
+- `manifest.json`：格式版本、应用 schema 版本、清单、数量和 dump 的 SHA-256；插件数据库另列在 `plugin_databases` 中并带各自的 SHA-256。
 
 需要 `pg_dump`（PostgreSQL 客户端）；恢复还需要同版本的 `pg_restore`。备份先写入临时目录，全部成功后才改名为
-`category-backup-<时间戳>`；目标目录不能位于受管 `file/`、历史或向量目录内。
-备份不包含应用配置、opener、插件和模型文件。
+`category-backup-<时间戳>`；目标目录不能位于受管 `file/`、历史、向量或插件数据目录内。
+备份不包含应用配置、opener、已安装插件代码和模型文件；插件自己的 SQLite 数据库默认包含。
 
 设置页的「恢复备份…」选择备份目录后，应用会先自动备份当前库，再退出并在下次
-启动时恢复数据库、受管文件、历史和向量。恢复请求写在
+启动时恢复数据库、受管文件、历史、向量和插件数据库。恢复请求写在
 `~/.config/category/restore-request.json`，启动成功后自动删除。
 
 也可以停止应用后从命令行恢复（必须加 `--yes`）：
 
 ```bash
 .venv/bin/python tools/restore_local_backup.py ~/category-backups/category-backup-20260101-120000 --yes
-.venv/bin/python tools/restore_local_backup.py ... --yes --no-history --no-vectors
+.venv/bin/python tools/restore_local_backup.py ... --yes --no-history --no-vectors --no-plugins
 .venv/bin/python tools/restore_local_backup.py ... --yes --no-safety-backup
 ```
 
 命令默认先在 `~/category-backups` 创建当前库的安全备份；`--no-safety-backup`
 跳过它。恢复会覆盖当前数据库和文件，恢复前请确认目标备份正确。备份时用了
-`--no-history`/`--no-vectors` 或 GUI 未选这些内容，对应目录不存在，恢复时跳过。
+`--no-history`/`--no-vectors`/`--no-plugins` 或 GUI 未选这些内容，对应目录不存在，恢复时跳过。
 
 ## 清空当前知识库
 
@@ -247,7 +248,7 @@ python3 -m category_app.app --multae book.multae
 关系实例以及映射表；完成后重置 identity 序列。编号本身是持久化引用的一部分，
 因此执行前会明确警告：所有旧的 `{{category:<id>}}` 引用会失效；已打开的文件/
 标签内容页会被关闭（未保存的编辑会丢失）。应用会先在 `~/category-backups` 创建
-一份完整安全备份（数据库、受管文件、历史和向量），备份失败时不会开始重编号；
+一份完整安全备份（数据库、受管文件、历史、向量和插件数据库），备份失败时不会开始重编号；
 完成后状态栏会显示安全备份路径，可随时通过「恢复备份…」回退。
 
 重编号会清理关系图目录缓存和旧语义索引，并在后台重建语义索引；这样旧编号不会

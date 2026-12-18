@@ -11,7 +11,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gtk
 
 from .dates import WEEKDAY_SHORT, month_grid, month_start, shift_month, weekday_name
-from .store import DiaryStore
+from .store import DiarySealedError, DiaryStore
 
 _CSS = b"""
 .diem-page { background-color: #fffdf8; }
@@ -110,8 +110,9 @@ class DiaryPage(Gtk.Box):
         load_error = ""
         try:
             self.store.ensure_ready()
-        except OSError as exc:
-            load_error = f"无法访问日记数据目录：{exc}"
+            self.store.seal_due(self._today)
+        except Exception as exc:
+            load_error = f"无法打开日记数据库：{exc}"
         self._build_page()
         if load_error:
             self._show_message(load_error)
@@ -220,8 +221,10 @@ class DiaryPage(Gtk.Box):
         self._month_label.set_text(f"{self._month.year}年{self._month.month}月")
         try:
             self._marked = self.store.nonempty_dates()
-        except OSError as exc:
+            self._history_dates = self.store.history_dates(self._today)
+        except Exception as exc:
             self._marked = set()
+            self._history_dates = []
             self.host.notify(f"读取日记列表失败：{exc}")
         self._build_month_days()
         self._build_history()
@@ -275,9 +278,6 @@ class DiaryPage(Gtk.Box):
 
     def _build_history(self) -> None:
         self._history.remove_all()
-        self._history_dates = sorted(
-            (day for day in self._marked if day < self._today), reverse=True
-        )
         if not self._history_dates:
             empty = Gtk.ListBoxRow()
             empty.set_selectable(False)
@@ -324,12 +324,22 @@ class DiaryPage(Gtk.Box):
         self._month = month_start(today)
         self._refresh_sidebar()
         self._open_day(today, force=changed)
+        try:
+            self.store.seal_due(today)
+        except Exception as exc:
+            self.host.notify(f"更新封存状态失败：{exc}")
+        self._refresh_sidebar()
 
     # ------------------------------------------------------------------
     # View switching and editing rules
 
     def _is_editable(self, day: date) -> bool:
-        return day in (self._today, self._today - timedelta(days=1))
+        if day not in (self._today, self._today - timedelta(days=1)):
+            return False
+        try:
+            return not self.store.is_sealed(day)
+        except Exception:
+            return False
 
     def _open_day(self, day: date, *, force: bool = False) -> None:
         if not force and day == self._selected and self._view is not None:
@@ -352,13 +362,16 @@ class DiaryPage(Gtk.Box):
             path = (
                 self.store.ensure_day(day)
                 if editable
-                else self.store.path_for(day)
+                else self.store.materialize(day)
             )
-        except OSError as exc:
-            self._notify_error(f"无法创建日记文件：{exc}")
+        except DiarySealedError as exc:
+            self._notify_error(f"无法编辑这篇日记：{exc}")
             return
-        if not editable and not path.is_file():
-            self._notify_error("这篇日记文件已不存在")
+        except Exception as exc:
+            self._notify_error(f"无法读取日记数据库：{exc}")
+            return
+        if path is None:
+            self._notify_error("这篇日记不存在")
             self._refresh_sidebar()
             return
         try:
@@ -367,7 +380,7 @@ class DiaryPage(Gtk.Box):
                 read_only=not editable,
                 lock_title=True,
                 show_editor=editable,
-                on_saved=self._on_view_saved,
+                on_saved=lambda target=day: self._on_view_saved(target),
             )
         except Exception as exc:
             self._notify_error(f"无法打开日记：{exc}")
@@ -408,7 +421,11 @@ class DiaryPage(Gtk.Box):
             mode = "只读"
         self._mode_label.set_text(mode)
 
-    def _on_view_saved(self) -> None:
+    def _on_view_saved(self, day: date) -> None:
+        try:
+            self.store.sync_from_cache(day)
+        except Exception as exc:
+            self.host.notify(f"保存日记到数据库失败：{exc}")
         if not self._destroyed:
             self._refresh_sidebar()
 

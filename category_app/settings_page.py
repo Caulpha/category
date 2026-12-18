@@ -988,8 +988,8 @@ class SettingsPageMixin:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         hint = Gtk.Label(
             label=(
-                "把数据库、受管文件、文件历史和语义向量写入一个带时间戳的目录。"
-                "备份不会包含应用配置和已安装插件。"
+                "把数据库、受管文件、文件历史、语义向量和插件数据库写入一个带时间戳的目录。"
+                "备份不会包含应用配置、已安装插件代码和模型文件。"
             ),
             xalign=0,
         )
@@ -1106,9 +1106,9 @@ class SettingsPageMixin:
             f"将从 {backup_dir} 恢复。\n"
             f"时间：{created}\n"
             f"文件 {counts.get('files', 0)}，历史 {counts.get('history', 0)}，"
-            f"向量 {counts.get('vectors', 0)}。\n\n"
-            "恢复会覆盖当前数据库和文件；应用将退出，并在下次启动时恢复。"
-            "恢复前会自动创建当前库的安全备份。",
+            f"向量 {counts.get('vectors', 0)}，插件数据库 {counts.get('plugins', 0)}。\n\n"
+            "恢复会覆盖当前数据库、文件、历史、向量和备份包含的插件数据库；"
+            "应用将退出，并在下次启动时恢复。恢复前会自动创建当前库的安全备份。",
             lambda: self._request_restore(backup_dir),
             yes="恢复并退出",
         )
@@ -1133,7 +1133,8 @@ class SettingsPageMixin:
             message = f"备份完成：{result.path}"
             message += (
                 f"（文件 {result.file_count}，历史 {result.history_count}，"
-                f"向量 {result.vector_count}，{result.total_bytes / 1024 / 1024:.1f} MiB）"
+                f"向量 {result.vector_count}，插件数据库 {result.plugin_count}，"
+                f"{result.total_bytes / 1024 / 1024:.1f} MiB）"
             )
         self._backup_status_text = message
         if getattr(self, "_backup_status", None) is not None:

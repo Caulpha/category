@@ -15,7 +15,7 @@ from multae import MediaItem, MultaeReader, write_v1_document  # noqa: E402
 
 from category_diem import activate  # noqa: E402
 from category_diem.dates import month_grid, shift_month, weekday_name  # noqa: E402
-from category_diem.store import DiaryStore, default_home  # noqa: E402
+from category_diem.store import DiarySealedError, DiaryStore, default_home  # noqa: E402
 
 
 class Entry:
@@ -55,12 +55,17 @@ def test_month_grid_is_monday_first_and_always_six_weeks() -> None:
     assert shift_month(date(2024, 12, 1), 1) == date(2025, 1, 1)
 
 
-def test_store_creates_today_and_ignores_empty_diaries(tmp_path: Path) -> None:
-    store = DiaryStore(tmp_path / "diem", legacy_dir=None)
+def test_store_creates_today_in_its_cache_and_database(tmp_path: Path) -> None:
+    home = tmp_path / "diem"
+    store = DiaryStore(home, legacy_dir=None)
     store.ensure_ready()
     today = date(2026, 12, 20)
     path = store.ensure_day(today)
-    assert path == tmp_path / "diem" / "2026-12-20.multae"
+    assert path == home / "cache" / "2026-12-20.multae"
+    assert store.db_path.is_file()
+    assert not (home / "2026-12-20.multae").exists()
+    assert store.text_for(today) == ""
+    assert store.state_for(today) == "open"
     reader = MultaeReader(path)
     try:
         assert len(reader.packets) == 0
@@ -70,12 +75,9 @@ def test_store_creates_today_and_ignores_empty_diaries(tmp_path: Path) -> None:
     assert store.history_dates(today) == []
 
 
-def test_store_counts_text_and_media_but_not_whitespace(
-    tmp_path: Path,
-) -> None:
+def test_store_imports_legacy_multae_and_counts_content(tmp_path: Path) -> None:
     home = tmp_path / "diem"
-    store = DiaryStore(home, legacy_dir=None)
-    store.ensure_ready()
+    home.mkdir(parents=True)
     _write(home / "2026-12-18.multae", "  \n")
     _write(home / "2026-12-19.multae", "昨天")
     _write(
@@ -85,13 +87,50 @@ def test_store_counts_text_and_media_but_not_whitespace(
         include_orphans=True,
     )
     (home / "2026-12-16.multae").write_bytes(b"broken")
+    store = DiaryStore(home, legacy_dir=None)
+    store.ensure_ready()
     assert store.is_day_nonempty(date(2026, 12, 18)) is False
     assert store.is_day_nonempty(date(2026, 12, 19)) is True
+    assert store.text_for(date(2026, 12, 19)) == "昨天"
+    assert store.text_for(date(2026, 12, 17)) == ""
     assert store.nonempty_dates() == {date(2026, 12, 17), date(2026, 12, 19)}
     assert store.history_dates(date(2026, 12, 20)) == [
         date(2026, 12, 19),
         date(2026, 12, 17),
     ]
+    assert store.body_for(date(2026, 12, 19)) is not None
+    assert store.body_for(date(2026, 12, 16)) is None
+    cache = store.materialize(date(2026, 12, 19))
+    assert cache is not None
+    reader = MultaeReader(cache)
+    try:
+        assert reader.read_packet(reader.packets[0].packet_id).decode() == "昨天"
+    finally:
+        reader.close()
+    assert (home / "2026-12-16.multae").read_bytes() == b"broken"
+
+
+def test_store_syncs_editor_cache_and_reopens_from_database(tmp_path: Path) -> None:
+    home = tmp_path / "diem"
+    store = DiaryStore(home, legacy_dir=None)
+    store.ensure_ready()
+    day = date(2026, 12, 19)
+    path = store.ensure_day(day)
+    _write(path, "# 昨天\n\n今天写下的内容")
+    store.sync_from_cache(day)
+    assert store.is_day_nonempty(day) is True
+    assert store.text_for(day) == "# 昨天\n\n今天写下的内容"
+
+    reopened = DiaryStore(home, legacy_dir=None)
+    reopened.ensure_ready()
+    assert reopened.text_for(day) == "# 昨天\n\n今天写下的内容"
+    cache = reopened.materialize(day)
+    assert cache is not None
+    reader = MultaeReader(cache)
+    try:
+        assert "今天写下的内容" in reader.read_packet(reader.packets[0].packet_id).decode()
+    finally:
+        reader.close()
 
 
 def test_legacy_per_diaries_import_once_and_keep_old_files(tmp_path: Path) -> None:
@@ -102,30 +141,22 @@ def test_legacy_per_diaries_import_once_and_keep_old_files(tmp_path: Path) -> No
     existing = home / "2026-12-19.multae"
     home.mkdir(parents=True)
     _write(existing, "Diem 已存在")
-    legacy_second = tmp_path / "per" / "diary" / "2026-12-19.md"
+    legacy_second = legacy / "2026-12-19.md"
     legacy_second.write_text("per 旧版本", encoding="utf-8")
 
     store = DiaryStore(home, legacy_dir=legacy)
     store.ensure_ready()
     assert store.import_marker.is_file()
-    imported = MultaeReader(home / "2026-12-18.multae")
-    try:
-        text = imported.read_packet(imported.packets[0].packet_id).decode("utf-8")
-        assert "旧日记" in text
-    finally:
-        imported.close()
-    untouched = MultaeReader(existing)
-    try:
-        text = untouched.read_packet(untouched.packets[0].packet_id).decode("utf-8")
-        assert "Diem" in text
-    finally:
-        untouched.close()
+    assert "旧日记" in (store.text_for(date(2026, 12, 18)) or "")
+    assert store.text_for(date(2026, 12, 19)) == "Diem 已存在"
+    assert not (home / "2026-12-18.multae").exists()
     assert (legacy / "2026-12-18.md").exists()
+    assert existing.is_file()
 
     later = legacy / "2026-12-20.md"
     later.write_text("后来才出现的旧文件", encoding="utf-8")
     DiaryStore(home, legacy_dir=legacy).ensure_ready()
-    assert not (home / "2026-12-20.multae").exists()
+    assert store.text_for(date(2026, 12, 20)) is None
 
 
 def test_legacy_standalone_per_diaries_are_imported(
@@ -143,9 +174,40 @@ def test_legacy_standalone_per_diaries_are_imported(
     store = DiaryStore()
     store.ensure_ready()
     assert store.import_marker.is_file()
-    assert (store.home / "2026-12-18.multae").is_file()
+    assert "更早的 per" in (store.text_for(date(2026, 12, 18)) or "")
     assert store.history_dates(date(2026, 12, 19)) == [date(2026, 12, 18)]
+    assert not (store.home / "2026-12-18.multae").exists()
     assert (legacy / "2026-12-18.md").exists()
+
+
+def test_sealed_entries_reject_edits(tmp_path: Path) -> None:
+    home = tmp_path / "diem"
+    store = DiaryStore(home, legacy_dir=None)
+    store.ensure_ready()
+    old = date(2026, 12, 18)
+    old_path = store.ensure_day(old)
+    _write(old_path, "旧的一天")
+    store.sync_from_cache(old)
+    yesterday = date(2026, 12, 19)
+    yesterday_path = store.ensure_day(yesterday)
+    _write(yesterday_path, "昨天")
+    store.sync_from_cache(yesterday)
+
+    assert store.state_for(old) == "open"
+    assert store.seal_due(date(2026, 12, 20)) == 1
+    assert store.state_for(old) == "sealed"
+    assert store.state_for(yesterday) == "open"
+    with pytest.raises(DiarySealedError):
+        store.ensure_day(old)
+    with pytest.raises(DiarySealedError):
+        store.sync_from_cache(old)
+    assert store.text_for(old) == "旧的一天"
+
+    assert store.seal(yesterday) is True
+    assert store.seal(yesterday) is False
+    assert store.state_for(yesterday) == "sealed"
+    with pytest.raises(DiarySealedError):
+        store.ensure_day(yesterday)
 
 
 def test_home_environment_override(

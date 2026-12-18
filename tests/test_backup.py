@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -16,19 +17,30 @@ def _make_roots(tmp_path):
     managed = tmp_path / "managed"
     history = tmp_path / "history"
     vectors = tmp_path / "vectors"
+    plugins = tmp_path / "plugins"
     managed.mkdir()
     history.mkdir()
     vectors.mkdir()
+    plugins.mkdir()
     (managed / "paper.md").write_text("hello", encoding="utf-8")
     (managed / "sub").mkdir()
     (managed / "sub" / "note.txt").write_text("note", encoding="utf-8")
     (history / "v1").write_text("old", encoding="utf-8")
     (vectors / "index").write_text("vec", encoding="utf-8")
-    return managed, history, vectors
+    return managed, history, vectors, plugins
+
+
+def _write_plugin_db(plugins, relative: str = "diem/diem.sqlite3"):
+    path = plugins / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path) as conn:
+        conn.execute("create table entries(date text primary key, body text)")
+        conn.execute("insert into entries values ('2026-12-18', 'hello')")
+    return path
 
 
 def test_create_backup_copies_database_files_history_and_vectors(tmp_path):
-    managed, history, vectors = _make_roots(tmp_path)
+    managed, history, vectors, plugins = _make_roots(tmp_path)
     destination = tmp_path / "backups"
 
     result = backup.create_backup(
@@ -36,6 +48,7 @@ def test_create_backup_copies_database_files_history_and_vectors(tmp_path):
         managed_root=managed,
         history_root=history,
         vectors_root=vectors,
+        plugins_root=plugins,
         pg_dump_runner=_fake_dump,
         schema_versions=("001", "002"),
     )
@@ -50,6 +63,7 @@ def test_create_backup_copies_database_files_history_and_vectors(tmp_path):
     assert result.file_count == 2
     assert result.history_count == 1
     assert result.vector_count == 1
+    assert result.plugin_count == 0
     assert result.dump_bytes == len(b"custom dump")
     assert result.total_bytes > 0
 
@@ -57,17 +71,19 @@ def test_create_backup_copies_database_files_history_and_vectors(tmp_path):
     assert manifest["format"] == backup.FORMAT_VERSION
     assert manifest["application"] == "category"
     assert manifest["schema_versions"] == ["001", "002"]
-    assert manifest["counts"] == {"files": 2, "history": 1, "vectors": 1}
+    assert manifest["counts"] == {"files": 2, "history": 1, "vectors": 1, "plugins": 0}
     assert "database.dump" in manifest["contents"]
+    assert "plugins" not in manifest["contents"]
 
 
 def test_create_backup_can_skip_history_and_vectors(tmp_path):
-    managed, history, vectors = _make_roots(tmp_path)
+    managed, history, vectors, plugins = _make_roots(tmp_path)
     result = backup.create_backup(
         tmp_path / "backups",
         managed_root=managed,
         history_root=history,
         vectors_root=vectors,
+        plugins_root=plugins,
         include_history=False,
         include_vectors=False,
         pg_dump_runner=_fake_dump,
@@ -80,21 +96,58 @@ def test_create_backup_can_skip_history_and_vectors(tmp_path):
     assert result.vector_count == 0
 
 
+def test_create_backup_can_skip_plugin_databases(tmp_path):
+    managed, history, vectors, plugins = _make_roots(tmp_path)
+    _write_plugin_db(plugins)
+    result = backup.create_backup(
+        tmp_path / "backups",
+        managed_root=managed,
+        history_root=history,
+        vectors_root=vectors,
+        plugins_root=plugins,
+        include_plugins=False,
+        pg_dump_runner=_fake_dump,
+        schema_versions=(),
+    )
+
+    assert not (result.path / "plugins").exists()
+    assert result.plugin_count == 0
+    manifest = json.loads((result.path / backup.MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert manifest["plugin_databases"] == []
+    assert manifest["counts"]["plugins"] == 0
+    assert "plugins" not in manifest["contents"]
+
+
 def test_create_backup_refuses_destination_inside_managed_root(tmp_path):
-    managed, history, vectors = _make_roots(tmp_path)
+    managed, history, vectors, plugins = _make_roots(tmp_path)
     with pytest.raises(backup.BackupError):
         backup.create_backup(
             managed / "backups",
             managed_root=managed,
             history_root=history,
             vectors_root=vectors,
+            plugins_root=plugins,
+            pg_dump_runner=_fake_dump,
+            schema_versions=(),
+        )
+
+
+def test_create_backup_refuses_destination_inside_plugin_root(tmp_path):
+    managed, history, vectors, plugins = _make_roots(tmp_path)
+    with pytest.raises(backup.BackupError):
+        backup.create_backup(
+            plugins / "backups",
+            managed_root=managed,
+            history_root=history,
+            vectors_root=vectors,
+            plugins_root=plugins,
             pg_dump_runner=_fake_dump,
             schema_versions=(),
         )
 
 
 def test_create_backup_removes_staging_after_dump_failure(tmp_path):
-    managed, history, vectors = _make_roots(tmp_path)
+    managed, history, vectors, plugins = _make_roots(tmp_path)
     destination = tmp_path / "backups"
     destination.mkdir()
 
@@ -107,11 +160,48 @@ def test_create_backup_removes_staging_after_dump_failure(tmp_path):
             managed_root=managed,
             history_root=history,
             vectors_root=vectors,
+            plugins_root=plugins,
             pg_dump_runner=fail,
             schema_versions=(),
         )
 
     assert list(destination.iterdir()) == []
+
+
+def test_create_backup_snapshots_plugin_databases(tmp_path):
+    managed, history, vectors, plugins = _make_roots(tmp_path)
+    live = _write_plugin_db(plugins)
+    writer = sqlite3.connect(live)
+    try:
+        writer.execute("pragma journal_mode=wal")
+        writer.execute("pragma wal_autocheckpoint=0")
+        writer.execute("insert into entries values ('2026-12-17', 'world')")
+        writer.commit()
+        result = backup.create_backup(
+            tmp_path / "backups",
+            managed_root=managed,
+            history_root=history,
+            vectors_root=vectors,
+            plugins_root=plugins,
+            pg_dump_runner=_fake_dump,
+            schema_versions=(),
+        )
+    finally:
+        writer.close()
+
+    snapshot = result.path / "plugins" / "diem" / "diem.sqlite3"
+    assert snapshot.is_file()
+    with sqlite3.connect(snapshot) as conn:
+        rows = conn.execute("select date, body from entries order by date").fetchall()
+    assert rows == [("2026-12-17", "world"), ("2026-12-18", "hello")]
+
+    manifest = json.loads((result.path / backup.MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert manifest["counts"]["plugins"] == 1
+    assert "plugins" in manifest["contents"]
+    entries = manifest["plugin_databases"]
+    assert [entry["path"] for entry in entries] == ["diem/diem.sqlite3"]
+    assert entries[0]["sha256"] == backup._sha256(snapshot)
+    assert result.plugin_count == 1
 
 
 def test_pg_dump_command_keeps_password_out_of_argv(tmp_path):
@@ -141,12 +231,13 @@ def test_run_pg_dump_streams_stdout_to_destination(tmp_path, monkeypatch):
 
 
 def test_verify_backup_detects_tampering(tmp_path):
-    managed, history, vectors = _make_roots(tmp_path)
+    managed, history, vectors, plugins = _make_roots(tmp_path)
     result = backup.create_backup(
         tmp_path / "backups",
         managed_root=managed,
         history_root=history,
         vectors_root=vectors,
+        plugins_root=plugins,
         pg_dump_runner=_fake_dump,
         schema_versions=(),
     )
@@ -155,13 +246,31 @@ def test_verify_backup_detects_tampering(tmp_path):
         backup.verify_backup(result.path)
 
 
-def test_restore_backup_replaces_files_and_calls_pg_restore(tmp_path):
-    managed, history, vectors = _make_roots(tmp_path)
+def test_verify_backup_detects_plugin_tampering(tmp_path):
+    managed, history, vectors, plugins = _make_roots(tmp_path)
+    _write_plugin_db(plugins)
     result = backup.create_backup(
         tmp_path / "backups",
         managed_root=managed,
         history_root=history,
         vectors_root=vectors,
+        plugins_root=plugins,
+        pg_dump_runner=_fake_dump,
+        schema_versions=(),
+    )
+    (result.path / "plugins" / "diem" / "diem.sqlite3").write_bytes(b"tampered")
+    with pytest.raises(backup.BackupError, match="插件数据库"):
+        backup.verify_backup(result.path)
+
+
+def test_restore_backup_replaces_files_and_calls_pg_restore(tmp_path):
+    managed, history, vectors, plugins = _make_roots(tmp_path)
+    result = backup.create_backup(
+        tmp_path / "backups",
+        managed_root=managed,
+        history_root=history,
+        vectors_root=vectors,
+        plugins_root=plugins,
         pg_dump_runner=_fake_dump,
         schema_versions=(),
     )
@@ -177,6 +286,7 @@ def test_restore_backup_replaces_files_and_calls_pg_restore(tmp_path):
         managed_root=managed,
         history_root=history,
         vectors_root=vectors,
+        plugins_root=plugins,
         pg_restore_runner=lambda dsn, path: calls.append((dsn, path.name)),
     )
 
@@ -188,6 +298,44 @@ def test_restore_backup_replaces_files_and_calls_pg_restore(tmp_path):
     assert (managed / "sub" / "note.txt").exists()
     assert not (vectors / "stale").exists()
     assert (vectors / "index").read_text(encoding="utf-8") == "vec"
+
+
+def test_restore_backup_restores_plugin_databases(tmp_path):
+    managed, history, vectors, plugins = _make_roots(tmp_path)
+    live = _write_plugin_db(plugins)
+    result = backup.create_backup(
+        tmp_path / "backups",
+        managed_root=managed,
+        history_root=history,
+        vectors_root=vectors,
+        plugins_root=plugins,
+        pg_dump_runner=_fake_dump,
+        schema_versions=(),
+    )
+    with sqlite3.connect(live) as conn:
+        conn.execute("update entries set body = 'changed'")
+    extra = _write_plugin_db(plugins, "other/other.sqlite3")
+    stale_wal = live.with_name(live.name + "-wal")
+    stale_wal.write_bytes(b"stale")
+    stale_shm = live.with_name(live.name + "-shm")
+    stale_shm.write_bytes(b"stale")
+
+    restored = backup.restore_backup(
+        result.path,
+        managed_root=managed,
+        history_root=history,
+        vectors_root=vectors,
+        plugins_root=plugins,
+        pg_restore_runner=lambda _dsn, _path: None,
+    )
+
+    assert restored.plugins_restored
+    with sqlite3.connect(live) as conn:
+        rows = conn.execute("select date, body from entries").fetchall()
+    assert rows == [("2026-12-18", "hello")]
+    assert not stale_wal.exists()
+    assert not stale_shm.exists()
+    assert extra.exists()
 
 
 def test_restore_request_roundtrip(tmp_path):

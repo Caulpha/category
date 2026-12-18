@@ -154,6 +154,18 @@ def activate(context):
 - 页面工厂可以返回 GTK 控件，因为自定义页面本来就需要 GTK；但工厂拿到的仍然只有 `PageContext`，不能借机拿到 `Window`。页面拿到的 `PageHost` 比命令的 `Host` 少一个 `open_page`，避免页面递归打开插件页面。
 - 不要依赖 `category_app.app.Window` 的以下划线开头的方法；它们不是 API。
 
+## 插件数据与备份
+
+插件需要持久化数据时，应把数据放在默认插件数据目录：
+
+```text
+${XDG_DATA_HOME:-~/.local/share}/category/plugins/<entry-point-name>/
+```
+
+该目录由插件自己创建和管理，应用不会自动清理。当前不提供统一的路径 API；如果插件支持自己的环境变量覆盖路径，覆盖后的数据不在全局备份的自动扫描范围内。
+
+Category 的本地备份会扫描默认插件数据目录下所有 `*.sqlite3`，用 SQLite 的 backup API 生成一致快照写入备份的 `plugins/`，在清单中记录相对路径、字节数和 SHA-256；恢复时写回对应数据库，并清理目标数据库旧的 `-wal`/`-shm`/`-journal` 文件。备份不包含插件代码、缓存副本、非 SQLite 文件，也不包含插件放在其它位置的数据。
+
 ## 生命周期
 
 1. `Window` 创建并注册内置命令；

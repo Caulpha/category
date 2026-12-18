@@ -28,6 +28,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-files", action="store_true", help="不恢复受管文件")
     parser.add_argument("--no-history", action="store_true", help="不恢复文件历史")
     parser.add_argument("--no-vectors", action="store_true", help="不恢复语义向量")
+    parser.add_argument("--no-plugins", action="store_true", help="不恢复插件数据库")
     args = parser.parse_args(argv)
 
     if not args.yes:
@@ -56,6 +57,7 @@ def main(argv: list[str] | None = None) -> int:
             restore_files=not args.no_files,
             restore_history=not args.no_history,
             restore_vectors=not args.no_vectors,
+            restore_plugins=not args.no_plugins,
         )
     except Exception as exc:
         print(f"恢复失败：{exc}", file=sys.stderr)
@@ -71,6 +73,7 @@ def main(argv: list[str] | None = None) -> int:
                 ("文件", result.files_restored),
                 ("历史", result.history_restored),
                 ("向量", result.vectors_restored),
+                ("插件数据库", result.plugins_restored),
             )
             if enabled
         )

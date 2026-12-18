@@ -2,14 +2,15 @@
 """Create a local category backup.
 
 The backup directory contains a PostgreSQL custom-format dump, the managed
-file root, file history, semantic vectors, and a manifest.  It does not
-include the application config or installed plugins.
+file root, file history, semantic vectors, plugin SQLite databases, and a
+manifest.  It does not include the application config or installed plugin
+code.
 
 Examples::
 
     python tools/local_backup.py
     python tools/local_backup.py --output /media/usb/category-backups
-    python tools/local_backup.py --no-history --no-vectors
+    python tools/local_backup.py --no-history --no-vectors --no-plugins
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dsn", default=None, help="PostgreSQL DSN（默认 CATEGORY_DSN）")
     parser.add_argument("--no-history", action="store_true", help="不包含文件历史")
     parser.add_argument("--no-vectors", action="store_true", help="不包含语义向量")
+    parser.add_argument("--no-plugins", action="store_true", help="不包含插件数据库")
     args = parser.parse_args(argv)
 
     try:
@@ -43,6 +45,7 @@ def main(argv: list[str] | None = None) -> int:
             dsn=args.dsn or db.dsn(),
             include_history=not args.no_history,
             include_vectors=not args.no_vectors,
+            include_plugins=not args.no_plugins,
         )
     except backup.BackupError as exc:
         print(f"备份失败：{exc}", file=sys.stderr)
@@ -54,7 +57,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"备份完成：{result.path}")
     print(
         f"文件 {result.file_count} 个，历史 {result.history_count} 个，"
-        f"向量 {result.vector_count} 个，共 {result.total_bytes / 1024 / 1024:.1f} MiB"
+        f"向量 {result.vector_count} 个，插件数据库 {result.plugin_count} 个，"
+        f"共 {result.total_bytes / 1024 / 1024:.1f} MiB"
     )
     return 0
 

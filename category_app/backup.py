@@ -1,10 +1,11 @@
 """Create a self-contained local backup of the knowledge library.
 
 A backup contains a PostgreSQL custom-format dump plus the managed file
-root, file history, and semantic vectors.  The application database is the
-only thing that cannot be reconstructed from the file tree, so the dump is
-written first into a staging directory.  The staging directory is renamed
-into place only after every component has been copied successfully.
+root, file history, semantic vectors, and the SQLite databases owned by
+plugins.  The application database is the only thing that cannot be
+reconstructed from the file tree, so the dump is written first into a
+staging directory.  The staging directory is renamed into place only after
+every component has been copied successfully.
 
 The DSN password is passed to ``pg_dump`` through ``PGPASSWORD`` rather than
 the command line, so it never appears in ``ps`` output.
@@ -16,6 +17,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -44,6 +46,7 @@ class BackupResult:
     history_count: int
     vector_count: int
     total_bytes: int
+    plugin_count: int = 0
 
 
 def _is_within(path: Path, root: Path) -> bool:
@@ -91,6 +94,35 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _plugin_databases(root: Path) -> list[tuple[Path, Path]]:
+    if not root.is_dir():
+        return []
+    found: list[tuple[Path, Path]] = []
+    for path in sorted(root.rglob("*.sqlite3")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        found.append((path, path.relative_to(root)))
+    return found
+
+
+def _snapshot_sqlite(source: Path, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with sqlite3.connect(source) as source_db:
+            with sqlite3.connect(destination) as destination_db:
+                source_db.backup(destination_db)
+    except sqlite3.Error as exc:
+        raise BackupError(f"无法备份插件数据库 {source.name}：{exc}") from exc
+
+
+def _safe_plugin_path(value: object) -> Path:
+    raw = str(value or "")
+    relative = Path(raw)
+    if not raw or relative.is_absolute() or ".." in relative.parts:
+        raise BackupError(f"备份清单包含无效的插件数据库路径：{raw!r}")
+    return relative
 
 
 def _schema_versions() -> tuple[str, ...]:
@@ -184,6 +216,8 @@ def create_backup(
     vectors_root: str | Path | None = None,
     include_history: bool = True,
     include_vectors: bool = True,
+    include_plugins: bool = True,
+    plugins_root: str | Path | None = None,
     pg_dump_runner: Callable[[str, Path], None] | None = None,
     schema_versions: Sequence[str] | None = None,
 ) -> BackupResult:
@@ -199,15 +233,18 @@ def create_backup(
     managed = Path(managed_root).expanduser() if managed_root else service.MANAGED_ROOT
     hist = Path(history_root).expanduser() if history_root else history.history_root()
     vectors = Path(vectors_root).expanduser() if vectors_root else semantic.vectors_root()
+    plugins = Path(plugins_root).expanduser() if plugins_root else paths.plugin_data_root()
 
-    for root in (managed, hist, vectors):
+    roots = (managed, hist, vectors, plugins) if include_plugins else (managed, hist, vectors)
+    for root in roots:
         if _is_within(destination, root):
-            raise BackupError("备份目录不能位于受管文件、历史或向量目录内")
+            raise BackupError("备份目录不能位于受管文件、历史、向量或插件数据目录内")
 
     destination.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     final = _unique_directory(destination, stamp)
     staging = Path(tempfile.mkdtemp(prefix=".category-backup-", dir=str(destination)))
+    plugin_databases: list[dict[str, object]] = []
     try:
         dump = staging / DUMP_NAME
         runner = pg_dump_runner or _run_pg_dump
@@ -226,6 +263,19 @@ def create_backup(
             _copy_tree(vectors, staging / "vectors")
             if (staging / "vectors").exists():
                 contents.append("vectors")
+        if include_plugins:
+            for source_path, relative in _plugin_databases(plugins):
+                snapshot = staging / "plugins" / relative
+                _snapshot_sqlite(source_path, snapshot)
+                plugin_databases.append(
+                    {
+                        "path": relative.as_posix(),
+                        "bytes": snapshot.stat().st_size,
+                        "sha256": _sha256(snapshot),
+                    }
+                )
+            if plugin_databases:
+                contents.append("plugins")
 
         versions = tuple(schema_versions) if schema_versions is not None else _schema_versions()
         manifest = {
@@ -238,7 +288,9 @@ def create_backup(
                 "files": _count_files(staging / "files"),
                 "history": _count_files(staging / "history"),
                 "vectors": _count_files(staging / "vectors"),
+                "plugins": len(plugin_databases),
             },
+            "plugin_databases": plugin_databases,
             "database_sha256": _sha256(dump),
             "database_bytes": dump.stat().st_size,
         }
@@ -255,6 +307,7 @@ def create_backup(
         history_count=_count_files(final / "history"),
         vector_count=_count_files(final / "vectors"),
         total_bytes=_tree_bytes(final),
+        plugin_count=len(plugin_databases),
     )
 
 
@@ -265,6 +318,7 @@ class RestoreResult:
     files_restored: bool
     history_restored: bool
     vectors_restored: bool
+    plugins_restored: bool = False
 
 
 def verify_backup(
@@ -289,6 +343,19 @@ def verify_backup(
     expected = manifest.get("database_sha256")
     if checksum and expected and _sha256(dump) != expected:
         raise BackupError("database.dump 校验失败，备份可能已损坏")
+    plugin_entries = manifest.get("plugin_databases", [])
+    if not isinstance(plugin_entries, list):
+        raise BackupError("备份清单中的插件数据库列表无效")
+    for entry in plugin_entries:
+        if not isinstance(entry, dict):
+            raise BackupError("备份清单中的插件数据库条目无效")
+        relative = _safe_plugin_path(entry.get("path"))
+        plugin_file = root / "plugins" / relative
+        if not plugin_file.is_file():
+            raise BackupError(f"备份缺少插件数据库：{relative}")
+        expected_plugin = entry.get("sha256")
+        if checksum and expected_plugin and _sha256(plugin_file) != expected_plugin:
+            raise BackupError(f"插件数据库 {relative} 校验失败，备份可能已损坏")
     return manifest
 
 
@@ -370,6 +437,8 @@ def restore_backup(
     restore_files: bool = True,
     restore_history: bool = True,
     restore_vectors: bool = True,
+    restore_plugins: bool = True,
+    plugins_root: str | Path | None = None,
     pg_restore_runner: Callable[[str, Path], None] | None = None,
 ) -> RestoreResult:
     """Restore a backup into the local library.
@@ -383,6 +452,7 @@ def restore_backup(
     managed = Path(managed_root).expanduser() if managed_root else service.MANAGED_ROOT
     hist = Path(history_root).expanduser() if history_root else history.history_root()
     vectors = Path(vectors_root).expanduser() if vectors_root else semantic.vectors_root()
+    plugins = Path(plugins_root).expanduser() if plugins_root else paths.plugin_data_root()
 
     if restore_database:
         runner = pg_restore_runner or _run_pg_restore
@@ -400,6 +470,27 @@ def restore_backup(
     if restore_vectors and "vectors" in contents:
         _replace_tree(root / "vectors", vectors)
         vectors_restored = True
+    plugins_restored = False
+    plugin_entries = manifest.get("plugin_databases", [])
+    if restore_plugins and isinstance(plugin_entries, list):
+        for entry in plugin_entries:
+            if not isinstance(entry, dict):
+                continue
+            relative = _safe_plugin_path(entry.get("path"))
+            source = root / "plugins" / relative
+            if not source.is_file():
+                raise BackupError(f"备份缺少插件数据库：{relative}")
+            target = plugins / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temporary = target.with_name(target.name + ".restore.tmp")
+            try:
+                shutil.copy2(source, temporary)
+                os.replace(temporary, target)
+            finally:
+                temporary.unlink(missing_ok=True)
+            for suffix in ("-wal", "-shm", "-journal"):
+                target.with_name(target.name + suffix).unlink(missing_ok=True)
+            plugins_restored = True
 
     return RestoreResult(
         path=root,
@@ -407,6 +498,7 @@ def restore_backup(
         files_restored=files_restored,
         history_restored=history_restored,
         vectors_restored=vectors_restored,
+        plugins_restored=plugins_restored,
     )
 
 

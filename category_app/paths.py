@@ -30,6 +30,11 @@ def platform_data_home() -> Path:
     return root / "category"
 
 
+def plugin_data_root() -> Path:
+    """Directory holding plugins' private application data."""
+    return platform_data_home() / "plugins"
+
+
 def config_dir() -> Path:
     """XDG configuration directory."""
     base = os.environ.get("XDG_CONFIG_HOME")
