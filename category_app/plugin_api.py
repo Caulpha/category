@@ -18,7 +18,7 @@ from .commands import Command, CommandRegistry
 from . import diagnostics
 
 API_VERSION = 1
-API_REVISION = "1.3"
+API_REVISION = "1.4"
 
 
 @runtime_checkable
@@ -74,6 +74,20 @@ class PageHost(Protocol):
 
     def update_plugin_settings(self, name: str, values: dict[str, object]) -> None:
         """Merge *values* into this plugin's settings and persist them."""
+        ...
+
+    @property
+    def theme(self) -> str:
+        """The concrete theme in force, either ``light`` or ``dark``."""
+        ...
+
+    def theme_tokens(self) -> dict[str, str]:
+        """Return the current colour tokens for plugin styles.
+
+        Keys use the shared semantic names (``paper``, ``surface``, ``ink``,
+        ``accent``, ``gold``, ...); page styles should prefer these over
+        hard-coded colours so the plugin follows the application theme.
+        """
         ...
 
 

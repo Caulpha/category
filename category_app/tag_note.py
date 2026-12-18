@@ -31,7 +31,7 @@ from . import diagnostics
 CSS = """
 .tag-note-frame { border: 1px solid alpha(currentColor, 0.18); border-radius: 7px; }
 .tag-note-source { font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; }
-.tag-note-preview { background: #ffffff; border-top: 1px solid alpha(currentColor, 0.12); }
+.tag-note-preview { background: transparent; border-top: 1px solid alpha(currentColor, 0.12); }
 .tag-note-hint { font-size: 0.82em; opacity: 0.65; }
 """
 
@@ -46,12 +46,14 @@ class TagNoteEditor(Gtk.Box):
         file_refs: Callable[[str], dict[int, tuple[str, str, int]]] | None = None,
         open_file: Callable[[int], None] | None = None,
         font_size: int | None = None,
+        theme_mode: Callable[[], str] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.submit = submit
         self.file_refs = file_refs
         self.open_file = open_file
         self._font_size = font_size
+        self._theme_mode = theme_mode
         self._timer: int | None = None
         self._height_timer: int | None = None
         self._webview_cleaned = False
@@ -202,7 +204,10 @@ class TagNoteEditor(Gtk.Box):
         text = self.get_text()
         refs = self.file_refs(text) if self.file_refs is not None else None
         html = markdown_render.render_document(
-            text, file_refs=refs, font_size=self._font_size
+            text,
+            file_refs=refs,
+            font_size=self._font_size,
+            theme_mode=self._theme_mode() if self._theme_mode is not None else None,
         )
         # `content-visibility: auto` keeps large documents cheap, but makes
         # scrollHeight unreliable while off-screen blocks are skipped.  The
@@ -225,6 +230,10 @@ class TagNoteEditor(Gtk.Box):
                 GLib.source_remove(timer)
                 setattr(self, name, None)
         dispose_webview(self.preview)
+
+    def apply_preview_theme(self) -> None:
+        if not self._webview_cleaned:
+            self._render_preview()
 
     def apply_preview_font_size(self, font_size: int | None = None) -> None:
         if self._webview_cleaned:

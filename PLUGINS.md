@@ -1,6 +1,6 @@
 # Category 插件 API
 
-Category 的插件接口从 **API_VERSION 1** 开始，当前修订为 **API_REVISION 1.3**；1.1 只增加可选能力和生命周期钩子，1.2 增加插件设置、Notes 生成与 `.multae` 工具栏动作，1.3 增加页面内嵌 `.multae` 编辑器和页面文档保存/关闭接入，不破坏旧插件。目标不是让插件直接操作 GTK 窗口，而是给插件一组稳定的“意图”接口：打开文件、打开标签、刷新、提示。这样主窗口以后继续拆分或改版时，插件不需要跟着重写。
+Category 的插件接口从 **API_VERSION 1** 开始，当前修订为 **API_REVISION 1.4**；1.1 只增加可选能力和生命周期钩子，1.2 增加插件设置、Notes 生成与 `.multae` 工具栏动作，1.3 增加页面内嵌 `.multae` 编辑器和页面文档保存/关闭接入，1.4 增加主题查询、共享语义颜色 token 和页面主题刷新，不破坏旧插件。目标不是让插件直接操作 GTK 窗口，而是给插件一组稳定的“意图”接口：打开文件、打开标签、刷新、提示。这样主窗口以后继续拆分或改版时，插件不需要跟着重写。
 
 ## 插件如何被发现
 
@@ -108,6 +108,10 @@ class PageHost(Protocol):
     def plugin_settings(self, name: str) -> dict[str, object]: ...
     def update_plugin_settings(self, name: str, values: dict[str, object]) -> None: ...
 
+    @property
+    def theme(self) -> str: ...
+    def theme_tokens(self) -> dict[str, str]: ...
+
 class Host(PageHost, Protocol):
     def open_page(self, page_id: str) -> None: ...
     def list_files(self) -> list[dict[str, object]]: ...
@@ -118,6 +122,12 @@ class Host(PageHost, Protocol):
 ```
 
 `list_tags()` / `list_files()` 是只读快照，返回数据库行的普通字典；插件用它发现 `tag_id` / `file_id`，再调用 `open_tag` / `open_file`。不要缓存这些行，数据可能在两次调用之间变化。
+
+### 主题与共享颜色
+
+`host.theme` 返回当前实际生效的主题（`light` 或 `dark`；配置为“跟随系统”时已解析）；`host.theme_tokens()` 返回语义颜色字典，键包括 `paper`、`surface`、`surface_muted`、`ink`、`ink_soft`、`muted`、`line`、`accent`、`accent_soft`、`on_accent`、`gold`、`gold_soft`、`danger` 等。插件样式应读取这些 token，而不是写死颜色，这样系统明暗切换时仍能跟随应用。
+
+插件页面控件可以实现一个可选的 `apply_theme()` 方法。主题变化（包括“跟随系统”检测到桌面配色变化）时，Category 会调用已打开页面的 `apply_theme()`；页面应在其中用 `context.host.theme` / `theme_tokens()` 重新生成并加载 CSS provider。之后 `context.host.embed_multae()` 内嵌的预览会自动跟随主题，无需插件另写一套 Markdown 样式。新建页面时直接使用当前的 `host.theme` 和 token 即可。内置 Diem 与 per 插件都采用这一约定。
 
 ### 在页面内嵌入 `.multae` 编辑器
 

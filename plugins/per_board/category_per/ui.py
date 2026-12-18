@@ -8,7 +8,9 @@ while inheriting Category's global font provider through ordinary widgets.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
+from string import Template
 from typing import Any, Callable
 
 import gi
@@ -89,20 +91,74 @@ _CSS = """
 .per-error { color: #a33; }
 """
 
+_COLOR_TOKENS = {
+    "#fbfbf9": "paper",
+    "#1c1c1a": "ink",
+    "#ffffff": "surface",
+    "#e2e2dc": "line",
+    "#8a8a83": "muted",
+    "#eef4f0": "accent_soft",
+    "#2f6f4f": "accent",
+    "#d7e6dd": "line_strong",
+    "#a33": "danger",
+    "#fcfcfa": "surface_muted",
+    "#fafaf7": "surface_muted",
+    "#f1f1ec": "surface_muted",
+    "#fffaf0": "gold_soft",
+    "#9a9a92": "muted",
+    "#b5b5ad": "muted",
+    "#7aa38d": "accent",
+}
+
+_FALLBACK_TOKENS = {
+    "paper": "#f5f1e8",
+    "surface": "#fffdf8",
+    "surface_muted": "#faf7ef",
+    "ink": "#20302d",
+    "ink_soft": "#40504b",
+    "muted": "#74807a",
+    "line": "#ddd5c5",
+    "line_strong": "#c8beab",
+    "accent_soft": "#dcece7",
+    "accent": "#235e57",
+    "on_accent": "#fffdf8",
+    "gold_soft": "#f4e8cc",
+    "danger": "#a63e2f",
+}
+
+_TEMPLATE_TEXT = _CSS
+for _color, _token in _COLOR_TOKENS.items():
+    _TEMPLATE_TEXT = _TEMPLATE_TEXT.replace(_color, "${" + _token + "}")
+_CSS_TEMPLATE = Template(_TEMPLATE_TEXT)
+
 _css_provider: Gtk.CssProvider | None = None
+_css_signature: str | None = None
 
 
-def _ensure_css() -> None:
-    global _css_provider
-    if _css_provider is not None:
+def _ensure_css(
+    tokens: Mapping[str, str] | None = None,
+    mode: str = "light",
+) -> None:
+    """Install or refresh the shared per stylesheet for the current palette."""
+
+    global _css_provider, _css_signature
+    values = dict(_FALLBACK_TOKENS)
+    values.update(tokens or {})
+    values.setdefault("mode", mode)
+    css = _CSS_TEMPLATE.substitute(values)
+    if _css_provider is not None and _css_signature == css:
         return
     display = Gdk.Display.get_default()
     if display is None:
         return
-    provider = Gtk.CssProvider()
-    provider.load_from_data(_CSS, -1)
-    Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    _css_provider = provider
+    if _css_provider is None:
+        provider = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(
+            display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+        _css_provider = provider
+    _css_provider.load_from_string(css)
+    _css_signature = css
 
 
 def _clear(container: Gtk.Widget) -> None:
@@ -186,10 +242,28 @@ class PerPage(Gtk.Box):
         self.drag_id: str | None = None
         self._message_timeout = 0
         self._dialogs: list[Gtk.Window] = []
-        _ensure_css()
+        self._refresh_theme_css()
         self._build_ui()
         self._load()
         self._install_shortcuts()
+
+    def _theme_name(self) -> str:
+        return str(getattr(self.host, "theme", "light"))
+
+    def _theme_tokens(self) -> dict[str, str]:
+        getter = getattr(self.host, "theme_tokens", None)
+        if callable(getter):
+            try:
+                return dict(getter())
+            except Exception:
+                return {}
+        return {}
+
+    def _refresh_theme_css(self) -> None:
+        _ensure_css(self._theme_tokens(), self._theme_name())
+
+    def apply_theme(self) -> None:
+        self._refresh_theme_css()
 
     def _install_shortcuts(self) -> None:
         controller = Gtk.EventControllerKey()

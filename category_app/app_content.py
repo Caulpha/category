@@ -21,15 +21,32 @@ class ContentActionsMixin:
     """Content-page and reference actions for :class:`category_app.app.Window`."""
 
     def _show_blank(self) -> None:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.set_valign(Gtk.Align.CENTER)
         box.set_halign(Gtk.Align.CENTER)
-        title = Gtk.Label(label="空白")
-        title.add_css_class("title-2")
-        hint = Gtk.Label(label="从左侧选择一个目录或文件")
-        hint.add_css_class("dim-label")
+        box.add_css_class("empty-state")
+        icon = Gtk.Image.new_from_icon_name("folder-symbolic")
+        icon.set_pixel_size(34)
+        icon.add_css_class("empty-state-icon")
+        box.append(icon)
+        title = Gtk.Label(label="还没有打开内容")
+        title.add_css_class("empty-state-title")
         box.append(title)
+        hint = Gtk.Label(label="从左侧选择目录或文件，或直接新建一篇内容。")
+        hint.add_css_class("empty-state-hint")
+        hint.set_wrap(True)
+        hint.set_max_width_chars(38)
         box.append(hint)
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        actions.set_halign(Gtk.Align.CENTER)
+        new_file = Gtk.Button(label="新建文件")
+        new_file.add_css_class("suggested-action")
+        new_file.connect("clicked", lambda _b: self._new_file())
+        add_dir = Gtk.Button(label="添加目录…")
+        add_dir.connect("clicked", lambda _b: self._add_dir())
+        actions.append(new_file)
+        actions.append(add_dir)
+        box.append(actions)
         self.stack.add_named(box, "blank")
         self.stack.set_visible_child_name("blank")
 
@@ -178,6 +195,7 @@ class ContentActionsMixin:
             self.file_refs_for_text,
             lambda file_id: self._open_file(file_id),
             font_size=self.config.font_size,
+            theme_mode=lambda: self.resolved_theme,
         )
         self._tag_note_editors.append(weakref.ref(widget))
         return widget

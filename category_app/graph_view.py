@@ -31,7 +31,7 @@ gi.require_version("WebKit", "6.0")
 from gi.repository import Gdk, GLib, Gtk, Pango, WebKit  # noqa: E402
 
 from . import db, service  # noqa: E402
-from . import diagnostics, graph_layout  # noqa: E402
+from . import diagnostics, graph_layout, theme  # noqa: E402
 from .webview_lifecycle import dispose_webview  # noqa: E402
 
 _NODE_RADIUS = 6.0
@@ -125,6 +125,9 @@ class GraphView(Gtk.Box):
         self.set_vexpand(True)
         self._on_activate = on_activate
         self._config = config
+        self._theme_mode = theme.resolve_mode(
+            getattr(config, "theme", theme.THEME_DEFAULT)
+        )
         self._kind: str | None = None
         self._entity_id: int | None = None
         self._root_source: str | None = None
@@ -197,6 +200,16 @@ class GraphView(Gtk.Box):
     # -- public API ----------------------------------------------------
     def cleanup_webviews(self) -> None:
         dispose_webview(self._webview)
+
+    def apply_theme(self) -> None:
+        """Re-render the graph page after the light/dark palette changed."""
+        config = getattr(self, "_config", None)
+        mode = theme.resolve_mode(getattr(config, "theme", theme.THEME_DEFAULT))
+        if mode == getattr(self, "_theme_mode", None):
+            return
+        self._theme_mode = mode
+        self._rendered_key = None
+        self._render()
 
     def _camera_scope_key(self) -> str:
         return "|".join(
@@ -701,6 +714,7 @@ class GraphView(Gtk.Box):
             tuple((edge.src, edge.dst, edge.label, edge.info) for edge in self._edges),
             self._show_edge_info,
             tuple((group.color, group.edges) for group in self._highlight_groups),
+            getattr(self, "_theme_mode", theme.THEME_LIGHT),
         )
 
     def _render(self) -> None:
@@ -732,7 +746,7 @@ class GraphView(Gtk.Box):
             "<defs><marker id=\"arrow\" viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" "
             f"markerWidth=\"{_ARROW_MARKER_SIZE:g}\" markerHeight=\"{_ARROW_MARKER_SIZE:g}\" "
             "markerUnits=\"userSpaceOnUse\" orient=\"auto-start-reverse\">"
-            '<path d="M 0 0 L 10 5 L 0 10 z" fill="#8a8a8a"/></marker></defs>',
+            '<path d="M 0 0 L 10 5 L 0 10 z" fill="var(--cat-line-strong)"/></marker></defs>',
             '<g id="world">',
         ]
         pair_count: dict[tuple[str, str], int] = {}
@@ -1106,79 +1120,83 @@ class GraphView(Gtk.Box):
         show_zoom: bool = False,
         body_class: str = "",
     ) -> str:
+        mode = getattr(self, "_theme_mode", None) or theme.THEME_LIGHT
+        tokens = theme.web_tokens(mode)
         zoom = (
             "#viewport{position:relative;width:100vw;height:100vh;overflow:hidden;cursor:grab;"
             "touch-action:none;user-select:none;}"
             "#viewport.dragging{cursor:grabbing;}"
             "svg{display:block;width:100%;height:100%;text-rendering:geometricPrecision;}"
             ".zoom-controls{position:fixed;right:6px;top:6px;display:flex;align-items:center;"
-            "gap:2px;z-index:10;background:rgba(255,255,255,.86);border-radius:6px;"
-            "padding:2px;box-shadow:0 1px 3px rgba(0,0,0,.18);}"
-            ".zoom-controls button{border:0;background:transparent;color:#333;"
+            "gap:2px;z-index:10;background:rgba(var(--cat-paper-rgb),.92);border-radius:6px;"
+            "padding:2px;box-shadow:0 1px 3px var(--cat-shadow);}"
+            ".zoom-controls button{border:0;background:transparent;color:var(--cat-ink-soft);"
             "font-size:13px;line-height:1;padding:4px 6px;border-radius:4px;cursor:pointer;}"
-            ".zoom-controls button:hover{background:rgba(0,0,0,.08);}"
-            "#zoom-value{font-size:9px;color:#666;min-width:30px;text-align:center;}"
+            ".zoom-controls button:hover{background:rgba(var(--cat-ink-rgb),.08);}"
+            "#zoom-value{font-size:9px;color:var(--cat-muted);min-width:30px;text-align:center;}"
             if show_zoom
             else ""
         )
         return (
             "<!doctype html><html><head><meta charset='utf-8'>"
+            f"<style>:root{{color-scheme:{mode};}}</style>"
+            f"<style>{tokens}</style>"
             "<style>"
             "html,body{margin:0;padding:0;height:100%;background:transparent;overflow:hidden;"
-            "font-family:sans-serif;color:#1b1b1b;}"
+            "font-family:sans-serif;color:var(--cat-ink);}"
             "svg{display:block;width:100vw;height:100vh;"
             "text-rendering:geometricPrecision;shape-rendering:geometricPrecision;}"
-            ".edge-line{stroke:#8a8a8a;stroke-width:1.3;fill:none;"
+            ".edge-line{stroke:var(--cat-line-strong);stroke-width:1.3;fill:none;"
             "marker-end:url(#arrow);transition:opacity .12s;}"
             ".edge-hit{stroke:transparent;stroke-width:14;fill:none;cursor:pointer;}"
-            ".label-leader{stroke:rgba(80,80,80,.4);stroke-width:.9;"
+            ".label-leader{stroke:rgba(var(--cat-ink-rgb),.35);stroke-width:.9;"
             "stroke-dasharray:2 3;fill:none;pointer-events:none;}"
-            ".edge.hover .edge-line{stroke:#2170c9;stroke-width:2.4;}"
-            ".node .ball{fill:#f5f5f5;stroke:#8d8d8d;stroke-width:1.1;}"
+            ".edge.hover .edge-line{stroke:var(--cat-accent);stroke-width:2.4;}"
+            ".node .ball{fill:var(--cat-surface-muted);stroke:var(--cat-line-strong);stroke-width:1.1;}"
             ".node{cursor:pointer;transition:opacity .12s;}"
             ".node .hit{fill:transparent;stroke:none;}"
-            ".node:hover .ball{stroke:#2170c9;stroke-width:2.0;}"
-            ".node.tag .ball{fill:#edf7f0;stroke:#5a9a72;}"
-            ".node.center .ball{fill:#e4f6e8;stroke:#2f8f4e;stroke-width:1.6;}"
+            ".node:hover .ball{stroke:var(--cat-accent);stroke-width:2.0;}"
+            ".node.tag .ball{fill:var(--cat-accent-soft);stroke:var(--cat-accent);}"
+            ".node.center .ball{fill:var(--cat-accent-soft);stroke:var(--cat-accent);stroke-width:1.6;}"
             ".node.center .hit{fill:transparent;stroke:none;}"
             ".node.dim{opacity:.26;}"
-            ".node.dim text{fill:#9a9a9a;}"
+            ".node.dim text{fill:var(--cat-muted);}"
             ".edge{transition:opacity .12s;}"
             ".edge.hl{opacity:1;}"
             "body.has-highlight .edge:not(.hl){opacity:.14;}"
-            "body.has-highlight .edge:not(.hl) .edge-line{stroke:#c9c9c9;}"
-            f".node text{{font-size:{_LABEL_FONT_SIZE:g}px;fill:#333;"
+            "body.has-highlight .edge:not(.hl) .edge-line{stroke:var(--cat-line);}"
+            f".node text{{font-size:{_LABEL_FONT_SIZE:g}px;fill:var(--cat-ink);"
             "font-family:'Noto Sans','Noto Sans CJK SC',sans-serif;font-weight:500;"
             "letter-spacing:0;pointer-events:auto;}"
             f".node.center text{{font-size:{_LABEL_FONT_SIZE:g}px;font-weight:700;"
-            "fill:#1f6b3a;text-rendering:geometricPrecision;}"
-            ".node.group .ball{fill:#fff;stroke:#b07a2a;stroke-width:1.2;"
+            "fill:var(--cat-accent-strong);text-rendering:geometricPrecision;}"
+            ".node.group .ball{fill:var(--cat-surface);stroke:var(--cat-gold);stroke-width:1.2;"
             "stroke-dasharray:3 2;}"
-            ".node.group text{fill:#7a5518;font-weight:600;}"
+            ".node.group text{fill:var(--cat-gold);font-weight:600;}"
             ".count{display:none;pointer-events:none;}"
-            ".count rect{fill:rgba(255,255,255,.92);stroke:#5a9a72;stroke-width:1;}"
-            ".count text{fill:#2f6b49;font-size:10px;font-weight:600;"
+            ".count rect{fill:var(--cat-surface);stroke:var(--cat-accent);stroke-width:1;}"
+            ".count text{fill:var(--cat-accent-strong);font-size:10px;font-weight:600;"
             "font-family:'Noto Sans','Noto Sans CJK SC',sans-serif;}"
             "body.virtual-root.lod .count{display:inline;}"
             "body.virtual-root.lod #world .node.file,"
             "body.virtual-root.lod #world .edge.file-edge{display:none;}"
             ".empty{display:flex;align-items:center;justify-content:center;"
-            "height:100vh;color:#6b6b6b;font-size:12px;padding:8px;box-sizing:border-box;"
+            "height:100vh;color:var(--cat-muted);font-size:12px;padding:8px;box-sizing:border-box;"
             "text-align:center;}"
             ".tip{display:none;position:fixed;z-index:9;max-width:220px;"
-            "padding:6px 8px;border-radius:6px;background:rgba(24,24,24,.92);"
-            "color:#fff;font-size:11px;line-height:1.35;white-space:pre-line;"
+            "padding:6px 8px;border-radius:6px;background:var(--cat-tip-bg);"
+            "color:var(--cat-tip-ink);font-size:11px;line-height:1.35;white-space:pre-line;"
             "pointer-events:none;}"
-            ".node-menu{display:none;position:fixed;z-index:11;background:white;"
-            "border:1px solid rgba(0,0,0,.22);border-radius:6px;padding:3px;"
-            "box-shadow:0 3px 10px rgba(0,0,0,.22);}"
+            ".node-menu{display:none;position:fixed;z-index:11;background:var(--cat-surface);"
+            "border:1px solid var(--cat-line-strong);border-radius:6px;padding:3px;"
+            "box-shadow:0 3px 10px var(--cat-shadow);}"
             ".node-menu button{display:block;width:100%;border:0;background:transparent;"
-            "color:#1b1b1b;font-size:12px;padding:6px 10px;border-radius:4px;"
+            "color:var(--cat-ink);font-size:12px;padding:6px 10px;border-radius:4px;"
             "cursor:pointer;white-space:nowrap;text-align:left;}"
-            ".node-menu button:hover{background:rgba(0,0,0,.08);}"
+            ".node-menu button:hover{background:rgba(var(--cat-ink-rgb),.08);}"
             ".node-menu button[data-action=clear],"
             ".node-menu button[data-action=unhighlight-out]{"
-            "border-top:1px solid rgba(0,0,0,.12);margin-top:2px;}"
+            "border-top:1px solid rgba(var(--cat-ink-rgb),.12);margin-top:2px;}"
             + zoom
             + "</style></head><body"
             + (f" class='{body_class}'" if body_class else "")

@@ -28,7 +28,7 @@ from . import (  # noqa: E402
     service,
 )
 from .search_model import SearchTree  # noqa: E402
-from . import diagnostics, editor_input
+from . import diagnostics, editor_input, theme
 
 _DEFAULT_GRAPH_HIGHLIGHT = "#8b5cf6"
 _GRAPH_COLOR_PALETTE = ("#8b5cf6", "#0891b2", "#ea580c", "#16a34a", "#db2777")
@@ -90,6 +90,45 @@ class SettingsPageMixin:
         box.set_margin_start(14); box.set_margin_end(14)
         box.set_hexpand(True)
         box.set_valign(Gtk.Align.START)
+
+        appearance_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        appearance_box.set_margin_top(6)
+        theme_buttons: dict[str, Gtk.ToggleButton] = {}
+        theme_choices = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        theme_choices.add_css_class("appearance-choice-row")
+        theme_choices.set_homogeneous(True)
+        first_theme_button: Gtk.ToggleButton | None = None
+        for mode in theme.THEME_MODES:
+            button = Gtk.ToggleButton(label=theme.THEME_LABELS[mode])
+            button.set_tooltip_text(f"界面主题：{theme.THEME_LABELS[mode]}")
+            if first_theme_button is None:
+                first_theme_button = button
+            else:
+                button.set_group(first_theme_button)
+            button.set_active(draft.theme == mode)
+            theme_buttons[mode] = button
+            theme_choices.append(button)
+        theme_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        theme_row.append(Gtk.Label(label="主题", xalign=0))
+        theme_row.append(theme_choices)
+        appearance_box.append(theme_row)
+        appearance_hint = Gtk.Label(
+            label="跟随系统时读取桌面偏好；保存后立即切换界面、预览与插件。",
+            xalign=0,
+        )
+        appearance_hint.set_tooltip_text(
+            "跟随系统会读取桌面当前的明暗偏好；保存后立即切换主界面、"
+            "预览、关系图与插件。"
+        )
+        appearance_hint.add_css_class("dim-label")
+        appearance_hint.add_css_class("settings-hint")
+        appearance_box.append(appearance_hint)
+
+        def selected_theme_mode() -> str:
+            for mode, button in theme_buttons.items():
+                if button.get_active():
+                    return mode
+            return draft.theme
 
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         row.append(Gtk.Label(label="语义搜索 top k", xalign=0))
@@ -847,6 +886,7 @@ class SettingsPageMixin:
             draft.vim_clipboard = clipboard_switch.get_active()
             draft.new_file_format = format_entry.get_text()
             draft.font_size = int(font_spin.get_value())
+            draft.theme = selected_theme_mode()
             draft.mask_default_enabled = mask_default_switch.get_active()
             draft.mask_color = self._graph_color_hex(mask_color_button.get_rgba())
             selected_mode = int(mask_mode.get_selected())
@@ -904,6 +944,7 @@ class SettingsPageMixin:
                     if callable(apply_assist):
                         apply_assist()
             self._apply_font_size()
+            self._apply_theme()
             self.semantic_state.backoff_until = 0.0
             self.semantic_state.last_error = ""
             self._refresh_semantic_state()
@@ -949,11 +990,23 @@ class SettingsPageMixin:
                 segments[-1].append(child)
 
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        page.add_css_class("settings-page")
         page.set_margin_top(14); page.set_margin_bottom(14)
         page.set_margin_start(14); page.set_margin_end(14)
         page.set_hexpand(True)
         page.set_valign(Gtk.Align.START)
         page.append(actions)
+
+        def add_section(expander: Gtk.Expander) -> None:
+            card = Gtk.Box()
+            card.add_css_class("settings-card")
+            card.append(expander)
+            page.append(card)
+
+        appearance_expander = Gtk.Expander(label="外观")
+        appearance_expander.set_expanded(True)
+        appearance_expander.set_child(appearance_box)
+        add_section(appearance_expander)
         titles = ["语义搜索", "编辑器与历史", "关系图", "文件快捷打开", "打开方式（opener）"]
         for index, segment in enumerate(segments):
             title = titles[index] if index < len(titles) else "其他设置"
@@ -967,21 +1020,21 @@ class SettingsPageMixin:
                     continue
                 content.append(widget)
             expander.set_child(content)
-            page.append(expander)
+            add_section(expander)
         shortcut_expander = Gtk.Expander(label="快捷键")
         shortcut_expander.set_expanded(False)
         shortcut_expander.set_child(shortcut_box)
-        page.append(shortcut_expander)
+        add_section(shortcut_expander)
 
         backup_expander = Gtk.Expander(label="本地备份")
         backup_expander.set_expanded(False)
         backup_expander.set_child(self._build_local_backup_settings())
-        page.append(backup_expander)
+        add_section(backup_expander)
 
         danger_expander = Gtk.Expander(label="危险操作")
         danger_expander.set_expanded(False)
         danger_expander.set_child(self._build_danger_settings())
-        page.append(danger_expander)
+        add_section(danger_expander)
         return page
 
     def _build_local_backup_settings(self) -> Gtk.Widget:

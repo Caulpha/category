@@ -31,7 +31,7 @@ gi.require_version("Soup", "3.0")
 gi.require_version("WebKit", "6.0")
 from gi.repository import Gio, GLib, Gtk, Pango, Soup, WebKit  # noqa: E402
 
-from . import __version__, accounts, db, diagnostics, operations, service, web_reader  # noqa: E402
+from . import __version__, accounts, db, diagnostics, operations, service, theme, web_reader  # noqa: E402
 from .migrate import apply_migrations  # noqa: E402
 from .webview_lifecycle import cleanup_widget_tree  # noqa: E402
 
@@ -178,11 +178,13 @@ class LocalReaderServer:
         port: int = 0,
         reader: web_reader.WebReader | None = None,
         static_root: str | Path | None = None,
+        theme_mode: Any = theme.THEME_DEFAULT,
     ) -> None:
         self.host = host
         self.port = port
         self.reader = reader
         self.static_root = static_root
+        self.theme_mode = theme_mode
         self.base_url = ""
         self._server: web_reader.ReaderHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -195,6 +197,7 @@ class LocalReaderServer:
             self.port,
             reader=self.reader,
             static_root=self.static_root,
+            theme_mode=self.theme_mode,
         )
         thread = threading.Thread(
             target=server.serve_forever,
@@ -236,8 +239,9 @@ class DesktopBackend:
         open_session: Any | None = None,
         close_session: Any | None = None,
         ensure_dirs: Any | None = None,
+        theme_mode: Any = theme.THEME_DEFAULT,
     ) -> None:
-        self._server = server if server is not None else LocalReaderServer()
+        self._server = server if server is not None else LocalReaderServer(theme_mode=theme_mode)
         self._connect = connect or db.connect
         self._migrate = migrate or apply_migrations
         self._open_session = open_session or operations.create_owner_session
@@ -573,7 +577,7 @@ class ShellApplication(Gtk.Application):
         if self._error_window is not None:
             self._error_window.present()
             return
-        backend = DesktopBackend()
+        backend = DesktopBackend(theme_mode=theme.configured_mode)
         window: ShellWindow | None = None
         try:
             base_url, token = backend.start()

@@ -1464,7 +1464,7 @@ class MultaeView(
     def _render_text(self, text: str | None = None) -> str:
         if text is None:
             if self._source_buffer is None:
-                return render_document("")
+                return render_document("", theme_mode=getattr(self.app, "resolved_theme", "light"))
             text = self._source_buffer.get_text(
                 self._source_buffer.get_start_iter(),
                 self._source_buffer.get_end_iter(),
@@ -1481,7 +1481,7 @@ class MultaeView(
             body_cache=self._body_cache,
             cache_context=self._pool_signature(),
             pending_media=self._pending_proxy_ids(),
-            font_size=self.app.config.font_size,
+            font_size=self.app.config.font_size, theme_mode=getattr(self.app, "resolved_theme", "light"),
         )
 
     def _render_body_text(self, text: str) -> str:

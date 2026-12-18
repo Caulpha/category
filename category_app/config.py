@@ -34,6 +34,7 @@ from .mask import (
     normalize_mask_window,
 )
 from .paths import config_dir
+from .theme import THEME_DEFAULT, normalize_mode as normalize_theme_mode
 
 TOP_K_MIN = 5
 TOP_K_MAX = 30
@@ -153,7 +154,12 @@ def _defaults() -> dict[str, Any]:
             "highlight_colors": ["#8b5cf6"],
         },
         "search_trees": [],
-        "ui": {"width": 1200, "height": 800, "font_size": FONT_SIZE_DEFAULT},
+        "ui": {
+            "width": 1200,
+            "height": 800,
+            "font_size": FONT_SIZE_DEFAULT,
+            "theme": THEME_DEFAULT,
+        },
     }
 
 
@@ -576,6 +582,7 @@ class Config:
         ui["font_size"] = _clamp_int(
             ui.get("font_size"), FONT_SIZE_MIN, FONT_SIZE_MAX, FONT_SIZE_DEFAULT
         )
+        ui["theme"] = normalize_theme_mode(ui.get("theme"))
 
     # -- 最近打开 -----------------------------------------------------
     def remember_recent_file(
@@ -833,6 +840,15 @@ class Config:
         self.data.setdefault("ui", {})["font_size"] = _clamp_int(
             value, FONT_SIZE_MIN, FONT_SIZE_MAX, FONT_SIZE_DEFAULT
         )
+
+    @property
+    def theme(self) -> str:
+        """界面主题：system、light 或 dark。"""
+        return normalize_theme_mode(self.data.get("ui", {}).get("theme"))
+
+    @theme.setter
+    def theme(self, value: str) -> None:
+        self.data.setdefault("ui", {})["theme"] = normalize_theme_mode(value)
 
     # -- opener -------------------------------------------------------
     def opener_keys(self) -> list[str]:

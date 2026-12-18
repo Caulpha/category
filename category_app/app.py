@@ -32,6 +32,7 @@ from . import config as cfg  # noqa: E402
 from . import diagnostics  # noqa: E402
 from .app_selftest import AppSelfTestMixin  # noqa: E402
 from .app_commands import CommandsMixin  # noqa: E402
+from .app_theme import ThemeMixin  # noqa: E402
 from .app_content import ContentActionsMixin  # noqa: E402
 from .app_host import WindowHost  # noqa: E402,F401
 from .app_detail import DetailSectionsMixin  # noqa: E402
@@ -69,6 +70,7 @@ APP_ID = os.environ.get("CATEGORY_GUI_APP_ID", "local.category.dev")
 class Window(
     ContentActionsMixin,
     CommandsMixin,
+    ThemeMixin,
     PluginPagesMixin,
     DetailSectionsMixin,
     ShellMixin,
@@ -105,57 +107,9 @@ class Window(
         self._plugin_manager = PluginManager(self._commands)
         self._plugins_loaded = False
 
-        provider = Gtk.CssProvider()
-        provider.load_from_string(
-            ".chip { border-radius: 999px; padding: 2px 10px; min-height: 22px; background-color: alpha(currentColor, 0.08); border: 1px solid alpha(currentColor, 0.16); }\n"
-            ".tab-chip { border-radius: 8px; border: 1px solid alpha(currentColor, 0.16); background-color: alpha(currentColor, 0.05); padding: 0 2px; margin: 0 2px; }\n"
-            ".tab-chip-active { background-color: alpha(currentColor, 0.12); border-color: alpha(currentColor, 0.30); }\n"
-            ".tab-close { min-width: 16px; min-height: 16px; padding: 0; }\n"
-            ".right-tab { padding: 2px 8px; }\n"
-            "paned.tb-bar { border-bottom: 1px solid alpha(currentColor, 0.18); }\n"
-            ".candidate-list row { padding: 4px 8px; }\n"
-            ".candidate-scroller { border: 1px solid alpha(currentColor, 0.15); border-radius: 6px; background-color: alpha(currentColor, 0.03); }\n"
-            ".position-btn { min-height: 22px; padding: 1px 8px; }\n"
-            ".position-compact { min-height: 20px; padding: 1px 5px; font-size: 0.86em; }\n"
-            ".position-sep { opacity: 0.65; }\n"
-            "button.position-btn:checked { background-image: none; background-color: #3584e4; color: #ffffff; }\n"
-            "paned.tb-bar > separator { min-width: 1px; min-height: 1px; padding: 0; border: 0; margin: 0; background-color: alpha(currentColor, 0.18); }\n"
-            ".semantic-star { font-size: 1.25em; min-width: 26px; padding: 0 4px; }\n"
-            ".status-label { font-size: 0.98em; font-weight: 700; }\n"
-            ".self-ref { font-weight: 700; color: #3584e4; }\n"
-            ".jump-target { font-weight: 700; }\n"
-            ".triple-frame { border: 1px solid alpha(currentColor, 0.22); border-radius: 10px; padding: 2px 3px; }\n"
-            ".triple-frame entry { border: none; box-shadow: none; background: transparent; }\n"
-            "row.kb-tag-hit { background-color: #dbe9fb; color: #000000; }\n"
-            "row.kb-tag-hit:selected { background-color: #cfe1fa; color: #000000; }\n"
-            ".repeat-folder-mask { background-color: @theme_bg_color; }\n"
-            "row.kb-tag-hit .repeat-folder-mask { background-color: #dbe9fb; }\n"
-            "row.kb-tag-hit:selected .repeat-folder-mask { background-color: #cfe1fa; }\n"
-            "row.kb-tag-hit label, row.kb-tag-hit image, row.kb-tag-hit:selected label, row.kb-tag-hit:selected image { color: #000000; }\n"
-            ".match-badge { font-size: 0.82em; padding: 0 5px; border-radius: 4px; background-color: alpha(currentColor, 0.10); }\n"
-            ".opener-rank { font-size: 0.82em; padding: 1px 6px; border-radius: 6px; border: 1px solid alpha(currentColor, 0.25); background-color: alpha(currentColor, 0.06); }\n"
-            ".opener-row { padding: 2px 4px; border-radius: 5px; }\n"
-            ".opener-row:hover { background-color: alpha(currentColor, 0.06); }\n"
-            ".opener-add { min-height: 22px; padding: 0; }\n"
-            ".batch-row { padding: 3px 8px; border-radius: 6px; }\n"
-            ".batch-row:checked { background-image: none; background-color: alpha(#3584e4, 0.28); }\n"
-            ".chip.batch-selected { background-image: none; background-color: alpha(#3584e4, 0.28); }\n"
-            "popover.app-menu { background-color: @theme_bg_color; color: @theme_fg_color; }\n"
-            "popover.app-menu button { color: @theme_fg_color; }\n"
-            "popover.app-menu button:hover { color: @theme_fg_color; }"
-        )
-        display = Gdk.Display.get_default()
-        self._font_provider = Gtk.CssProvider()
-        if display is not None:
-            Gtk.StyleContext.add_provider_for_display(
-                display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-            )
-            Gtk.StyleContext.add_provider_for_display(
-                display,
-                self._font_provider,
-                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
-            )
+        self._setup_theme_providers()
         self._apply_font_size()
+        self._apply_theme()
         self._build_titlebar()
         self._build_body()
         self._register_commands()

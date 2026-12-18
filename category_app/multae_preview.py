@@ -205,6 +205,27 @@ class MultaePreview:
             except Exception as exc:
                 diagnostics.report_exception("MultaePreview.apply_font_size", exc, level="debug")
 
+    def reload_page(self) -> None:
+        """Re-render the current page with the same text (e.g. after theme change)."""
+        target = self.pending or self.webview
+        if target is None:
+            return
+        self._cancel_timer()
+        self.ready = False
+        if self.pending is not None:
+            old_pending = self.pending
+            self.pending = None
+            self._discard_view(old_pending)
+        replacement = self._make_webview()
+        replacement.set_opacity(0.0)
+        replacement.set_can_target(False)
+        self.generation += 1
+        generation = self.generation
+        self.pending = replacement
+        self.container.add_overlay(replacement)
+        replacement.connect("load-changed", self._on_load_changed, generation)
+        GLib.idle_add(self._load_html)
+
     def jump_to_heading(self, index: int, title: str) -> bool:
         if not self.ready or self.webview is None:
             return False

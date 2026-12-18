@@ -21,7 +21,7 @@ gi.require_version("GtkSource", "5")
 gi.require_version("WebKit", "6.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource, WebKit  # noqa: E402
 
-from . import markdown_render, vim  # noqa: E402
+from . import markdown_render, theme, vim  # noqa: E402
 from .editor_assist import EditorAssist  # noqa: E402
 from .webview_lifecycle import dispose_webview  # noqa: E402
 from . import diagnostics
@@ -116,12 +116,7 @@ class CarpeEditor(Gtk.Box):
         language = manager.get_language("markdown") if manager else None
         if language is not None:
             self.buffer.set_language(language)
-        scheme_manager = GtkSource.StyleSchemeManager.get_default()
-        scheme = scheme_manager.get_scheme("Adwaita") if scheme_manager else None
-        if scheme is None and scheme_manager is not None:
-            scheme = scheme_manager.get_scheme("classic")
-        if scheme is not None:
-            self.buffer.set_style_scheme(scheme)
+        self._apply_source_scheme()
         self.buffer.set_text(self._saved_text)
         self.buffer.set_modified(False)
         self._refresh_special_tokens()
@@ -491,7 +486,10 @@ class CarpeEditor(Gtk.Box):
                 text, exclude_file_id=self._file_id
             )
             html = markdown_render.render_document(
-                text, file_refs=refs, font_size=self.app.config.font_size
+                text,
+                file_refs=refs,
+                font_size=self.app.config.font_size,
+                theme_mode=getattr(self.app, "resolved_theme", "light"),
             )
         except Exception as exc:
             self.preview.load_html(f"<pre>预览失败：{exc}</pre>", None)
@@ -509,6 +507,24 @@ class CarpeEditor(Gtk.Box):
                 GLib.source_remove(timer)
                 setattr(self, name, None)
         dispose_webview(self.preview)
+
+    def _apply_source_scheme(self) -> None:
+        """Match the source view to the resolved light/dark theme."""
+        buffer = getattr(self, "buffer", None)
+        manager = GtkSource.StyleSchemeManager.get_default()
+        if buffer is None or manager is None:
+            return
+        mode = getattr(self.app, "resolved_theme", theme.THEME_LIGHT)
+        for name in theme.source_style_scheme_names(mode):
+            scheme = manager.get_scheme(name)
+            if scheme is not None:
+                buffer.set_style_scheme(scheme)
+                return
+
+    def apply_preview_theme(self) -> None:
+        """Reload source colours and preview after a theme change."""
+        self._apply_source_scheme()
+        self._update_preview()
 
     def apply_preview_font_size(self, font_size: int | None = None) -> None:
         """Apply the configured size to an already-loaded Markdown preview."""

@@ -44,6 +44,26 @@ def test_new_file_format_and_font_size_are_normalized(tmp_path: Path) -> None:
     assert loaded.font_size == FONT_SIZE_MAX
 
 
+def test_theme_defaults_and_normalizes(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    config = Config(path)
+    assert config.theme == "system"
+
+    config.theme = "DARK"
+    assert config.theme == "dark"
+    config.theme = "sepia"
+    assert config.theme == "system"
+    config.theme = "light"
+    config.save()
+
+    loaded = Config(path)
+    assert loaded.theme == "light"
+
+    loaded.data["ui"]["theme"] = "not-a-theme"
+    loaded.save()
+    assert Config(path).theme == "system"
+
+
 def test_invalid_new_file_format_falls_back_to_md(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     config = Config(path)

@@ -16,7 +16,7 @@ from pathlib import Path
 import multae
 import pytest
 
-from category_app import accounts, operations, text_edit, web_reader
+from category_app import accounts, operations, text_edit, theme, web_reader
 
 OWNER = accounts.Viewer(
     account_id=1,
@@ -946,7 +946,7 @@ def test_reader_shell_exposes_reading_progress_folder_and_search_shortcuts():
     assert "updateReadingProgress" in app
     assert ".folder-chip" in styles
     assert ".reader-frame.is-measured" in styles
-    assert "category-reader-v5" in worker
+    assert "category-reader-v6" in worker
 
 
 def test_reader_shell_exposes_owner_editor_controls():
@@ -1178,3 +1178,29 @@ def test_http_edit_accepts_a_body_larger_than_the_regular_json_limit(
     assert seen["content"] == content
     assert seen["base_sha256"] == "0" * 64
     assert seen["viewer"] == OWNER
+
+
+
+def test_page_theme_stamps_html_and_browser_color() -> None:
+    document = (
+        '<html lang="zh"><head>'
+        '<meta name="theme-color" content="#235e57"></head></html>'
+    )
+    light = web_reader._apply_page_theme(document, "light")
+    dark = web_reader._apply_page_theme(document, "dark")
+
+    assert 'data-theme="light"' in light
+    assert f'content="{theme.LIGHT["accent"]}"' in light
+    assert 'data-theme="dark"' in dark
+    assert f'content="{theme.DARK["paper"]}"' in dark
+
+
+def test_reader_theme_mode_accepts_a_callable() -> None:
+    current = {"mode": "light"}
+    reader = web_reader.WebReader(
+        connect=_connect, theme_mode=lambda: current["mode"]
+    )
+
+    assert reader.theme_mode() == "light"
+    current["mode"] = "dark"
+    assert reader.theme_mode() == "dark"

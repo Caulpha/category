@@ -6,6 +6,7 @@ import base64
 import html
 import re
 from pathlib import Path
+from string import Template
 from typing import Any, Mapping
 
 from markdown_it import MarkdownIt
@@ -24,6 +25,7 @@ except Exception:  # pragma: no cover - Pygments 缺失时退化为纯文本
 VENDOR = Path(__file__).resolve().parent / "vendor" / "katex"
 _ASSET_CACHE: dict[str, str] = {}
 
+from . import theme as _theme
 from .config import FONT_SIZE_MAX, FONT_SIZE_MIN
 from .special_tokens import EMBED_RE as _EMBED_RE
 from .special_tokens import FILE_REF_RE as _FILE_REF_RE
@@ -80,10 +82,11 @@ def _restore_math(body: str, maths: list[tuple[str, bool]]) -> str:
     return _MATH_TOKEN_RE.sub(repl, body)
 
 
-def _pygments_css() -> str:
+def _pygments_css(mode: str = _theme.THEME_LIGHT) -> str:
     if HtmlFormatter is None:
         return ""
-    return HtmlFormatter(style="default").get_style_defs(".code-block")
+    style = "monokai" if mode == _theme.THEME_DARK else "default"
+    return HtmlFormatter(style=style).get_style_defs(".code-block")
 
 
 def _fence(tokens: list[Any], idx: int, options: dict[str, Any], env: Any) -> str:
@@ -897,6 +900,65 @@ div.category-pos-target { display: inline-block; max-width: 100%; }
 .category-pos-nav button:disabled { opacity: .35; cursor: default; }
 """
 
+# Appended after the legacy light rules above so the preview picks up the
+# active palette without having to rewrite every historic declaration.  The
+# ordering matters: Pygments' own colours are installed first, then this block
+# recolours the code surface while preserving its token colours.
+_PREVIEW_THEME_CSS = """
+:root { color-scheme: $mode; }
+$tokens
+html { background: var(--cat-surface); }
+body { color: var(--cat-ink); background: var(--cat-surface); }
+::selection { background: var(--cat-selection); color: var(--cat-ink); }
+h1 { border-bottom-color: var(--cat-line); }
+strong.category-strong { color: var(--cat-accent-strong); }
+strong.category-strong code { color: var(--cat-ink); background: var(--cat-code-bg); }
+strong.category-strong .math-inline,
+strong.category-strong .math-display { color: var(--cat-ink); }
+blockquote { color: var(--cat-ink-soft); border-left-color: var(--cat-line-strong); }
+code { background: var(--cat-code-bg); }
+pre { background: var(--cat-code-bg); }
+.code-block { background: var(--cat-code-bg); border-color: var(--cat-line); color: var(--cat-ink); }
+.copy-code { border-color: var(--cat-line-strong); background: var(--cat-surface); color: var(--cat-ink-soft); }
+.copy-code:hover { background: var(--cat-surface-muted); }
+.code-lang { color: var(--cat-muted); }
+th, td { border-color: var(--cat-line); }
+.multae-resize-handle { background: linear-gradient(135deg, transparent 45%, var(--cat-muted) 46%, var(--cat-muted) 54%, transparent 55%); }
+.multae-media-tools { background: var(--cat-surface); border: 1px solid var(--cat-line); }
+.multae-media-tools button { background: var(--cat-surface-muted); color: var(--cat-ink-soft); }
+.multae-media-tools button:hover { background: var(--cat-line); }
+.multae-drag-handle { color: var(--cat-muted); }
+.multae-embed-figure.over { outline-color: var(--cat-gold); }
+.multae-media-tools .multae-delete { color: var(--cat-danger); }
+.multae-video-shell.multae-video-pending { border-color: var(--cat-line-strong); background: var(--cat-code-bg); }
+.multae-video-pending .multae-video-poster { color: var(--cat-ink-soft); }
+.multae-pending-hint { color: var(--cat-muted); }
+.multae-pending-spinner { border-color: var(--cat-line-strong); border-top-color: var(--cat-ink-soft); }
+.multae-embed-file { background: var(--cat-code-bg); }
+.multae-embed-missing { color: var(--cat-danger); background: var(--cat-danger-soft); }
+a { color: var(--cat-accent-strong); }
+.category-file-card { border-color: var(--cat-line); background: var(--cat-surface-muted); }
+.category-file-card:hover { background: var(--cat-accent-soft); border-color: var(--cat-accent); }
+.category-file-card:focus { outline-color: var(--cat-accent); }
+.category-file-title { color: var(--cat-ink); }
+.category-file-meta { color: var(--cat-muted); }
+.category-file-missing { color: var(--cat-danger); background: var(--cat-danger-soft); }
+.category-pos-call, [data-pos-call] { color: var(--cat-gold); border-bottom-color: var(--cat-gold); }
+.category-pos-call:hover, [data-pos-call]:hover { background: var(--cat-gold-soft); }
+.category-pos-call:focus { outline-color: var(--cat-gold); }
+.category-pos-target.is-highlighted { background: var(--cat-gold-soft); box-shadow: 0 0 0 2px var(--cat-gold); }
+.category-pos-nav { border-color: var(--cat-line); background: var(--cat-surface); box-shadow: 0 2px 7px var(--cat-shadow); }
+.category-pos-nav button { border-color: var(--cat-line-strong); background: var(--cat-surface); color: var(--cat-ink-soft); }
+.category-pos-nav button:hover:not(:disabled) { background: var(--cat-surface-muted); }
+"""
+
+
+def _preview_theme_css(mode: str) -> str:
+    return Template(_PREVIEW_THEME_CSS).substitute(
+        mode=mode, tokens=_theme.web_tokens(mode)
+    )
+
+
 _POSITION_SCRIPT = """
 (function () {
   var names = [];
@@ -1027,7 +1089,11 @@ def render_document(
     cache_context: object = None,
     pending_media: set[int] | None = None,
     font_size: int | None = None,
+    theme_mode: str | None = None,
 ) -> str:
+    mode = _theme.resolve_mode(
+        theme_mode if theme_mode is not None else _theme.THEME_LIGHT
+    )
     if body_cache is not None:
         body = body_cache.render(
             text, embeds, options_by_id, file_refs, media_url,
@@ -1147,8 +1213,9 @@ a {{ color: #2767b1; }}
 .category-file-missing {{ color: #b03030; background: #fff0f0; padding: 0.1em 0.3em; }}
 .math-display {{ display: block; margin: 0.7em 0; overflow-x: auto; }}
 .math-inline {{ display: inline-block; }}
-{_pygments_css()}
+{_pygments_css(mode)}
 {_POSITION_STYLES}
+{_preview_theme_css(mode)}
 </style></head>
 <body><article{pos_class}>{body}</article>
 <div class="category-pos-nav" id="category-pos-nav" hidden>

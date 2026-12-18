@@ -36,7 +36,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import multae
 
-from . import accounts, db, markdown_render, operations, service, text_edit
+from . import accounts, db, markdown_render, operations, service, text_edit, theme
 from .migrate import apply_migrations
 from .special_tokens import FILE_REF_RE
 
@@ -101,60 +101,59 @@ _READER_HEAD = """\
 })();
 </script>
 <style id="reader-content-style">
-  :root { color-scheme: light; }
   body {
     margin: 0;
     padding: 26px 34px;
-    color: #24322e;
-    background: #fffdf8;
+    color: var(--cat-ink);
+    background: var(--cat-surface);
     line-height: 1.78;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
   article { max-width: 900px; }
   article > * { content-visibility: visible; }
-  ::selection { background: rgba(35, 94, 87, 0.16); }
+  ::selection { background: var(--cat-selection); }
   h1, h2, h3, h4 {
-    color: #17332f;
+    color: var(--cat-ink);
     font-family: "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", Georgia, "Times New Roman", serif;
     letter-spacing: -0.015em;
   }
-  h1 { margin-top: 0.1em; font-size: 1.85em; border-bottom-color: #e4dccb; }
-  h2 { font-size: 1.45em; border-bottom: 1px solid #eee7d8; padding-bottom: 0.18em; }
+  h1 { margin-top: 0.1em; font-size: 1.85em; border-bottom-color: var(--cat-line); }
+  h2 { font-size: 1.45em; border-bottom: 1px solid var(--cat-line); padding-bottom: 0.18em; }
   h3 { font-size: 1.2em; }
-  a { color: #1f6058; text-decoration-color: rgba(35, 94, 87, 0.35); text-underline-offset: 2px; }
-  a:hover { color: #173e39; text-decoration-color: currentColor; }
+  a { color: var(--cat-accent-strong); text-decoration-color: var(--cat-accent); text-underline-offset: 2px; }
+  a:hover { color: var(--cat-accent); text-decoration-color: currentColor; }
   blockquote {
     margin: 1.1em 0;
     padding: 0.35em 1.1em;
-    color: #4d5b56;
-    border-left: 3px solid #b68137;
+    color: var(--cat-ink-soft);
+    border-left: 3px solid var(--cat-gold);
     border-radius: 0 8px 8px 0;
-    background: #faf7ef;
+    background: var(--cat-surface-muted);
   }
-  code { background: #f4f0e5; color: #3f4d48; border-radius: 4px; }
-  pre { background: #f8f5ed; }
-  .code-block { margin: 1em 0; border-color: #e4dccd; border-radius: 10px; background: #f8f5ed; }
+  code { background: var(--cat-code-bg); color: var(--cat-ink-soft); border-radius: 4px; }
+  pre { background: var(--cat-code-bg); }
+  .code-block { margin: 1em 0; border-color: var(--cat-line); border-radius: 10px; background: var(--cat-code-bg); }
   .code-block pre { background: transparent; }
-  .code-lang { color: #8a8375; }
-  .copy-code { border-color: #d8d0c0; background: #fffdf8d9; }
-  th, td { border-color: #e0d8c8; }
-  th { background: #faf7ef; }
-  hr { margin: 2em 0; border: 0; border-top: 1px solid #e5dccb; }
+  .code-lang { color: var(--cat-muted); }
+  .copy-code { border-color: var(--cat-line-strong); background: var(--cat-surface); }
+  th, td { border-color: var(--cat-line); }
+  th { background: var(--cat-surface-muted); }
+  hr { margin: 2em 0; border: 0; border-top: 1px solid var(--cat-line); }
   img { content-visibility: visible; border-radius: 8px; }
   .multae-embed-figure { margin: 1.2em 0; user-select: text; }
   .multae-embed-video, .multae-embed-image { border-radius: 10px; }
   .category-file-card {
     margin: 0.35em 0;
     padding: 8px 11px;
-    border-color: #e0d8c8;
+    border-color: var(--cat-line);
     border-radius: 9px;
-    background: #faf7ef;
+    background: var(--cat-surface-muted);
   }
-  .category-file-card:hover { background: #f2f7f5; border-color: #b6cfc7; }
-  .category-file-card:focus { outline: 2px solid #b68137; outline-offset: 2px; }
-  .category-file-title { color: #22302c; }
-  .category-file-meta { color: #79847f; }
+  .category-file-card:hover { background: var(--cat-accent-soft); border-color: var(--cat-accent); }
+  .category-file-card:focus { outline: 2px solid var(--cat-gold); outline-offset: 2px; }
+  .category-file-title { color: var(--cat-ink); }
+  .category-file-meta { color: var(--cat-muted); }
   .math-display { margin: 1em 0; padding: 0.15em 0; }
   .multae-media-tools,
   .multae-resize-handle,
@@ -446,6 +445,25 @@ def _inject_reader_head(document: str) -> str:
     return _READER_HEAD + document
 
 
+def _apply_page_theme(document: str, mode: str) -> str:
+    """Stamp the resolved theme on the PWA shell and its browser chrome."""
+    resolved = theme.resolve_mode(mode)
+    palette = theme.palette(resolved)
+    theme_color = palette["paper"] if resolved == theme.THEME_DARK else palette["accent"]
+    document = re.sub(
+        r"<html\b([^>]*)>",
+        lambda match: f'<html{match.group(1)} data-theme="{resolved}">',
+        document,
+        count=1,
+    )
+    return re.sub(
+        r'(<meta name="theme-color" content=")[^"]*(")',
+        lambda match: match.group(1) + theme_color + match.group(2),
+        document,
+        count=1,
+    )
+
+
 class WebReader:
     """Reader and permission-management facade over the service layer."""
 
@@ -454,13 +472,19 @@ class WebReader:
         *,
         connect: Callable[[], Any] | None = None,
         static_root: str | Path | None = None,
+        theme_mode: str | Callable[[], str] = theme.THEME_DEFAULT,
     ) -> None:
         self._connect = connect or db.connect
+        self._theme_mode = theme_mode
         self.static_root = (
             Path(static_root).resolve()
             if static_root is not None
             else (Path(__file__).resolve().parent / "web").resolve()
         )
+
+    def theme_mode(self) -> str:
+        raw = self._theme_mode() if callable(self._theme_mode) else self._theme_mode
+        return theme.resolve_mode(raw)
 
     @contextmanager
     def _connection(self) -> Iterator[Any]:
@@ -872,6 +896,7 @@ class WebReader:
             embeds=embeds,
             file_refs=file_refs,
             media_url=lambda packet_id, _mime: f"/api/files/{file_id}/media/{packet_id}",
+            theme_mode=self.theme_mode(),
         )
         return _inject_reader_head(document)
 
@@ -1332,9 +1357,25 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
             "app.js",
             "styles.css",
         } else "public, max-age=300"
+        mode = self.server.reader.theme_mode()
+        data = path.read_bytes()
+        if relative == "index.html":
+            data = _apply_page_theme(data.decode("utf-8"), mode).encode("utf-8")
+        elif relative == "manifest.webmanifest":
+            try:
+                manifest = json.loads(data.decode("utf-8"))
+            except (UnicodeError, ValueError):
+                manifest = None
+            if isinstance(manifest, dict):
+                palette = theme.palette(mode)
+                manifest["background_color"] = palette["paper"]
+                manifest["theme_color"] = (
+                    palette["paper"] if mode == theme.THEME_DARK else palette["accent"]
+                )
+                data = json.dumps(manifest, ensure_ascii=False).encode("utf-8")
         self._send_bytes(
             200,
-            path.read_bytes(),
+            data,
             content_type,
             head=head,
             headers={"Cache-Control": cache},
@@ -1417,10 +1458,11 @@ def create_server(
     *,
     reader: WebReader | None = None,
     static_root: str | Path | None = None,
+    theme_mode: str | Callable[[], str] = theme.THEME_DEFAULT,
 ) -> ReaderHTTPServer:
     """Create a threaded browser/PWA reading and owner-editing server."""
     if reader is None:
-        reader = WebReader(static_root=static_root)
+        reader = WebReader(static_root=static_root, theme_mode=theme_mode)
     return ReaderHTTPServer((host, port), ReaderRequestHandler, reader=reader)
 
 
@@ -1437,7 +1479,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         print(f"Category reader: 数据库初始化失败：{exc}", file=sys.stderr)
         return 1
-    server = create_server(args.host, args.port)
+    server = create_server(args.host, args.port, theme_mode=theme.configured_mode)
     host, port = server.server_address[:2]
     print(f"Category reader: http://{host}:{port}/", flush=True)
     try:

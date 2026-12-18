@@ -11,6 +11,7 @@ from typing import Any
 import gi
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 from .graph_view import GraphView  # noqa: E402
@@ -47,12 +48,21 @@ def preferred_left_width(outer_width: int, desired: int) -> int:
     return min(max(LEFT_DEFAULT_WIDTH, desired), limit)
 
 
+def _titlebar_divider() -> Gtk.Box:
+    """A quiet separator between titlebar control groups."""
+    divider = Gtk.Box()
+    divider.add_css_class("titlebar-divider")
+    divider.set_valign(Gtk.Align.CENTER)
+    return divider
+
+
 class ShellMixin:
     """Build and control the outer window shell."""
     def _build_titlebar(self) -> None:
         bar = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         self.tb_bar = bar
         bar.add_css_class("tb-bar")
+        bar.add_css_class("category-titlebar")
         bar.set_position(300)
         bar.set_wide_handle(False)
         bar.set_margin_start(0)
@@ -148,6 +158,7 @@ class ShellMixin:
         self.btn_refresh.set_sensitive(False)
         self.btn_refresh.connect("clicked", lambda _b: self._refresh_current_tab())
         mid.append(self.btn_refresh)
+        mid.append(_titlebar_divider())
         self.tabbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         self.tabbar.set_valign(Gtk.Align.CENTER)
         tabsw = Gtk.ScrolledWindow()
@@ -163,16 +174,7 @@ class ShellMixin:
         self.btn_right.set_can_focus(False)
         self.btn_right.connect("toggled", lambda b: self._toggle_right(b.get_active()))
         mid.append(self.btn_right)
-        account = Gtk.MenuButton(icon_name="avatar-default-symbolic")
-        account.add_css_class("flat")
-        account.set_tooltip_text("账户（未登录）")
-        account_pop = Gtk.Popover()
-        account_label = Gtk.Label(label="账户页暂空（未登录）")
-        account_label.set_margin_top(10); account_label.set_margin_bottom(10)
-        account_label.set_margin_start(12); account_label.set_margin_end(12)
-        account_pop.set_child(account_label)
-        account.set_popover(account_pop)
-        mid.append(account)
+        mid.append(_titlebar_divider())
         self.btn_commands = Gtk.Button(icon_name="utilities-terminal-symbolic")
         self.btn_commands.add_css_class("flat")
         self.btn_commands.set_tooltip_text("命令面板 (Ctrl+K)")
@@ -189,6 +191,7 @@ class ShellMixin:
         # Keep the window controls outside the pane so they stay reachable
         # even when the title bar's history buttons and tab strip are wide.
         titlebar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        titlebar.add_css_class("category-titlebar")
         bar.set_hexpand(True)
         titlebar.append(bar)
         controls = Gtk.WindowControls(side=Gtk.PackType.END)
@@ -220,6 +223,7 @@ class ShellMixin:
 
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         left.set_size_request(LEFT_DEFAULT_WIDTH, -1)
+        left.add_css_class("category-sidebar")
 
 
         sw = Gtk.ScrolledWindow()
@@ -262,6 +266,7 @@ class ShellMixin:
         self.status.set_ellipsize(Pango.EllipsizeMode.END)
         self.status.set_max_width_chars(24)
         self.status.add_css_class("status-label")
+        self.status.add_css_class("category-status")
         self.status.connect(
             "notify::label",
             lambda label, _pspec: label.set_tooltip_text(label.get_text()),
@@ -279,6 +284,7 @@ class ShellMixin:
 
         mid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         mid.set_size_request(CENTER_MIN_WIDTH, CENTER_MIN_HEIGHT)
+        mid.add_css_class("category-center")
 
         self.stack = Gtk.Stack()
         self.stack.set_vexpand(True)
@@ -291,6 +297,7 @@ class ShellMixin:
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         right.set_size_request(RIGHT_MIN_WIDTH, -1)
         right.set_visible(False)
+        right.add_css_class("category-right")
         right_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         right_head.set_margin_top(6)
         right_head.set_margin_bottom(6)

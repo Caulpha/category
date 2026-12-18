@@ -15,7 +15,7 @@ from .editor_mask import MaskOverlay  # noqa: E402
 from .multae_preview import MultaePreview  # noqa: E402
 from .vim import VimEngine  # noqa: E402
 from .vim_constants import INSERT  # noqa: E402
-from . import diagnostics
+from . import diagnostics, theme
 
 
 class MultaeEditorMixin:
@@ -89,6 +89,7 @@ class MultaeEditorMixin:
         view.connect("query-tooltip", self._on_query_tooltip)
         self._text_view = view
         self._source_buffer = buffer
+        self._apply_source_scheme()
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         scroller.set_child(view)
@@ -367,6 +368,26 @@ class MultaeEditorMixin:
         panel.append(scroller)
         return panel
 
+    def _apply_source_scheme(self) -> None:
+        """Match the Multae source view to the resolved light/dark theme."""
+        buffer = getattr(self, "_source_buffer", None)
+        manager = GtkSource.StyleSchemeManager.get_default()
+        if buffer is None or manager is None:
+            return
+        app = getattr(self, "app", None)
+        mode = getattr(app, "resolved_theme", theme.THEME_LIGHT)
+        for name in theme.source_style_scheme_names(mode):
+            scheme = manager.get_scheme(name)
+            if scheme is not None:
+                buffer.set_style_scheme(scheme)
+                return
+
+    def apply_preview_theme(self) -> None:
+        """Reload source colours and preview so the page follows the theme."""
+        self._apply_source_scheme()
+        controller = self._preview_controller
+        if controller is not None:
+            controller.reload_page()
 
     def apply_preview_font_size(self, font_size: int | None = None) -> None:
         """Update the rendered Markdown without reloading the whole document."""

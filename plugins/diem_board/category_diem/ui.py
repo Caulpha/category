@@ -35,9 +35,9 @@ class DiaryPage(Gtk.Box):
         today: date | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
-        ensure_css()
         self.context = page_context
         self.host = page_context.host
+        self._refresh_theme_css()
         self.store = store if store is not None else DiaryStore()
         self._today = today or date.today()
         self._selected = self._today
@@ -86,6 +86,24 @@ class DiaryPage(Gtk.Box):
             self._rollover_source = GLib.timeout_add_seconds(
                 60, self._check_day_rollover
             )
+
+    def _theme_name(self) -> str:
+        return str(getattr(self.host, "theme", "light"))
+
+    def _theme_tokens(self) -> dict[str, str]:
+        getter = getattr(self.host, "theme_tokens", None)
+        if callable(getter):
+            try:
+                return dict(getter())
+            except Exception:
+                return {}
+        return {}
+
+    def _refresh_theme_css(self) -> None:
+        ensure_css(self._theme_tokens(), self._theme_name())
+
+    def apply_theme(self) -> None:
+        self._refresh_theme_css()
 
     # ------------------------------------------------------------------
     # Page construction

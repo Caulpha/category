@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
-from . import db, notes, service
+from . import db, notes, service, theme
 
 if TYPE_CHECKING:
     from .app import Window
@@ -103,3 +103,10 @@ class WindowHost:
 
     def notify(self, message: str) -> None:
         self._window.status.set_text(str(message))
+
+    @property
+    def theme(self) -> str:
+        return self._window.resolved_theme
+
+    def theme_tokens(self) -> dict[str, str]:
+        return theme.palette(self._window.resolved_theme)

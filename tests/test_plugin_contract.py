@@ -54,6 +54,13 @@ class Host:
     def notify(self, message: str) -> None:
         self.events.append(f"notify:{message}")
 
+    @property
+    def theme(self) -> str:
+        return "light"
+
+    def theme_tokens(self) -> dict[str, str]:
+        return {"paper": "#f5f1e8", "ink": "#20302d"}
+
 
 class Entry:
     def __init__(self, name: str, target: object) -> None:
