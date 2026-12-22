@@ -12,113 +12,140 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gtk
 
 _CSS = """
-.diem-page { background-color: #f6f1e7; color: #3b3229; }
-.diem-topbar { padding: 14px 24px; background-color: #f6f1e7; border-bottom: 1px solid #e6dac3; }
-.diem-brand-name { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 22px; font-weight: 600; color: #3b3229; }
-.diem-brand-sub { font-size: 10px; color: #9c8e79; }
-.diem-tab { background-color: transparent; background-image: none; box-shadow: none; border: 1px solid transparent; border-radius: 999px; padding: 7px 16px; min-height: 0; color: #6e6152; }
-.diem-tab:hover { background-color: #f0e2cf; color: #a86b3c; }
-.diem-tab.active { background-color: #a86b3c; border-color: #a86b3c; color: ${on_accent}; }
-.diem-tab.active:hover { background-color: #8a5230; }
-.diem-tab-badge { background-color: ${surface}; color: #a86b3c; border-radius: 999px; padding: 0 6px; font-size: 10px; }
-.diem-today { background-color: #f6f1e7; }
-.diem-today-header { padding: 14px 22px 12px 22px; background-color: #f6f1e7; border-bottom: 1px solid #e6dac3; }
-.diem-kicker { font-size: 10px; color: #a86b3c; }
-.diem-today-date { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 22px; font-weight: 600; color: #3b3229; }
-.diem-mode { color: #9c8e79; font-size: 12px; }
-.diem-sidebar { background-color: #fbf7ee; border-left: 1px solid #e6dac3; padding: 10px 12px 12px 12px; }
-.diem-month { font-family: "Noto Serif SC", "Songti SC", serif; font-weight: 600; color: #3b3229; }
-.diem-nav { min-width: 28px; min-height: 28px; padding: 0 4px; background-image: none; box-shadow: none; }
-.diem-today-button { min-height: 28px; padding: 0 8px; background-image: none; box-shadow: none; }
-.diem-weekday { color: #8b867a; font-size: 11px; }
-.diem-day { background-color: transparent; background-image: none; box-shadow: none; border: 1px solid transparent; border-radius: 6px; padding: 0; min-height: 32px; min-width: 30px; color: #3b3229; }
-.diem-day:hover { background-color: #efe8d8; }
-.diem-day-other { color: #b6b0a4; }
-.diem-day-today { border-color: #b68137; }
-.diem-day-selected { background-color: #f0e2cf; border-color: #a86b3c; }
-.diem-day:disabled { opacity: 0.55; }
-.diem-day-mark { color: #a86b3c; }
+.diem-page { background-color: ${paper}; color: ${ink}; }
+.diem-topbar { padding: 10px 20px; background-color: ${paper}; border-bottom: 1px solid ${line}; }
+.diem-brand-name { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 20px; font-weight: 600; color: ${ink}; }
+.diem-tab { background-color: transparent; background-image: none; box-shadow: none; border: 1px solid transparent; border-radius: 999px; padding: 6px 14px; min-height: 0; color: ${ink_soft}; font-size: 12px; }
+.diem-tab:hover { background-color: ${surface}; color: ${gold_strong}; }
+.diem-tab.active { background-color: ${gold}; border-color: ${gold}; color: ${on_accent}; }
+.diem-tab.active:hover { background-color: ${gold_strong}; border-color: ${gold_strong}; color: ${on_accent}; }
+.diem-tab-badge { background-color: ${surface}; color: ${gold}; border-radius: 999px; padding: 0 5px; font-size: 10px; }
+.diem-tab.active .diem-tab-badge { background-color: ${on_accent}; color: ${gold}; }
+.diem-today { background-color: ${paper}; }
+.diem-today-header { padding: 12px 20px; background-color: ${paper}; border-bottom: 1px solid ${line}; }
+.diem-today-date { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 21px; font-weight: 600; color: ${ink}; }
+.diem-mode { color: ${muted}; font-size: 11px; }
+.diem-sidebar { background-color: ${surface_muted}; border-left: 1px solid ${line}; padding: 10px 10px 12px 10px; }
+.diem-month { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 14px; font-weight: 600; color: ${ink}; }
+.diem-nav, .diem-today-button { background-color: transparent; background-image: none; box-shadow: none; border: 1px solid transparent; color: ${ink_soft}; }
+.diem-nav { min-width: 26px; min-height: 26px; padding: 0 4px; font-size: 15px; }
+.diem-today-button { min-height: 26px; padding: 0 8px; font-size: 11px; }
+.diem-nav:hover, .diem-today-button:hover { background-color: ${surface}; color: ${gold_strong}; }
+.diem-weekday { color: ${muted}; font-size: 10px; }
+.diem-day { background-color: transparent; background-image: none; box-shadow: none; border: 1px solid transparent; border-radius: 8px; padding: 0; min-height: 36px; min-width: 0; color: ${ink}; }
+.diem-day:hover { background-color: ${surface}; }
+.diem-day-other { color: ${muted}; }
+.diem-day-today { background-color: ${gold_soft}; border-color: ${gold}; }
+.diem-day-selected { background-color: ${gold}; border-color: ${gold}; color: ${on_accent}; }
+.diem-day-selected:hover { background-color: ${gold_strong}; border-color: ${gold_strong}; }
+.diem-day-number { font-size: 13px; }
+.diem-day-mark { color: ${ink_soft}; font-size: 9px; }
+.diem-day-event-dot { color: ${gold}; font-size: 8px; }
+.diem-day-selected .diem-day-number,
+.diem-day-selected .diem-day-mark,
+.diem-day-selected .diem-day-event-dot { color: ${on_accent}; }
+.diem-event-section { margin-top: 0; }
+.diem-event-heading { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 13px; font-weight: 600; color: ${ink}; }
+.diem-button.diem-event-add { padding: 3px 8px; font-size: 11px; }
+.diem-event { background-color: ${surface}; border: none; border-radius: 8px; padding: 6px 8px; }
+.diem-event-title { color: ${ink}; font-weight: 600; font-size: 12px; }
+.diem-event-meta { color: ${muted}; font-size: 10px; }
+.diem-event-note { color: ${ink_soft}; font-size: 11px; }
+.diem-event-action { background-color: transparent; background-image: none; box-shadow: none; border: none; padding: 1px 4px; min-height: 0; min-width: 0; font-size: 10px; color: ${gold}; }
+.diem-event-action:hover { background-color: ${gold_soft}; }
+.diem-event-action-danger { color: ${danger}; }
+.diem-dialog { background-color: ${surface}; }
+.diem-dialog-title { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 16px; font-weight: 600; color: ${ink}; }
+.diem-dialog-label { color: ${ink_soft}; font-size: 11px; }
+.diem-dialog-note { background-color: ${surface}; border: 1px solid ${line}; border-radius: 6px; }
+.diem-dialog-error { color: ${danger}; font-size: 11px; }
 .diem-list { background-color: transparent; }
 .diem-entry { padding: 6px 4px; border-radius: 6px; }
-.diem-entry:hover { background-color: #efe8d8; }
-.diem-entry:selected { background-color: #f0e2cf; }
-.diem-entry-title { font-weight: 600; color: #3b3229; }
-.diem-entry-sub { color: #8b867a; font-size: 11px; }
-.diem-empty { color: #9c8e79; padding: 6px 4px; }
-.diem-message { padding: 18px; color: #a33; }
+.diem-entry:hover { background-color: ${surface}; }
+.diem-entry:selected { background-color: ${gold_soft}; }
+.diem-entry-title { font-weight: 600; color: ${ink}; }
+.diem-entry-sub { color: ${muted}; font-size: 11px; }
+.diem-empty { color: ${muted}; padding: 6px 4px; }
+.diem-empty-day { color: ${muted}; font-size: 13px; }
+.diem-message { padding: 18px 22px; color: ${danger}; font-size: 13px; }
 
-.diem-button { background-color: #fffdf8; background-image: none; box-shadow: none; border: 1px solid #e6dac3; border-radius: 7px; padding: 6px 13px; min-height: 0; color: #6e6152; font-size: 12px; }
-.diem-button:hover { border-color: #a86b3c; color: #8a5230; }
-.diem-button-primary { background-color: #a86b3c; border-color: #a86b3c; color: ${on_accent}; }
-.diem-button-primary:hover { background-color: #8a5230; border-color: #8a5230; color: ${on_accent}; }
-.diem-seal-confirm { padding: 10px 22px; background-color: #f0e2cf; border-bottom: 1px solid #e6dac3; }
-.diem-seal-confirm-label { color: #6e6152; font-size: 12px; }
+.diem-button { background-color: transparent; background-image: none; box-shadow: none; border: 1px solid transparent; border-radius: 7px; padding: 6px 12px; min-height: 0; color: ${ink_soft}; font-size: 12px; }
+.diem-button:hover { background-color: ${gold_soft}; color: ${gold_strong}; }
+.diem-button:disabled { opacity: 0.45; }
+.diem-button-primary { background-color: ${gold}; border-color: ${gold}; color: ${on_accent}; }
+.diem-button-primary:hover { background-color: ${gold_strong}; border-color: ${gold_strong}; color: ${on_accent}; }
+.diem-button-danger { color: ${danger}; }
+.diem-button-danger:hover { background-color: ${danger}; color: ${on_accent}; }
+.diem-seal-confirm { padding: 8px 20px; background-color: ${gold_soft}; border-bottom: 1px solid ${line}; }
+.diem-seal-confirm-label { color: ${ink_soft}; font-size: 12px; }
 
-.diem-view-scroll { background-color: #f6f1e7; }
-.diem-view-content { padding: 28px 32px 64px 32px; }
-.diem-view-head { margin-bottom: 26px; }
-.diem-view-title { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 28px; font-weight: 600; color: #3b3229; }
-.diem-view-desc { color: #6e6152; font-size: 13px; margin-top: 8px; }
-.diem-principle { background-color: #efe8d8; border: 1px solid #e6dac3; border-radius: 999px; padding: 5px 12px; margin-top: 12px; }
-.diem-principle-title { color: #8a5230; font-size: 11px; font-weight: 600; }
-.diem-principle-text { color: #6e6152; font-size: 11px; }
-.diem-panel { background-color: #fffdf8; border: 1px solid #e6dac3; border-radius: 14px; padding: 20px 22px; }
-.diem-panel-title { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 16px; font-weight: 600; color: #3b3229; }
-.diem-panel-sub { color: #9c8e79; font-size: 12px; }
-.diem-flow { margin-bottom: 22px; }
-.diem-flow-step { background-color: #f6f1e7; border-radius: 7px; padding: 5px 8px; }
-.diem-flow-current { background-color: #f0e2cf; }
-.diem-flow-current .diem-flow-text { color: #8a5230; }
-.diem-flow-num { min-width: 22px; min-height: 22px; background-color: #fffdf8; border: 1px solid #e6dac3; border-radius: 999px; color: #8a5230; font-size: 11px; }
-.diem-flow-text { color: #6e6152; font-size: 11px; }
-.diem-date-group { margin-bottom: 22px; }
-.diem-date-heading { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 17px; font-weight: 600; color: #3b3229; }
-.diem-date-meta { color: #9c8e79; font-size: 11px; }
-.diem-tag-card { background-color: #fffdf8; border: 1px solid #e6dac3; border-radius: 12px; margin-top: 8px; }
-.diem-tag-header { padding: 12px 14px; }
-.diem-tag-name { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 16px; font-weight: 600; color: #3b3229; }
-.diem-badge { background-color: #f0e2cf; border: 1px solid #e0c7a4; border-radius: 999px; color: #8a5230; font-size: 10px; padding: 1px 8px; }
-.diem-tag-score { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 12px; color: #8a5230; }
-.diem-evidence { background-color: #fbf7ee; border: 1px solid #e6dac3; border-radius: 9px; padding: 11px 13px; color: #6e6152; font-size: 12px; }
-.diem-summary-card { background-color: #f7ebd8; border: 1px solid #e2cda9; border-radius: 12px; padding: 16px 18px; margin-top: 10px; }
-.diem-summary-title { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 15px; font-weight: 600; color: #3b3229; }
-.diem-summary-line { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 17px; font-weight: 600; color: #8a5230; }
-.diem-summary-source { color: #9c8e79; font-size: 11px; }
-.diem-empty-card { background-color: #fffdf8; border: 1px dashed #d8c6a8; border-radius: 12px; padding: 26px 28px; }
-.diem-empty-title { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 17px; font-weight: 600; color: #6e6152; }
-.diem-empty-text { color: #9c8e79; font-size: 12px; }
-.diem-echo-card { background-color: #fffdf8; border: 1px solid #e6dac3; border-radius: 14px; padding: 24px 26px; }
-.diem-echo-quote { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 21px; color: #3b3229; }
-.diem-echo-meta { color: #9c8e79; font-size: 12px; }
-.diem-echo-foot { color: #6e6152; font-size: 11px; }
-.diem-hint { background-color: #ebf0f3; border: 1px solid #c8d6de; border-radius: 9px; padding: 10px 13px; color: #5b7285; font-size: 12px; }
-.diem-nochat { color: #9c8e79; font-size: 11px; }
-"""
+.diem-view-scroll { background-color: ${paper}; }
+.diem-view-content { padding: 22px 28px 48px 28px; }
+.diem-view-head { margin-bottom: 0; }
+.diem-view-title { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 26px; font-weight: 600; color: ${ink}; }
+.diem-panel { background-color: ${surface}; border: 1px solid ${line}; border-radius: 12px; padding: 16px 18px; }
+.diem-flow { margin-bottom: 2px; }
+.diem-date-group { margin-bottom: 0; }
+.diem-date-heading { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 16px; font-weight: 600; color: ${ink}; }
+.diem-date-meta { color: ${muted}; font-size: 11px; }
+.diem-tag-name { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 15px; font-weight: 600; color: ${ink}; }
+.diem-badge { background-color: ${surface}; border: 1px solid ${line_strong}; border-radius: 999px; color: ${gold_strong}; font-size: 10px; padding: 1px 7px; }
+.diem-badge-confirmed { background-color: ${accent_soft}; border-color: transparent; color: ${ink_soft}; }
+.diem-badge-muted { background-color: transparent; border-color: transparent; color: ${muted}; }
+.diem-summary-card { background-color: ${gold_soft}; border: none; border-radius: 12px; padding: 14px 16px; margin-top: 0; }
+.diem-empty-card { background-color: ${surface}; border: 1px solid ${line}; border-radius: 12px; padding: 18px 20px; }
+.diem-empty-title { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 15px; font-weight: 600; color: ${ink_soft}; }
+.diem-empty-text { color: ${muted}; font-size: 12px; }
+.diem-ai-status { color: ${ink_soft}; font-size: 12px; }
+.diem-ai-status-error { color: ${danger}; }
 
-_COLOR_TOKENS = {
-    "#f6f1e7": "paper",
-    "#3b3229": "ink",
-    "#e6dac3": "line",
-    "#9c8e79": "muted",
-    "#6e6152": "ink_soft",
-    "#f0e2cf": "gold_soft",
-    "#a86b3c": "gold",
-    "#8a5230": "gold_strong",
-    "#b68137": "gold",
-    "#fbf7ee": "surface_muted",
-    "#efe8d8": "surface_muted",
-    "#b6b0a4": "muted",
-    "#8b867a": "muted",
-    "#a33": "danger",
-    "#d8c6a8": "line_strong",
-    "#e2cda9": "line",
-    "#e0c7a4": "line_strong",
-    "#fffdf8": "surface",
-    "#f7ebd8": "gold_soft",
-    "#ebf0f3": "accent_soft",
-    "#c8d6de": "line_strong",
-    "#5b7285": "ink_soft",
+.diem-section-head { margin-top: 0; }
+.diem-section-title { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 17px; font-weight: 600; color: ${ink}; }
+.diem-kind { background-color: transparent; border: none; border-radius: 0; color: ${muted}; font-size: 10px; padding: 0 2px; }
+.diem-tag-row { padding: 3px 0; }
+.diem-tag-form { margin-top: 3px; }
+.diem-summary-kind { color: ${gold_strong}; font-size: 11px; font-weight: 600; }
+.diem-summary-body { color: ${ink}; font-size: 14px; }
+.diem-timeline-fold { margin-top: 2px; }
+.diem-fold-title { color: ${ink_soft}; font-size: 12px; }
+.diem-timeline-list { padding: 0 0 6px 4px; }
+.diem-timeline-entry { border-top: 1px solid ${line}; padding: 8px 0 6px 0; }
+.diem-timeline-date { color: ${ink_soft}; font-size: 12px; font-weight: 600; }
+.diem-timeline-body { color: ${ink}; font-size: 13px; }
+.diem-editor { background-color: ${surface}; color: ${ink}; border-radius: 7px; padding: 6px; }
+.diem-editor-scroll { border: 1px solid ${line}; border-radius: 7px; }
+.diem-result-card { margin-top: 2px; }
+.diem-result-head { background-color: transparent; background-image: none; box-shadow: none; border: none; padding: 0; min-height: 0; }
+.diem-result-date { color: ${ink}; font-size: 13px; font-weight: 600; }
+.diem-result-snippet { color: ${ink_soft}; font-size: 13px; }
+.diem-result-body { color: ${ink}; font-size: 14px; }
+.diem-tag-pill { background-color: ${gold_soft}; background-image: none; box-shadow: none; border: 1px solid transparent; border-radius: 999px; color: ${ink}; font-size: 12px; min-height: 0; padding: 4px 10px; }
+.diem-tag-pill:hover { border-color: ${gold}; color: ${gold_strong}; }
+.diem-line-panel { background-color: ${surface}; border: 1px solid ${line}; border-radius: 12px; margin-top: 0; padding: 14px 16px; }
+.diem-line-title { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 16px; font-weight: 600; color: ${ink}; }
+.diem-tag-detail-title { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 20px; font-weight: 600; color: ${ink}; }
+.diem-tag-summary { background-color: ${gold_soft}; border: none; border-radius: 12px; padding: 12px 14px; }
+.diem-tag-summary-body { color: ${ink}; font-size: 14px; }
+.diem-history-branch { background-color: ${surface}; border: 1px solid ${line}; border-radius: 9px; margin-top: 4px; padding: 8px 10px; }
+.diem-version-card { border-top: 1px solid ${line}; padding: 8px 0 4px 0; }
+.diem-version-body { color: ${ink}; font-size: 13px; }
+.diem-history-event { color: ${ink_soft}; font-size: 11px; }
+.diem-management { padding-top: 2px; }
+
+.diem-tab:focus-visible,
+.diem-nav:focus-visible,
+.diem-today-button:focus-visible,
+.diem-day:focus-visible,
+.diem-button:focus-visible,
+.diem-event-action:focus-visible,
+.diem-tag-pill:focus-visible,
+.diem-result-head:focus-visible {
+    outline-color: ${gold};
+    outline-style: solid;
+    outline-width: 2px;
+    outline-offset: 1px;
 }
+"""
 
 _FALLBACK_TOKENS = {
     "paper": "#f5f1e8",
@@ -137,10 +164,7 @@ _FALLBACK_TOKENS = {
     "danger": "#a63e2f",
 }
 
-_TEMPLATE_TEXT = _CSS
-for _color, _token in _COLOR_TOKENS.items():
-    _TEMPLATE_TEXT = _TEMPLATE_TEXT.replace(_color, "${" + _token + "}")
-_CSS_TEMPLATE = Template(_TEMPLATE_TEXT)
+_CSS_TEMPLATE = Template(_CSS)
 
 _css_provider: Gtk.CssProvider | None = None
 _css_signature: str | None = None

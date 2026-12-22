@@ -23,6 +23,18 @@ def test_render_document_applies_font_size_and_exposes_live_setter():
     assert "article { max-width: 1200px;" in default_html
 
 
+def test_render_document_includes_shared_image_lightbox():
+    html = markdown_render.render_document("![示例](data:image/png;base64,AAAA)")
+    assert '<div class="multae-lightbox" id="multae-lightbox"' in html
+    assert 'id="multae-lightbox-image"' in html
+    assert 'id="multae-lightbox-close"' in html
+    assert "window.__multaeInitImageZoom = function ()" in html
+    assert "window.__multaeInitImageZoom();" in html
+    assert "window.__multaeCloseImageZoom();" in html
+    assert "closest('article img')" in html
+    assert "multae-lightbox-open" in html
+
+
 def test_position_token_keeps_sentences_and_renders_inline_markdown():
     body = markdown_render.render_body("{{pos:intro}{**重点**位置}}")
     assert '<strong class="category-strong">重点</strong>位置' in body

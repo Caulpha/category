@@ -20,6 +20,7 @@ Run = Callable[[Callable[[], None]], Any]
 
 def backfill_index(config) -> tuple[int, int]:
     """Index every current tag/file; return the number of each."""
+    semantic.prepare_index(config)
     with db.connect() as conn:
         tags = service.list_tags(conn)
         files = service.list_files(conn)

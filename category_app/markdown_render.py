@@ -900,6 +900,29 @@ div.category-pos-target { display: inline-block; max-width: 100%; }
 .category-pos-nav button:disabled { opacity: .35; cursor: default; }
 """
 
+# In-preview lightbox shared by every rendered Markdown page, including
+# Carpe, Multae and note previews.  Keeping the image in the page reuses its
+# original src (multae-media:// or data:) without a new GTK-side loader.
+_IMAGE_ZOOM_STYLES = """
+article img { cursor: zoom-in; }
+.multae-lightbox { position: fixed; inset: 0; z-index: 1000; display: flex;
+    align-items: center; justify-content: center; padding: 24px;
+    background: rgba(8, 8, 10, .92); cursor: zoom-out; }
+.multae-lightbox[hidden] { display: none; }
+.multae-lightbox-image { display: block; width: auto; height: auto;
+    max-width: calc(100vw - 48px); max-height: calc(100vh - 48px);
+    border-radius: 6px; background: #fff; content-visibility: visible;
+    box-shadow: 0 14px 48px rgba(0, 0, 0, .55); cursor: default; }
+.multae-lightbox-close { position: absolute; top: 12px; right: 16px; width: 34px; height: 34px;
+    display: flex; align-items: center; justify-content: center; padding: 0;
+    border: 1px solid rgba(255, 255, 255, .28); border-radius: 50%;
+    background: rgba(20, 20, 24, .58); color: #fff; font-size: 22px; line-height: 1;
+    cursor: pointer; }
+.multae-lightbox-close:hover, .multae-lightbox-close:focus-visible {
+    background: rgba(255, 255, 255, .22); outline: none; }
+.multae-lightbox-open { overflow: hidden; }
+"""
+
 # Appended after the legacy light rules above so the preview picks up the
 # active palette without having to rewrite every historic declaration.  The
 # ordering matters: Pygments' own colours are installed first, then this block
@@ -1079,6 +1102,75 @@ _POSITION_SCRIPT = """
 """
 
 
+_IMAGE_ZOOM_SCRIPT = r"""
+window.__multaeInitImageZoom = function () {
+  if (window.__multaeImageZoomReady) { return; }
+  var box = document.getElementById('multae-lightbox');
+  var image = document.getElementById('multae-lightbox-image');
+  var closeButton = document.getElementById('multae-lightbox-close');
+  if (!box || !image) { return; }
+  window.__multaeImageZoomReady = true;
+  var opener = null;
+
+  function close() {
+    if (box.hidden) { return; }
+    box.hidden = true;
+    image.removeAttribute('src');
+    image.alt = '';
+    document.documentElement.classList.remove('multae-lightbox-open');
+    if (opener && opener.focus) {
+      try { opener.focus(); } catch (e) {}
+    }
+    if (closeButton && document.activeElement === closeButton && closeButton.blur) {
+      closeButton.blur();
+    }
+    opener = null;
+  }
+  window.__multaeCloseImageZoom = close;
+
+  function open(source) {
+    opener = document.activeElement;
+    image.src = source.currentSrc || source.src;
+    image.alt = source.alt || '';
+    box.hidden = false;
+    document.documentElement.classList.add('multae-lightbox-open');
+    if (closeButton && closeButton.focus) { closeButton.focus(); }
+  }
+
+  document.addEventListener('click', function (event) {
+    var target = event.target;
+    if (!box.hidden) {
+      if (target === box || (target && target.closest && target.closest('#multae-lightbox-close'))) {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+        return;
+      }
+      if (target === image) { return; }
+    }
+    if (!target || !target.closest) { return; }
+    var imageNode = target.closest('article img');
+    if (!imageNode) { return; }
+    event.preventDefault();
+    event.stopPropagation();
+    open(imageNode);
+  }, true);
+
+  document.addEventListener('keydown', function (event) {
+    if (box.hidden) { return; }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    } else if (event.key === 'Tab') {
+      event.preventDefault();
+      if (closeButton) { closeButton.focus(); }
+    }
+  }, true);
+};
+"""
+
+
 def render_document(
     text: str,
     embeds: Mapping[int, Embed] | None = None,
@@ -1215,12 +1307,17 @@ a {{ color: #2767b1; }}
 .math-inline {{ display: inline-block; }}
 {_pygments_css(mode)}
 {_POSITION_STYLES}
+{_IMAGE_ZOOM_STYLES}
 {_preview_theme_css(mode)}
 </style></head>
 <body><article{pos_class}>{body}</article>
 <div class="category-pos-nav" id="category-pos-nav" hidden>
   <button type="button" id="category-pos-back" aria-label="上一个跳转" title="上一个跳转 (Alt+←)">←</button>
   <button type="button" id="category-pos-forward" aria-label="下一个跳转" title="下一个跳转 (Alt+→)">→</button>
+</div>
+<div class="multae-lightbox" id="multae-lightbox" role="dialog" aria-modal="true" aria-label="图片预览" hidden>
+  <img class="multae-lightbox-image" id="multae-lightbox-image" alt="">
+  <button type="button" class="multae-lightbox-close" id="multae-lightbox-close" aria-label="关闭" title="关闭 (Esc)">×</button>
 </div>
 <script>{math_js}</script>
 <script>
@@ -1275,6 +1372,7 @@ window.__multaeInitPreview = function () {{
 </script>
 <script>{_EMBED_SCRIPT}</script>
 <script>{_POSITION_SCRIPT}</script>
+<script>{_IMAGE_ZOOM_SCRIPT}</script>
 <script>
 window.__multaeInitFileCards = function () {{
   document.querySelectorAll('.category-file-card').forEach(function (card) {{
@@ -1297,10 +1395,12 @@ window.__multaeInitAll = function () {{
   window.__multaeInitPreview();
   window.__multaeInitEmbeds();
   window.__multaeInitFileCards();
+  window.__multaeInitImageZoom();
 }};
 window.__multaeSetBody = function (html) {{
   var article = document.querySelector('article');
   if (!article) return;
+  if (window.__multaeCloseImageZoom) {{ window.__multaeCloseImageZoom(); }}
   article.innerHTML = html;
   window.__multaeInitAll();
 }};

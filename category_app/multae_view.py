@@ -1273,7 +1273,7 @@ class MultaeView(
             self._paste_clipboard()
             return True
         assist = getattr(self, "_assist", None)
-        if assist is not None and assist.handle_key(keyval, state):
+        if (assist is not None and assist.handle_key(keyval, state)) or self._insert_time_shortcut(keyval, state):
             return True
         if self._vim is None:
             return False

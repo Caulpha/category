@@ -32,6 +32,17 @@ from . import diagnostics, editor_input, theme
 
 _DEFAULT_GRAPH_HIGHLIGHT = "#8b5cf6"
 _GRAPH_COLOR_PALETTE = ("#8b5cf6", "#0891b2", "#ea580c", "#16a34a", "#db2777")
+_SEMANTIC_BACKENDS = (
+    ("local", "本地 fastembed"),
+    ("remote", "远程 API（OpenAI 兼容）"),
+)
+_SEMANTIC_MODEL_PRESETS = (
+    "bge-small-zh-v1.5",
+    "Qwen/Qwen3-Embedding-0.6B",
+    "Qwen/Qwen3-Embedding-0.6B-Q",
+    "intfloat/multilingual-e5-large",
+    "jinaai/jina-embeddings-v3",
+)
 
 
 class SettingsPageMixin:
@@ -130,6 +141,69 @@ class SettingsPageMixin:
                     return mode
             return draft.theme
 
+        backend_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        backend_row.append(Gtk.Label(label="语义搜索后端", xalign=0))
+        backend_dropdown = Gtk.DropDown.new_from_strings(
+            [label for _backend, label in _SEMANTIC_BACKENDS]
+        )
+        backend_ids = [backend for backend, _label in _SEMANTIC_BACKENDS]
+        current_backend = str(draft.semantic.get("backend") or "local")
+        backend_dropdown.set_selected(
+            backend_ids.index(current_backend) if current_backend in backend_ids else 0
+        )
+        backend_row.append(backend_dropdown)
+        box.append(backend_row)
+
+        model_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        model_row.append(Gtk.Label(label="嵌入模型", xalign=0))
+        model_entry = Gtk.Entry()
+        model_entry.set_hexpand(True)
+        model_entry.set_text(str(draft.semantic.get("model") or "bge-small-zh-v1.5"))
+        model_row.append(model_entry)
+        preset_button = Gtk.MenuButton(icon_name="pan-down-symbolic")
+        preset_button.add_css_class("flat")
+        preset_button.set_tooltip_text("模型预设")
+        preset_button.set_can_focus(False)
+        preset_pop = Gtk.Popover()
+        preset_menu = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        preset_menu.set_margin_top(6)
+        preset_menu.set_margin_bottom(6)
+        preset_menu.set_margin_start(6)
+        preset_menu.set_margin_end(6)
+        for preset in _SEMANTIC_MODEL_PRESETS:
+            button = Gtk.Button(label=preset)
+            button.add_css_class("flat")
+            button.set_halign(Gtk.Align.FILL)
+            button.connect(
+                "clicked",
+                lambda _button, value=preset, pop=preset_pop: (
+                    pop.popdown(),
+                    model_entry.set_text(value),
+                ),
+            )
+            preset_menu.append(button)
+        preset_pop.set_child(preset_menu)
+        preset_button.set_popover(preset_pop)
+        model_row.append(preset_button)
+        box.append(model_row)
+
+        api_base_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        api_base_row.append(Gtk.Label(label="API 地址", xalign=0))
+        api_base_entry = Gtk.Entry()
+        api_base_entry.set_hexpand(True)
+        api_base_entry.set_text(str(draft.semantic.get("api_base") or ""))
+        api_base_row.append(api_base_entry)
+        box.append(api_base_row)
+
+        api_key_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        api_key_row.append(Gtk.Label(label="API key", xalign=0))
+        api_key_entry = Gtk.PasswordEntry()
+        api_key_entry.set_show_peek_icon(True)
+        api_key_entry.set_hexpand(True)
+        api_key_entry.set_text(str(draft.semantic.get("api_key") or ""))
+        api_key_row.append(api_key_entry)
+        box.append(api_key_row)
+
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         row.append(Gtk.Label(label="语义搜索 top k", xalign=0))
         spin = Gtk.SpinButton.new_with_range(5, 30, 1)
@@ -159,17 +233,34 @@ class SettingsPageMixin:
         status_label.set_wrap(True)
         box.append(status_label)
 
+        def selected_backend() -> str:
+            index = int(backend_dropdown.get_selected())
+            return backend_ids[index] if 0 <= index < len(backend_ids) else backend_ids[0]
+
         def refresh_semantic_status(*_args):
             preview = dict(draft.semantic)
             preview["enabled"] = switch.get_active()
+            preview["backend"] = selected_backend()
+            preview["model"] = model_entry.get_text().strip() or "bge-small-zh-v1.5"
+            preview["api_base"] = api_base_entry.get_text().strip()
             preview["allow_download"] = download.get_active()
             st = semantic.status(preview)
             status_label.set_text(
                 "语义搜索可用" if st["available"] else "语义搜索不可用：" + st["reason"]
             )
 
+        def sync_backend_fields(*_args) -> None:
+            remote = selected_backend() == "remote"
+            api_base_row.set_visible(remote)
+            api_key_row.set_visible(remote)
+            drow.set_visible(not remote)
+            refresh_semantic_status()
+
+        backend_dropdown.connect("notify::selected", sync_backend_fields)
         switch.connect("notify::active", refresh_semantic_status)
-        refresh_semantic_status()
+        model_entry.connect("changed", refresh_semantic_status)
+        api_base_entry.connect("changed", refresh_semantic_status)
+        sync_backend_fields()
 
         box.append(Gtk.Separator())
 
@@ -828,6 +919,7 @@ class SettingsPageMixin:
         save = Gtk.Button(label="保存")
         save.add_css_class("suggested-action")
         def do_save(_b=None):
+            old_semantic_identity = semantic.index_identity(self.config)
             seen_shortcuts: dict[str, str] = {}
             for action, entry in shortcut_entries.items():
                 normalized = self._normalize_shortcut_input(entry.get_text())
@@ -882,6 +974,17 @@ class SettingsPageMixin:
             draft.top_k = int(spin.get_value())
             draft.semantic["enabled"] = switch.get_active()
             draft.semantic["allow_download"] = download.get_active()
+            draft.semantic["backend"] = selected_backend()
+            draft.semantic["model"] = model_entry.get_text().strip()
+            draft.semantic["api_base"] = api_base_entry.get_text().strip()
+            draft.semantic["api_key"] = api_key_entry.get_text().strip()
+            semantic_changed = old_semantic_identity != semantic.index_identity(draft)
+            if semantic_changed:
+                runner = getattr(self, "semantic_runner", None)
+                if runner is not None and runner.state.backfill_running:
+                    self._error("语义索引正在重建，请等它结束后再切换嵌入模型")
+                    return
+                draft.semantic["indexed"] = False
             draft.vim_mode = vim_switch.get_active()
             draft.vim_clipboard = clipboard_switch.get_active()
             draft.new_file_format = format_entry.get_text()
@@ -917,6 +1020,10 @@ class SettingsPageMixin:
                 return
             self.config.data = draft.data
             self.config._validate()
+            if semantic_changed:
+                runner = getattr(self, "semantic_runner", None)
+                if runner is not None:
+                    runner.invalidate()
             for tab in self.workspace.tabs:
                 editor = tab.get("editor")
                 if editor is not None and getattr(editor, "vim", None) is not None:

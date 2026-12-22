@@ -73,6 +73,7 @@ _CSS = """
 .per-grid-cell { min-height: 54px; padding: 4px; border-right: 1px solid #e2e2dc; border-bottom: 1px solid #e2e2dc; }
 .per-grid-cell.blocked { background: #f1f1ec; }
 .per-grid-cell.editable { background: #fffaf0; }
+.per-grid-cell.assignable:hover { background: ${accent_soft}; }
 .per-row-label { background: #fafaf7; color: #8a8a83; padding: 6px; }
 .per-chip { background: #ffffff; border: 1px solid #e2e2dc; border-radius: 4px; padding: 2px 5px; }
 .per-chip.sel { background: #eef4f0; border-color: #2f6f4f; }
@@ -223,6 +224,22 @@ def _sidebar_width_for(total_width: int) -> int:
     """Return the sidebar width that keeps room for the full week grid."""
     available = total_width - _WEEK_VIEW_MIN_WIDTH
     return max(_SIDEBAR_MIN_WIDTH, min(_SIDEBAR_DEFAULT_WIDTH, available))
+
+
+def _cell_accepts_selected(
+    selected: Mapping[str, Any] | None,
+    part: str,
+    *,
+    avail_mode: bool,
+    done: bool,
+) -> bool:
+    return (
+        not avail_mode
+        and not done
+        and part in _PART_ORDER
+        and selected is not None
+        and selected.get("kind") in ("week", "prog")
+    )
 
 
 class PerPage(Gtk.Box):
@@ -832,6 +849,23 @@ class PerPage(Gtk.Box):
             self._render()
         return True
 
+    def _on_cell_released(
+        self,
+        gesture: Gtk.GestureClick,
+        _n_press: int,
+        x: float,
+        y: float,
+        day: str,
+        part: str,
+    ) -> None:
+        cell = gesture.get_widget()
+        target = cell.pick(x, y, Gtk.PickFlags.DEFAULT)
+        while target is not None and target is not cell:
+            if isinstance(target, Gtk.Button):
+                return
+            target = target.get_parent()
+        self._assign_to_cell(day, part)
+
     def _assign_to_cell(self, day: str, part: str) -> None:
         item = self._selected()
         if item is None or part == "__day" or item["kind"] not in ("week", "prog"):
@@ -1030,21 +1064,15 @@ class PerPage(Gtk.Box):
         if not done:
             spec = ("day", day, "") if part == "__day" else ("block", day, part)
             self._make_drop_target(cell, lambda s=spec: s)
-            selected = self._selected()
-            if (
-                not self.avail_mode
-                and selected is not None
-                and is_part
-                and selected["kind"] in ("week", "prog")
+            if _cell_accepts_selected(
+                self._selected(), part, avail_mode=self.avail_mode, done=done
             ):
-                cell.append(
-                    _button(
-                        "＋ 选中项",
-                        lambda d=day, p=part: self._assign_to_cell(d, p),
-                        css="per-button",
-                        tooltip="把选中的本周条目或进度目标落到这里",
-                    )
-                )
+                cell.add_css_class("assignable")
+                cell.set_cursor_from_name("pointer")
+                gesture = Gtk.GestureClick()
+                gesture.set_button(1)
+                gesture.connect("released", self._on_cell_released, day, part)
+                cell.add_controller(gesture)
 
         if done:
             for entry in entries or []:

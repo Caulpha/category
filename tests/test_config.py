@@ -15,6 +15,7 @@ def test_defaults_and_clamping_round_trip(tmp_path: Path) -> None:
     assert config.data["history"]["max_versions"] == 10
     assert config.data["shortcuts"]["command_palette"] == "<Control>k"
     assert config.data["shortcuts"]["toggle_preview"] == "<Control>q"
+    assert config.data["shortcuts"]["insert_time"] == "<Control>t"
     assert config.new_file_format == "md"
     assert config.font_size == 13
 
@@ -42,6 +43,35 @@ def test_new_file_format_and_font_size_are_normalized(tmp_path: Path) -> None:
     loaded = Config(path)
     assert loaded.new_file_format == "multae"
     assert loaded.font_size == FONT_SIZE_MAX
+
+
+def test_semantic_model_and_endpoint_are_normalized(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    config = Config(path)
+    assert config.data["semantic"]["model"] == "bge-small-zh-v1.5"
+    assert config.data["semantic"]["api_base"] == ""
+    assert config.data["semantic"]["api_key"] == ""
+
+    config.data["semantic"].update(
+        {
+            "backend": "REMOTE",
+            "model": "  Qwen/Qwen3-Embedding-0.6B  ",
+            "api_base": " http://localhost:8000/v1/ ",
+            "api_key": " secret ",
+        }
+    )
+    config.save()
+    loaded = Config(path)
+    assert loaded.data["semantic"]["backend"] == "local"
+    assert loaded.data["semantic"]["model"] == "Qwen/Qwen3-Embedding-0.6B"
+    assert loaded.data["semantic"]["api_base"] == "http://localhost:8000/v1/"
+    assert loaded.data["semantic"]["api_key"] == "secret"
+
+    loaded.data["semantic"].update({"backend": "remote", "model": "  "})
+    loaded.save()
+    loaded = Config(path)
+    assert loaded.data["semantic"]["backend"] == "remote"
+    assert loaded.data["semantic"]["model"] == "bge-small-zh-v1.5"
 
 
 def test_theme_defaults_and_normalizes(tmp_path: Path) -> None:

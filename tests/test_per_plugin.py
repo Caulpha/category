@@ -207,6 +207,35 @@ def test_sidebar_width_leaves_room_for_the_whole_week() -> None:
     assert ui._sidebar_width_for(760) == 260
 
 
+@pytest.mark.parametrize(
+    ("selected_kind", "part", "avail", "done", "expected"),
+    [
+        ("week", "am", False, False, True),
+        ("prog", "ev", False, False, True),
+        ("week", "__day", False, False, False),
+        ("week", "xx", False, False, False),
+        ("week", "am", True, False, False),
+        ("week", "am", False, True, False),
+        ("day", "am", False, False, False),
+        (None, "am", False, False, False),
+    ],
+)
+def test_cell_accepts_selected_items_only_on_week_parts(
+    selected_kind: str | None,
+    part: str,
+    avail: bool,
+    done: bool,
+    expected: bool,
+) -> None:
+    from category_per import ui
+
+    selected = None if selected_kind is None else {"kind": selected_kind}
+    assert (
+        ui._cell_accepts_selected(selected, part, avail_mode=avail, done=done)
+        is expected
+    )
+
+
 def test_plugin_registers_the_per_page() -> None:
     from category_per import activate
 

@@ -41,16 +41,17 @@ def _model_root() -> Path:
     return _category_data_root() / "models"
 
 
-def _missing() -> list[str]:
+def _missing(backend: str = "local") -> list[str]:
     missing: list[str] = []
     try:
         import lancedb  # noqa: F401
     except Exception:
         missing.append("lancedb")
-    try:
-        import fastembed  # noqa: F401
-    except Exception:
-        missing.append("fastembed")
+    if backend != "remote":
+        try:
+            import fastembed  # noqa: F401
+        except Exception:
+            missing.append("fastembed")
     return missing
 
 
@@ -58,7 +59,7 @@ def status(config: Config | dict[str, Any]) -> dict[str, Any]:
     sem = config.semantic if hasattr(config, "semantic") else config
     if not sem.get("enabled"):
         return {"available": False, "reason": "语义搜索未启用"}
-    missing = _missing()
+    missing = _missing(str(sem.get("backend") or "local"))
     if missing:
         return {"available": False, "reason": "缺少依赖：" + "、".join(missing)}
     if sem.get("backend") == "remote" and not sem.get("api_base"):
@@ -73,6 +74,54 @@ def _require(config: Config) -> None:
 
 
 MODEL_ALIASES = {"bge-small-zh-v1.5": "BAAI/bge-small-zh-v1.5"}
+INDEX_META = "embedding.json"
+
+
+def _semantic_dict(config: Config | dict[str, Any]) -> dict[str, Any]:
+    return config.semantic if hasattr(config, "semantic") else config
+
+
+def index_identity(config: Config | dict[str, Any]) -> dict[str, str]:
+    sem = _semantic_dict(config)
+    backend = str(sem.get("backend") or "local")
+    model = str(sem.get("model") or "").strip() or "bge-small-zh-v1.5"
+    if backend != "remote":
+        model = MODEL_ALIASES.get(model, model)
+    identity = {"backend": backend, "model": model}
+    if backend == "remote":
+        identity["api_base"] = str(sem.get("api_base") or "").strip().rstrip("/")
+    return identity
+
+
+def _meta_path() -> Path:
+    return _data_root() / INDEX_META
+
+
+def _read_index_meta() -> dict[str, Any] | None:
+    path = _meta_path()
+    if not path.exists():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _write_index_meta(identity: dict[str, str]) -> None:
+    path = _meta_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(identity, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+    tmp.replace(path)
+
+
+def index_matches(config: Config | dict[str, Any]) -> bool:
+    meta = _read_index_meta()
+    if meta is None:
+        return True
+    return bool(meta) and meta == index_identity(config)
+
 
 _EMBEDDER_CACHE: dict[tuple[str, str, bool], Any] = {}
 _EMBEDDER_LOCK = threading.Lock()
@@ -153,15 +202,61 @@ def _open_table(config: Config):
 def _table_for(config: Config, rows: list[dict[str, Any]]):
     import lancedb
 
+    if not index_matches(config):
+        raise SemanticUnavailable("语义索引的嵌入模型已变更，请重新回填")
     table = _open_table(config)
     if table is not None:
+        if _read_index_meta() is None:
+            _write_index_meta(index_identity(config))
         return table
     root = _data_root()
     database = lancedb.connect(str(root))
-    return database.create_table(TABLE, data=rows)
+    table = database.create_table(TABLE, data=rows)
+    _write_index_meta(index_identity(config))
+    return table
 
 
 TABLE = "items_v2"
+
+
+def _index_table_exists() -> bool:
+    root = _data_root()
+    if not root.exists():
+        return False
+    try:
+        import lancedb
+
+        database = lancedb.connect(str(root))
+        return TABLE in database.table_names()
+    except Exception:
+        return False
+
+
+def reset_index() -> None:
+    """删除语义向量表和模型元数据，下一次回填会从空索引重建。"""
+    root = _data_root()
+    if root.exists():
+        try:
+            import lancedb
+        except Exception:
+            lancedb = None
+        if lancedb is not None:
+            database = lancedb.connect(str(root))
+            database.drop_table(TABLE, ignore_missing=True)
+    _meta_path().unlink(missing_ok=True)
+
+
+def prepare_index(config: Config) -> bool:
+    """确保向量表与当前嵌入配置匹配；不匹配时清空并要求全量回填。"""
+    meta = _read_index_meta()
+    if meta is not None:
+        if not meta or meta != index_identity(config):
+            reset_index()
+            return True
+        return False
+    if _index_table_exists():
+        _write_index_meta(index_identity(config))
+    return False
 
 
 def _text_for_tag(tag: dict[str, Any]) -> str:
@@ -289,6 +384,8 @@ def count(config: Any) -> int:
 
 def search(config: Config, query: str, top_k: int | None = None) -> list[dict[str, Any]]:
     _require(config)
+    if not index_matches(config):
+        raise SemanticUnavailable("语义索引的嵌入模型已变更，请重新回填")
     limit = int(top_k or config.top_k)
     table = _open_table(config)
     if table is None:

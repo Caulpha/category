@@ -626,7 +626,7 @@ class App(AppSelfTestMixin, Gtk.Application):
         enabled = bool(cfg.data.get("semantic", {}).get("enabled"))
         indexed = bool(cfg.data.get("semantic", {}).get("indexed"))
         if state["available"] and enabled:
-            if not indexed or semantic.count(cfg) == 0:
+            if not indexed or semantic.count(cfg) == 0 or not semantic.index_matches(cfg):
                 self.window._semantic_backfill()
             else:
                 self.window._semantic_prune()

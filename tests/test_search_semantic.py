@@ -121,6 +121,11 @@ def test_backfill_index_reads_then_updates(monkeypatch):
     monkeypatch.setattr(search_semantic.service, "list_files", lambda _conn: [{"file_id": 2}, {"file_id": 3}])
     monkeypatch.setattr(
         search_semantic.semantic,
+        "prepare_index",
+        lambda cfg: calls.append(("prepare", cfg)) or False,
+    )
+    monkeypatch.setattr(
+        search_semantic.semantic,
         "upsert_tags",
         lambda cfg, tags: calls.append(("tags", cfg, len(tags))),
     )
@@ -137,6 +142,7 @@ def test_backfill_index_reads_then_updates(monkeypatch):
 
     assert search_semantic.backfill_index(config) == (1, 2)
     assert calls == [
+        ("prepare", config),
         ("tags", config, 1),
         ("files", config, 2),
         ("prune", config, 1, 2),

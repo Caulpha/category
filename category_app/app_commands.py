@@ -13,7 +13,7 @@ from gi.repository import Gdk, Gtk  # noqa: E402
 from . import config as cfg  # noqa: E402
 from .command_palette import CommandPalette  # noqa: E402
 from .commands import Command  # noqa: E402
-from .plugin_api import PageDocument  # noqa: E402
+from .plugin_api import PageDocument, PageViewControls  # noqa: E402
 from . import diagnostics
 
 
@@ -139,10 +139,17 @@ class CommandsMixin:
         editor = tab.get("editor")
         if editor is not None:
             editor._toggle_source()
-        elif tab.get("multae") is not None:
-            tab["multae"]._toggle_editor_expanded()
-        else:
-            self.status.set_text("当前标签页没有可折叠的编辑页")
+            return
+        multae = tab.get("multae")
+        if multae is not None:
+            multae._toggle_editor_expanded()
+            return
+        page = tab.get("page")
+        if isinstance(page, PageViewControls):
+            if not page.toggle_editor():
+                self.status.set_text("当前页面没有可折叠的编辑页")
+            return
+        self.status.set_text("当前标签页没有可折叠的编辑页")
 
 
     def _toggle_current_preview(self) -> None:
@@ -157,6 +164,11 @@ class CommandsMixin:
         multae_view = tab.get("multae")
         if multae_view is not None:
             multae_view._toggle_preview_expanded()
+            return
+        page = tab.get("page")
+        if isinstance(page, PageViewControls):
+            if not page.toggle_preview():
+                self.status.set_text("当前页面没有可折叠的预览页")
             return
         self.status.set_text("当前标签页没有可折叠的预览页")
 

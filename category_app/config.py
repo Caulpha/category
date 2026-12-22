@@ -69,6 +69,7 @@ SHORTCUT_DEFAULTS = {
     "toggle_left": "<Control>a",
     "toggle_right": "<Control>d",
     "refresh_page": "<Control>r",
+    "insert_time": "<Control>t",
 }
 SHORTCUT_LABELS = {
     "command_palette": "打开命令面板",
@@ -77,6 +78,7 @@ SHORTCUT_LABELS = {
     "toggle_left": "收起/展开左栏",
     "toggle_right": "收起/展开右栏",
     "refresh_page": "刷新当前页",
+    "insert_time": "输入当前时间",
 }
 
 
@@ -126,6 +128,8 @@ def _defaults() -> dict[str, Any]:
             "enabled": False,
             "backend": "local",
             "model": "bge-small-zh-v1.5",
+            "api_base": "",
+            "api_key": "",
             "top_k": TOP_K_DEFAULT,
             "indexed": False,
             "allow_download": False,
@@ -424,6 +428,10 @@ class Config:
             semantic["backend"] = "local"
         if not isinstance(semantic.get("model"), str) or not semantic["model"]:
             semantic["model"] = "bge-small-zh-v1.5"
+        semantic["model"] = semantic["model"].strip() or "bge-small-zh-v1.5"
+        for key in ("api_base", "api_key"):
+            value = semantic.get(key)
+            semantic[key] = value.strip() if isinstance(value, str) else ""
         semantic["top_k"] = _clamp_top_k(semantic.get("top_k"))
         semantic["enabled"] = bool(semantic.get("enabled"))
         semantic["allow_download"] = bool(semantic.get("allow_download"))

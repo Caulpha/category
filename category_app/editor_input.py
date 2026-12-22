@@ -7,6 +7,7 @@ normalisation live here so they remain directly unit-testable.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import datetime
 from typing import Any
 
 QUICK_INPUT_DEFAULT_KEY = "Tab"
@@ -54,6 +55,23 @@ _SPECIAL_KEY_ALIASES = {
     "left": "Left",
     "right": "Right",
 }
+
+
+def format_time_marker(now: datetime | None = None) -> str:
+    """Return the local time as a parenthesized 24-hour ``HH:MM`` string."""
+    moment = now if now is not None else datetime.now()
+    return f"({moment:%H:%M})"
+
+
+def insert_time_marker(buffer: Any, now: datetime | None = None) -> str:
+    """Insert the current time marker at the buffer cursor as one undo step."""
+    marker = format_time_marker(now)
+    buffer.begin_user_action()
+    try:
+        buffer.insert_at_cursor(marker)
+    finally:
+        buffer.end_user_action()
+    return marker
 
 
 def normalize_quick_input_key(value: Any) -> str:

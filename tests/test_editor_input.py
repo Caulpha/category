@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from category_app.editor_input import (
     AUTO_PAIR_ENABLED_DEFAULT,
     QUICK_INPUT_DEFAULT_KEY,
     QUICK_INPUT_ENABLED_DEFAULT,
     auto_pair_backspace,
     auto_pair_insert,
+    format_time_marker,
+    insert_time_marker,
     normalize_quick_input_items,
     normalize_quick_input_key,
     replacement_after_accept,
@@ -17,6 +21,33 @@ def test_quick_input_defaults_are_enabled_with_tab_confirmation() -> None:
     assert QUICK_INPUT_ENABLED_DEFAULT is True
     assert AUTO_PAIR_ENABLED_DEFAULT is True
     assert QUICK_INPUT_DEFAULT_KEY == "Tab"
+
+
+def test_time_marker_is_parenthesized_24_hour_time() -> None:
+    assert format_time_marker(datetime(2026, 1, 2, 3, 4)) == "(03:04)"
+    assert format_time_marker(datetime(2026, 12, 19, 16, 6)) == "(16:06)"
+
+
+def test_insert_time_marker_inserts_at_cursor_as_one_action() -> None:
+    class Buffer:
+        def __init__(self) -> None:
+            self.events: list[str] = []
+            self.inserted: list[str] = []
+
+        def begin_user_action(self) -> None:
+            self.events.append("begin")
+
+        def insert_at_cursor(self, text: str) -> None:
+            self.inserted.append(text)
+
+        def end_user_action(self) -> None:
+            self.events.append("end")
+
+    buffer = Buffer()
+    marker = insert_time_marker(buffer, datetime(2026, 12, 19, 16, 6))
+    assert marker == "(16:06)"
+    assert buffer.inserted == ["(16:06)"]
+    assert buffer.events == ["begin", "end"]
 
 
 def test_normalize_quick_input_key_accepts_friendly_special_keys() -> None:

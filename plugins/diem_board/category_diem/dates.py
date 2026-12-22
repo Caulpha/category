@@ -37,23 +37,9 @@ def month_grid(month: date) -> list[date]:
     return [start + timedelta(days=offset) for offset in range(42)]
 
 
-def last_year_today(day: date) -> date:
-    """Return the same calendar day one year earlier.
-
-    February 29 falls back to February 28 when the previous year is not a leap
-    year, matching how the rest of the calendar treats a missing day.
-    """
-
-    try:
-        return day.replace(year=day.year - 1)
-    except ValueError:
-        return date(day.year - 1, 2, 28)
-
-
 __all__ = [
     "WEEKDAY_SHORT",
     "WEEKDAY_NAMES",
-    "last_year_today",
     "month_grid",
     "month_start",
     "shift_month",

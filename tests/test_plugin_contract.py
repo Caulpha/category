@@ -4,6 +4,7 @@ from category_app.commands import CommandRegistry
 from category_app.plugin_api import (
     PageContext,
     PageDocument,
+    PageViewControls,
     PluginContext,
     PluginManager,
 )
@@ -92,6 +93,16 @@ def test_page_document_protocol_recognizes_owned_documents() -> None:
             pass
 
     assert isinstance(Document(), PageDocument)
+    assert not isinstance(Document(), PageViewControls)
+
+    class ControlPage:
+        def toggle_editor(self) -> bool:
+            return True
+
+        def toggle_preview(self) -> bool:
+            return False
+
+    assert isinstance(ControlPage(), PageViewControls)
 
 
 def test_page_close_and_deactivate_hooks() -> None:

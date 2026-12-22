@@ -11,6 +11,7 @@ gi.require_version("GtkSource", "5")
 from gi.repository import Gdk, Gtk, GtkSource, Pango  # noqa: E402
 
 from .editor_assist import EditorAssist  # noqa: E402
+from .editor_input import insert_time_marker  # noqa: E402
 from .editor_mask import MaskOverlay  # noqa: E402
 from .multae_preview import MultaePreview  # noqa: E402
 from .vim import VimEngine  # noqa: E402
@@ -144,6 +145,26 @@ class MultaeEditorMixin:
     def _assist_typing_allowed(self) -> bool:
         vim = getattr(self, "_vim", None)
         return vim is None or vim.mode == INSERT
+
+    def _insert_time_shortcut(self, keyval, state) -> bool:
+        if self.read_only:
+            return False
+        matcher = getattr(getattr(self, "app", None), "_shortcut_matches", None)
+        if not callable(matcher) or not matcher("insert_time", keyval, state):
+            return False
+        view = getattr(self, "_text_view", None)
+        buffer = getattr(self, "_source_buffer", None)
+        if view is None or buffer is None:
+            return False
+        try:
+            if not view.get_editable() or not view.is_sensitive():
+                return False
+        except Exception:
+            return False
+        if not self._assist_typing_allowed():
+            return False
+        insert_time_marker(buffer)
+        return True
 
     def apply_editor_assist_settings(self) -> None:
         assist = getattr(self, "_assist", None)

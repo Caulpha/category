@@ -23,6 +23,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, GtkSource, WebKit  # noqa: E402
 
 from . import markdown_render, theme, vim  # noqa: E402
 from .editor_assist import EditorAssist  # noqa: E402
+from .editor_input import insert_time_marker  # noqa: E402
 from .webview_lifecycle import dispose_webview  # noqa: E402
 from . import diagnostics
 from .editor_mask import MaskOverlay  # noqa: E402
@@ -318,6 +319,23 @@ class CarpeEditor(Gtk.Box):
         if assist is not None:
             assist.apply_settings()
 
+    def _insert_time_shortcut(self, keyval, state) -> bool:
+        matcher = getattr(getattr(self, "app", None), "_shortcut_matches", None)
+        if not callable(matcher) or not matcher("insert_time", keyval, state):
+            return False
+        view = getattr(self, "view", None)
+        if view is None or getattr(self, "buffer", None) is None:
+            return False
+        try:
+            if not view.get_editable() or not view.is_sensitive():
+                return False
+        except Exception:
+            return False
+        if not self._assist_typing_allowed():
+            return False
+        insert_time_marker(self.buffer)
+        return True
+
     def _on_key(self, _controller, keyval, _keycode, state) -> bool:
         ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
         alt = bool(state & Gdk.ModifierType.ALT_MASK)
@@ -328,6 +346,8 @@ class CarpeEditor(Gtk.Box):
             return False
         assist = getattr(self, "_assist", None)
         if assist is not None and assist.handle_key(keyval, state):
+            return True
+        if self._insert_time_shortcut(keyval, state):
             return True
         if self.vim is None:
             return False

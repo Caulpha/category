@@ -18,7 +18,7 @@ from .commands import Command, CommandRegistry
 from . import diagnostics
 
 API_VERSION = 1
-API_REVISION = "1.4"
+API_REVISION = "1.5"
 
 
 @runtime_checkable
@@ -100,6 +100,22 @@ class PageDocument(Protocol):
         ...
 
     def save(self) -> None:
+        ...
+
+
+@runtime_checkable
+class PageViewControls(Protocol):
+    """Optional page capability for the editor/preview toggle shortcuts.
+
+    A page that embeds a document editor can expose these two methods so
+    ``Ctrl+E`` and ``Ctrl+Q`` reach it even though the tab is a plugin page.
+    Return ``False`` when the page cannot toggle the requested pane.
+    """
+
+    def toggle_editor(self) -> bool:
+        ...
+
+    def toggle_preview(self) -> bool:
         ...
 
 

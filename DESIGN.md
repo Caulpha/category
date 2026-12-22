@@ -41,6 +41,8 @@
     "enabled": false,
     "backend": "local",
     "model": "bge-small-zh-v1.5",
+    "api_base": "",
+    "api_key": "",
     "top_k": 10
   },
   "openers": [
@@ -56,7 +58,7 @@
 - `virtual_roots` 只存 `tag_id`，是「打开过的虚根」这一应用层视图；
 - `search_trees` 存搜索树节点（查询、模式、子节点），重启恢复；
 - 标签页不持久化，重启后为空白工作区；
-- 远程 embedding 的 API key 不进这个文件：优先 keyring，退化到 0600 配置并在设置页提示。
+- 远程 embedding 的 API 地址与 API key 存在 `semantic.api_base` / `semantic.api_key`（配置文件权限 0600）。
 
 ## 3. 受管目录与文件
 
@@ -89,7 +91,7 @@
 - 基础搜索：`file` 名（`original_name` / `rel_path` 末段）、`tag.tag_name`、`tag.tag_info`，`lower(...) LIKE '%q%'`，不搜正文；
 - 关系搜索：位置 `(file,tag)`、`(file,file,tag)`、`(tag,tag,tag)`，可多选取并；
 - 搜索树：节点缓存结果，子节点在父结果上再搜，层与层为「与」、节点内为「或」；
-- 语义搜索：LanceDB 的 `items_v2` 表，键为 `file:<id>`、`tag:<id>:name`、`tag:<id>:info`；写入时更新，首次启用后台回填；失败时星号置灰，不影响基础与关系搜索。
+- 语义搜索：LanceDB 的 `items_v2` 表，键为 `file:<id>`、`tag:<id>:name`、`tag:<id>:info`；写入时更新，首次启用后台回填；失败时星号置灰，不影响基础与关系搜索。向量目录的 `embedding.json` 记录后端、模型名和远程 API 地址，不匹配时清空旧表并在后台全量回填。
 - 向量生命周期：记录被注销/删除（文件注销、删除文件、删除目录、删除标签）时同步删除对应向量；只解除挂接或从实目录列表移除时记录仍在，向量保留；回填和启动时清理数据库中不存在的失效向量。
 
 ## 6. service 接口（草案）
