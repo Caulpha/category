@@ -37,12 +37,13 @@ dsn = os.environ.get(
     "CATEGORY_TEST_DSN",
     "postgresql://caulpha:category@127.0.0.1:5432/cat_test",
 )
+expected = {m.version for m in migrate.discover()}
 with db.connect(dsn) as conn:
     applied = migrate.apply_migrations(conn)
     # Earlier migrations may already be applied on a developer database.
-    assert not set(applied) - {"001", "002", "003"}, applied
+    assert not set(applied) - expected, applied
     state = migrate.status(conn)
-    assert {"001", "002", "003"} <= set(state["applied"]), state
+    assert expected <= set(state["applied"]), state
     assert not state["pending"], state
     assert migrate.apply_migrations(conn) == []
 
